@@ -130,6 +130,7 @@
 #include "gui/menu_item/modulator/transpose.h"
 #include "gui/menu_item/monitor/mode.h"
 #include "gui/menu_item/mpe/direction_selector.h"
+#include "gui/menu_item/note/expression.h"
 #include "gui/menu_item/note/fill.h"
 #include "gui/menu_item/note/iterance_divisor.h"
 #include "gui/menu_item/note/iterance_preset.h"
@@ -1638,6 +1639,12 @@ PLACE_SDRAM_BSS menu_item::note::IterancePreset noteIteranceMenu{STRING_FOR_NOTE
 PLACE_SDRAM_BSS menu_item::note::Fill noteFillMenu{STRING_FOR_NOTE_EDITOR_FILL};
 PLACE_SDRAM_BSS menu_item::note::ParamLocks noteParamLocksMenu{STRING_FOR_NOTE_EDITOR_PARAM_LOCKS};
 PLACE_SDRAM_BSS menu_item::note::ParamLockValue noteParamLockValueMenu{STRING_FOR_NOTE_EDITOR_PARAM_LOCKS};
+PLACE_SDRAM_BSS menu_item::note::ExpressionValue noteExpressionPitchBendMenu{STRING_FOR_PITCH_BEND,
+                                                                             Expression::X_PITCH_BEND};
+PLACE_SDRAM_BSS menu_item::note::ExpressionValue noteExpressionModWheelMenu{STRING_FOR_MOD_WHEEL,
+                                                                            Expression::Y_SLIDE_TIMBRE};
+PLACE_SDRAM_BSS menu_item::note::ExpressionValue noteExpressionPressureMenu{STRING_FOR_CHANNEL_PRESSURE,
+                                                                            Expression::Z_PRESSURE};
 
 // Root menu for Note Editor
 PLACE_SDRAM_BSS HorizontalMenu noteEditorRootMenu{STRING_FOR_NOTE_EDITOR,
@@ -1647,6 +1654,9 @@ PLACE_SDRAM_BSS HorizontalMenu noteEditorRootMenu{STRING_FOR_NOTE_EDITOR,
                                                       &noteIteranceMenu,
                                                       &noteFillMenu,
                                                       &noteParamLocksMenu,
+                                                      &noteExpressionPitchBendMenu,
+                                                      &noteExpressionModWheelMenu,
+                                                      &noteExpressionPressureMenu,
                                                   }};
 
 PLACE_SDRAM_BSS menu_item::note_row::IteranceDivisor noteRowCustomIteranceDivisor{STRING_FOR_ITERANCE_DIVISOR};

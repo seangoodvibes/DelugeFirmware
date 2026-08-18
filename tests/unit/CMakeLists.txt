@@ -88,6 +88,7 @@ add_executable(UnitTests
         scale_tests.cpp
         accidentals_tests.cpp
         value_scaling_tests.cpp
+        note_expression_tests.cpp
         clip_iterator_tests.cpp
         function_tests.cpp
         volume_param_gain_tests.cpp

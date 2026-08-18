@@ -98,7 +98,7 @@ void AutomationEditorLayoutNoteVelocity::renderNoteSquare(RGB image[][kDisplayWi
 			if (squareType == SQUARE_NOTE_HEAD) {
 				pixel = velocityRowColour[yDisplay];
 			}
-			else if (squareType == SQUARE_NOTE_TAIL) {
+			else if (squareType == SQUARE_NOTE_TAIL || squareType == SQUARE_NOTE_TAIL_WRAPPED) {
 				pixel = velocityRowTailColour[yDisplay];
 			}
 			else if (squareType == SQUARE_BLURRED) {
@@ -363,7 +363,10 @@ void AutomationEditorLayoutNoteVelocity::setVelocityRamp(ModelStackWithNoteRow* 
 	}
 
 	ramp.forEachStep(
-	    [&](int32_t x) { return rowSquareInfo[x].numNotes != 0 && rowSquareInfo[x].squareType != SQUARE_NOTE_TAIL; },
+	    [&](int32_t x) {
+		    return rowSquareInfo[x].numNotes != 0 && rowSquareInfo[x].squareType != SQUARE_NOTE_TAIL
+		           && rowSquareInfo[x].squareType != SQUARE_NOTE_TAIL_WRAPPED;
+	    },
 	    [&](int32_t x, int32_t velocity) {
 		    setRelativeVelocity(action, modelStackWithNoteRow, rowSquareInfo[x].squareStartPos,
 		                        rowSquareInfo[x].squareEndPos, velocity);

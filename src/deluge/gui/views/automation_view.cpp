@@ -494,7 +494,7 @@ void AutomationView::initializeView() {
 
 			// if you're not in note editor, turn led off if it's on
 			if (clip->wrapEditing) {
-				indicator_leds::setLedState(IndicatorLED::CROSS_SCREEN_EDIT, inNoteEditor());
+				indicator_leds::setLedState(IndicatorLED::CROSS_SCREEN_EDIT, inNoteVelocityEditor());
 			}
 
 			// if we're in the note editor and we're in a kit,
@@ -1241,7 +1241,7 @@ ActionResult AutomationView::buttonAction(hid::Button b, bool on, bool inCardRou
 	// Does not currently work for Automation
 	else if (b == CROSS_SCREEN_EDIT) {
 		// toggle auto scroll or cross screen editing
-		if (onArrangerView || inNoteEditor()) {
+		if (onArrangerView || inNoteVelocityEditor()) {
 			handleCrossScreenButtonAction(on);
 		}
 		// don't toggle for automation editing
@@ -1335,7 +1335,7 @@ passToOthers:
 		if (on && b == AFFECT_ENTIRE) {
 			// in the velocity editor, affect entire folds / unfolds it to show all note rows at once.
 			// Held presses refer to one representation of the grid, so end them.
-			if (inNoteEditor()) {
+			if (inNoteVelocityEditor()) {
 				// only with nothing held, matching InstrumentClipMinder's kit affect entire toggle
 				if (currentUIMode == UI_MODE_NONE) {
 					endNoteEditorPadPresses();
@@ -1477,7 +1477,7 @@ void AutomationView::handleCrossScreenButtonAction(bool on) {
 							clip->wrapEditing = true;
 						}
 						// If in we're in the note editor, we can check if the note row has multiple screens
-						else if (inNoteEditor()) {
+						else if (inNoteVelocityEditor()) {
 							char modelStackMemory[MODEL_STACK_MAX_SIZE];
 							ModelStackWithTimelineCounter* modelStack =
 							    currentSong->setupModelStackWithCurrentClip(modelStackMemory);
@@ -1608,7 +1608,7 @@ bool AutomationView::handleHorizontalEncoderButtonAction(bool on, bool isAudioCl
 	}
 	// If user wants to "multiply" Clip contents
 	else if (on && Buttons::isShiftButtonPressed() && !isUIModeActiveExclusively(UI_MODE_NOTES_PRESSED)
-	         && !onAutomationOverview()) {
+	         && !onAutomationOverview() && !inNoteExpressionEditor()) {
 		if (isNoUIModeActive()) {
 			// Zoom to max if we weren't already there...
 			if (!zoomToMax()) {
@@ -1691,7 +1691,7 @@ bool AutomationView::handleBackAndHorizontalEncoderButtonComboAction(Clip* clip,
 			displayAutomation(padSelectionOn, !display->have7SEG());
 		}
 	}
-	else if (on && inNoteEditor()) {
+	else if (on && inNoteVelocityEditor()) {
 		Action* action = actionLogger.getNewAction(ActionType::CLIP_CLEAR, ActionAddition::NOT_ALLOWED);
 
 		char modelStackMemory[MODEL_STACK_MAX_SIZE];
@@ -1716,7 +1716,7 @@ bool AutomationView::handleBackAndHorizontalEncoderButtonComboAction(Clip* clip,
 // handle by button action if b == Y_ENC
 void AutomationView::handleVerticalEncoderButtonAction(bool on) {
 	if (on) {
-		if (inNoteEditor()) {
+		if (inNoteVelocityEditor()) {
 			if (isUIModeActiveExclusively(UI_MODE_NOTES_PRESSED)) {
 				// Just pop up number - don't do anything
 				instrumentClipView.editNoteRepeat(0);
@@ -1824,7 +1824,7 @@ ActionResult AutomationView::padAction(int32_t x, int32_t y, int32_t velocity) {
 			if (!modelStackWithNoteRow->getNoteRowAllowNull()) {
 				// if you're in note editor and note row doesn't exist, create it
 				// don't create note rows that don't exist in kits because those are empty kit rows
-				if (outputType != OutputType::KIT) {
+				if (outputType != OutputType::KIT && inNoteVelocityEditor()) {
 					modelStackWithNoteRow = instrumentClipView.createNoteRowForYDisplay(
 					    modelStackWithTimelineCounter, instrumentClipView.lastAuditionedYDisplay);
 				}
@@ -1887,10 +1887,15 @@ ActionResult AutomationView::handleEditPadAction(ModelStackWithAutoParam* modelS
 		return ActionResult::DEALT_WITH;
 	}
 
-	// potentially enter or refresh note velocity editor if you're in an instrument clip, holding audition pad and
-	// pressing PatchSource::Velocity shortcut
-	if (velocity && !onArrangerView && clip->type == ClipType::INSTRUMENT && isUIModeActive(UI_MODE_AUDITIONING)
-	    && isNoteVelocityEditorShortcut(x, y)) {
+	// Enter or refresh the selected note editor with audition + velocity / X / Y / aftertouch.
+	if (!onArrangerView && clip->type == ClipType::INSTRUMENT && isUIModeActive(UI_MODE_AUDITIONING)
+	    && isNoteEditorShortcut(x, y)) {
+		if (!velocity) {
+			return ActionResult::DEALT_WITH;
+		}
+		if (outputType == OutputType::KIT && getAffectEntire() && !isNoteVelocityEditorShortcut(x, y)) {
+			return ActionResult::DEALT_WITH;
+		}
 		// Automation edits store physical pad rows, which note-editor releases cannot match.
 		if (inAutomationEditor()) {
 			endAutomationEditPadPresses();
@@ -1899,9 +1904,9 @@ ActionResult AutomationView::handleEditPadAction(ModelStackWithAutoParam* modelS
 			potentiallyVerticalScrollToSelectedDrum((InstrumentClip*)clip, output);
 		}
 		initParameterSelection(false);
-		automationParamType = AutomationParamType::NOTE_VELOCITY;
 		clip->lastSelectedParamShortcutX = x;
 		clip->lastSelectedParamShortcutY = y;
+		setAutomationParamType();
 		// a kit with affect entire on opens folded; the affect entire LED shows the fold state
 		view.setModLedStates();
 		blinkShortcuts();
@@ -1909,7 +1914,7 @@ ActionResult AutomationView::handleEditPadAction(ModelStackWithAutoParam* modelS
 		uiNeedsRendering(&automationView);
 		// if you're in note editor, turn led on
 		if (((InstrumentClip*)clip)->wrapEditing) {
-			indicator_leds::setLedState(IndicatorLED::CROSS_SCREEN_EDIT, true);
+			indicator_leds::setLedState(IndicatorLED::CROSS_SCREEN_EDIT, inNoteVelocityEditor());
 		}
 		return ActionResult::DEALT_WITH;
 	}
@@ -1948,8 +1953,24 @@ ActionResult AutomationView::handleEditPadAction(ModelStackWithAutoParam* modelS
 	return ActionResult::DEALT_WITH;
 }
 
+bool AutomationView::isNoteEditorShortcut(int32_t x, int32_t y) {
+	return isNoteVelocityEditorShortcut(x, y) || params::expressionParamFromShortcut(x, y) != kNoParamID;
+}
+
 bool AutomationView::isNoteVelocityEditorShortcut(int32_t x, int32_t y) {
 	return (x == kVelocityShortcutX && y == kVelocityShortcutY);
+}
+
+bool AutomationView::isNoteXPitchBendEditorShortcut(int32_t x, int32_t y) {
+	return params::expressionParamFromShortcut(x, y) == Expression::X_PITCH_BEND;
+}
+
+bool AutomationView::isNoteYSlideTimbreEditorShortcut(int32_t x, int32_t y) {
+	return params::expressionParamFromShortcut(x, y) == Expression::Y_SLIDE_TIMBRE;
+}
+
+bool AutomationView::isNoteZPressureEditorShortcut(int32_t x, int32_t y) {
+	return params::expressionParamFromShortcut(x, y) == Expression::Z_PRESSURE;
 }
 
 /// handles shortcut pad actions, including:
@@ -1995,7 +2016,7 @@ bool AutomationView::shortcutPadAction(ModelStackWithAutoParam* modelStackWithPa
 
 					// if you're in not in note editor, turn led off if it's on
 					if (((InstrumentClip*)clip)->wrapEditing) {
-						indicator_leds::setLedState(IndicatorLED::CROSS_SCREEN_EDIT, inNoteEditor());
+						indicator_leds::setLedState(IndicatorLED::CROSS_SCREEN_EDIT, inNoteVelocityEditor());
 					}
 				}
 			}
@@ -2341,6 +2362,9 @@ ActionResult AutomationView::auditionPadAction(InstrumentClip* clip, Output* out
 // shift automations left / right
 // adjust velocity in note editor
 ActionResult AutomationView::horizontalEncoderAction(int32_t offset) {
+	if (inNoteExpressionEditor() && Buttons::isShiftButtonPressed()) {
+		return ActionResult::DEALT_WITH;
+	}
 	if (sdRoutineLock) {
 		return ActionResult::REMIND_ME_OUTSIDE_CARD_ROUTINE; // Just be safe - maybe not necessary
 	}
@@ -2395,7 +2419,7 @@ ActionResult AutomationView::horizontalEncoderAction(int32_t offset) {
 				display->displayPopup(l10n::get(l10n::String::STRING_FOR_SHIFT_RIGHT));
 			}
 		}
-		else if (inNoteEditor()) {
+		else if (inNoteVelocityEditor()) {
 			instrumentClipView.rotateNoteRowHorizontally(offset);
 		}
 
@@ -2415,13 +2439,16 @@ ActionResult AutomationView::horizontalEncoderAction(int32_t offset) {
 
 	// Auditioning but not holding down <> encoder - edit length of just one row
 	else if (isUIModeActiveExclusively(UI_MODE_AUDITIONING)) {
+		if (inNoteExpressionEditor()) {
+			return ActionResult::DEALT_WITH;
+		}
 		instrumentClipView.editNoteRowLength(offset);
 		return ActionResult::DEALT_WITH;
 	}
 
 	// fine tune note velocity
 	// If holding down notes and nothing else is held down, adjust velocity
-	else if (inNoteEditor() && isUIModeActiveExclusively(UI_MODE_NOTES_PRESSED)) {
+	else if (inNoteVelocityEditor() && isUIModeActiveExclusively(UI_MODE_NOTES_PRESSED)) {
 		if (automationParamType == AutomationParamType::NOTE_VELOCITY) {
 			if (!instrumentClipView.shouldIgnoreHorizontalScrollKnobActionIfNotAlsoPressedForThisNotePress) {
 				instrumentClipView.adjustVelocity(offset);
@@ -2485,7 +2512,7 @@ ActionResult AutomationView::verticalEncoderAction(int32_t offset, bool inCardRo
 
 	// If encoder button pressed
 	if (Buttons::isButtonPressed(hid::button::Y_ENC)) {
-		if (inNoteEditor() && currentUIMode != UI_MODE_NONE) {
+		if (inNoteVelocityEditor() && currentUIMode != UI_MODE_NONE) {
 			// only allow editing note repeats when selecting a note
 			if (isUIModeActiveExclusively(UI_MODE_NOTES_PRESSED)) {
 				instrumentClipView.editNoteRepeat(offset);
@@ -2719,6 +2746,9 @@ void AutomationView::selectEncoderAction(int8_t offset) {
 		return;
 	}
 
+	if (inNoteExpressionEditor()) {
+		return;
+	}
 	// 5x acceleration of select encoder when holding the shift button
 	if (Buttons::isButtonPressed(deluge::hid::button::SHIFT)) {
 		offset = offset * 5;
@@ -2742,7 +2772,7 @@ void AutomationView::selectEncoderAction(int8_t offset) {
 		return;
 	}
 	// edit row or note probability or iterance
-	else if (inNoteEditor()) {
+	else if (inNoteVelocityEditor()) {
 		// only allow adjusting probability / iterance while holding note
 		if (isUIModeActiveExclusively(UI_MODE_NOTES_PRESSED)) {
 			instrumentClipView.handleProbabilityOrIteranceEditing(offset, false);
@@ -3367,10 +3397,19 @@ bool AutomationView::inAutomationEditor() {
 
 void AutomationView::setAutomationParamType() {
 	automationParamType = AutomationParamType::PER_SOUND;
-	if (!onArrangerView && !inAutomationEditor()) {
+	if (!onArrangerView && getCurrentClip()->type == ClipType::INSTRUMENT && !inAutomationEditor()) {
 		Clip* clip = getCurrentClip();
 		if (isNoteVelocityEditorShortcut(clip->lastSelectedParamShortcutX, clip->lastSelectedParamShortcutY)) {
 			automationParamType = AutomationParamType::NOTE_VELOCITY;
+		}
+		else if (isNoteXPitchBendEditorShortcut(clip->lastSelectedParamShortcutX, clip->lastSelectedParamShortcutY)) {
+			automationParamType = AutomationParamType::NOTE_X_PITCH_BEND;
+		}
+		else if (isNoteYSlideTimbreEditorShortcut(clip->lastSelectedParamShortcutX, clip->lastSelectedParamShortcutY)) {
+			automationParamType = AutomationParamType::NOTE_Y_SLIDE_TIMBRE;
+		}
+		else if (isNoteZPressureEditorShortcut(clip->lastSelectedParamShortcutX, clip->lastSelectedParamShortcutY)) {
+			automationParamType = AutomationParamType::NOTE_Z_PRESSURE;
 		}
 	}
 }
@@ -3379,6 +3418,20 @@ void AutomationView::setAutomationParamType() {
 // e.g. velocity, probability, poly expression, etc.
 bool AutomationView::inNoteEditor() {
 	return (automationParamType != AutomationParamType::PER_SOUND);
+}
+
+bool AutomationView::inNoteVelocityEditor() {
+	return (automationParamType == AutomationParamType::NOTE_VELOCITY);
+}
+
+bool AutomationView::inNoteNonExpressionEditor() {
+	return inNoteEditor() && !inNoteExpressionEditor();
+}
+
+bool AutomationView::inNoteExpressionEditor() {
+	return (automationParamType == AutomationParamType::NOTE_X_PITCH_BEND
+	        || automationParamType == AutomationParamType::NOTE_Y_SLIDE_TIMBRE
+	        || automationParamType == AutomationParamType::NOTE_Z_PRESSURE);
 }
 
 // used to determine the affect entire context

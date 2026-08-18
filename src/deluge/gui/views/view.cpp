@@ -1673,7 +1673,7 @@ void View::setModLedStates() {
 		// enabled
 		affectEntire = (uiContextType == UIType::INSTRUMENT_CLIP) ? ((InstrumentClip*)clip)->affectEntire : true;
 		// in automation view's velocity editor, affect entire shows whether the editor is folded to all note rows
-		if (rootUI == &automationView && automationView.inNoteEditor()) {
+		if (rootUI == &automationView && automationView.inNoteVelocityEditor()) {
 			affectEntire = automationEditorLayoutNoteVelocity.fold.isFolded();
 		}
 	}

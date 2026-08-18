@@ -17,6 +17,7 @@
 
 #include "gui/views/automation/editor_layout/note.h"
 #include "gui/l10n/l10n.h"
+#include "gui/views/automation/editor_layout/note/expression.h"
 #include "gui/views/automation/editor_layout/note/velocity.h"
 #include "gui/views/instrument_clip_view.h"
 #include "model/clip/instrument_clip.h"
@@ -38,11 +39,21 @@ void AutomationEditorLayoutNote::renderNoteEditor(ModelStackWithNoteRow* modelSt
                                                   int32_t renderWidth, int32_t xScroll, uint32_t xZoom,
                                                   int32_t effectiveLength, int32_t xDisplay, bool drawUndefinedArea,
                                                   SquareInfo& squareInfo) {
+	if (automationView.inNoteExpressionEditor()) {
+		for (int32_t y = 0; y < kDisplayHeight; ++y) {
+			image[y][xDisplay] = RGB{};
+			occupancyMask[y][xDisplay] = 0;
+		}
+	}
 	// the folded editor has already drawn its pads and passes no note row, so only the undefined area is drawn here
 	if (modelStackWithNoteRow && modelStackWithNoteRow->getNoteRowAllowNull()) {
 		if (getAutomationParamType() == AutomationParamType::NOTE_VELOCITY) {
 			automationEditorLayoutNoteVelocity.renderNoteColumn(modelStackWithNoteRow, clip, image, occupancyMask,
 			                                                    xDisplay, xScroll, xZoom, squareInfo);
+		}
+		else {
+			automationEditorLayoutNoteExpression.renderNoteColumn(modelStackWithNoteRow, clip, image, occupancyMask,
+			                                                      xDisplay, xScroll, xZoom, squareInfo);
 		}
 	}
 	if (drawUndefinedArea) {
@@ -58,6 +69,9 @@ void AutomationEditorLayoutNote::renderNoteEditorDisplayOLED(deluge::hid::displa
 	DEF_STACK_STRING_BUF(parameterName, 30);
 	if (getAutomationParamType() == AutomationParamType::NOTE_VELOCITY) {
 		parameterName.append("Velocity");
+	}
+	else {
+		parameterName.append(automationEditorLayoutNoteExpression.getParameterName());
 	}
 
 #if OLED_MAIN_HEIGHT_PIXELS == 64
@@ -79,6 +93,11 @@ void AutomationEditorLayoutNote::renderNoteEditorDisplayOLED(deluge::hid::displa
 	if (getAutomationParamType() == AutomationParamType::NOTE_VELOCITY) {
 		automationEditorLayoutNoteVelocity.displayParameterValueOLED(canvas, yPos, knobPosLeft, knobPosRight);
 	}
+	else if (knobPosLeft != kNoSelection) {
+		char buffer[12];
+		intToString(knobPosLeft, buffer);
+		canvas.drawStringCentred(buffer, yPos, kTextSpacingX, kTextSpacingY);
+	}
 }
 
 void AutomationEditorLayoutNote::renderNoteEditorDisplay7SEG(InstrumentClip* clip, OutputType outputType,
@@ -90,6 +109,9 @@ void AutomationEditorLayoutNote::renderNoteEditorDisplay7SEG(InstrumentClip* cli
 	}
 	else {
 		std::string noteRowName = getSelectedNoteRowName(clip, outputType == OutputType::KIT);
+		if (getAutomationParamType() != AutomationParamType::NOTE_VELOCITY) {
+			noteRowName = std::string(automationEditorLayoutNoteExpression.getParameterName()) + " " + noteRowName;
+		}
 		display->setScrollingText(noteRowName.c_str());
 	}
 }
@@ -107,7 +129,7 @@ std::string AutomationEditorLayoutNote::getSelectedNoteRowName(InstrumentClip* c
 	ModelStackWithNoteRow* modelStackWithNoteRow = clip->getNoteRowOnScreen(instrumentClipView.lastAuditionedYDisplay,
 	                                                                        modelStack); // don't create
 	if (!modelStackWithNoteRow->getNoteRowAllowNull()) {
-		if (!isKit) {
+		if (!isKit && getAutomationParamType() == AutomationParamType::NOTE_VELOCITY) {
 			modelStackWithNoteRow =
 			    instrumentClipView.createNoteRowForYDisplay(modelStack, instrumentClipView.lastAuditionedYDisplay);
 		}
@@ -154,6 +176,10 @@ void AutomationEditorLayoutNote::noteEditPadAction(ModelStackWithNoteRow* modelS
 	if (getAutomationParamType() == AutomationParamType::NOTE_VELOCITY) {
 		automationEditorLayoutNoteVelocity.velocityEditPadAction(modelStackWithNoteRow, noteRow, clip, x, y, velocity,
 		                                                         effectiveLength, squareInfo);
+	}
+	else {
+		automationEditorLayoutNoteExpression.expressionEditPadAction(modelStackWithNoteRow, noteRow, clip, x, y,
+		                                                             velocity, effectiveLength, squareInfo);
 	}
 }
 

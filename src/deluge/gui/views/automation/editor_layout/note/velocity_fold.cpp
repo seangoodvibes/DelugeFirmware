@@ -73,7 +73,7 @@ int32_t getStepStartPos(int32_t x) {
 } // namespace
 
 bool VelocityFold::isFolded() {
-	if (getOnArrangerView() || !automationView.inNoteEditor()) {
+	if (getOnArrangerView() || !automationView.inNoteVelocityEditor()) {
 		return false;
 	}
 	InstrumentClip* clip = getCurrentInstrumentClip();
@@ -138,7 +138,7 @@ void VelocityFold::render(InstrumentClip* clip, RGB image[][kDisplayWidth + kSid
 			if (square.squareType == SQUARE_NO_NOTE) {
 				continue;
 			}
-			bool isTail = square.squareType == SQUARE_NOTE_TAIL;
+			bool isTail = square.squareType == SQUARE_NOTE_TAIL || square.squareType == SQUARE_NOTE_TAIL_WRAPPED;
 			if (isTail && anyHead[x]) {
 				continue;
 			}
