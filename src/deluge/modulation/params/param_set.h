@@ -47,7 +47,8 @@ public:
 	void processCurrentPos(ModelStackWithParamCollection* modelStack, int32_t ticksSkipped, bool reversed,
 	                       bool didPingpong, bool mayInterpolate) final;
 	void writeParamAsAttribute(Serializer& writer, char const* name, int32_t p, bool writeAutomation,
-	                           bool onlyIfContainsSomething = false, int32_t* valuesForOverride = nullptr);
+	                           bool onlyIfContainsSomething = false, int32_t* valuesForOverride = nullptr,
+	                           const int32_t* unautomatedValue = nullptr);
 	void readParam(Deserializer& reader, ParamCollectionSummary* summary, int32_t p, int32_t readAutomationUpToPos);
 	void tickSamples(int32_t numSamples, ModelStackWithParamCollection* modelStack) final;
 	void tickTicks(int32_t numTicks, ModelStackWithParamCollection* modelStack) final;
@@ -99,9 +100,9 @@ class UnpatchedParamSet final : public ParamSet {
 public:
 	UnpatchedParamSet(ParamCollectionSummary* summary);
 	void beenCloned(bool copyAutomation, int32_t reverseDirectionWithLength) override;
+	bool mayParamInterpolate(int32_t paramId) override;
 	bool shouldInterpolateWithFloat(ModelStackWithParamId const* modelStack) override;
 	bool shouldParamIndicateMiddleValue(ModelStackWithParamId const* modelStack) override;
-	bool doesParamIdAllowAutomation(ModelStackWithParamId const* modelStack) override;
 	bool shouldRecordUnautomatedParamChange(ModelStackWithParamId const* modelStack) override;
 	int32_t paramValueToKnobPos(int32_t paramValue, ModelStackWithAutoParam* modelStack) override;
 	int32_t knobPosToParamValue(int32_t knobPos, ModelStackWithAutoParam* modelStack) override;

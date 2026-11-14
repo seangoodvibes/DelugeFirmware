@@ -528,6 +528,19 @@ void ParamManager::notifyParamModifiedInSomeWay(ModelStackWithAutoParam const* m
 		toForTimeline()->expectEvent(modelStack);
 	}
 
+	if (currentSong && this == &currentSong->paramManager
+	    && modelStack->paramCollection->getParamKind() == deluge::modulation::params::Kind::UNPATCHED_GLOBAL
+	    && modelStack->paramId == deluge::modulation::params::UNPATCHED_STUTTER_TRIGGER) {
+		// Clearing the lane must release the capture buffer, even between scheduled ticks.
+		if (automationChanged && !paramAutomatedNow && !currentSong->globalEffectable.isStutterTriggerHeld()) {
+			modelStack->autoParam->setCurrentValueBasicForSetup(INT32_MIN);
+		}
+		// Scheduled gate changes run after all parameters have processed this tick.
+		if (automationChanged && playbackHandler.isEitherClockActive() && currentSong->isPlayingAutomationNow()) {
+			currentSong->globalEffectable.updateStutterTrigger(&currentSong->paramManager);
+		}
+	}
+
 	if (currentValueChanged) {
 		view.notifyParamAutomationOccurred(this);
 	}

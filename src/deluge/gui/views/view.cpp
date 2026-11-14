@@ -862,7 +862,12 @@ void View::modEncoderAction_existentParam(int32_t whichModEncoder, int32_t offse
 	                              ? HeldPadEdit::AUTOMATING
 	                              : HeldPadEdit::NONE;
 	int32_t knobPos = modelStackWithParam->paramCollection->paramValueToKnobPos(value, modelStackWithParam);
-	int32_t new_knob_pos = calculateKnobPosForModEncoderTurn(modelStackWithParam, knobPos, offset);
+	bool quantizedSongRate =
+	    !modLength && !noteLock && currentSong && !Buttons::isShiftButtonPressed()
+	    && currentSong->usesEffectiveStutterRate(modelStackWithParam->paramManager)
+	    && modelStackWithParam->modControllable == &currentSong->globalEffectable
+	    && isParamQuantizedStutter(kind, modelStackWithParam->paramId, &currentSong->globalEffectable);
+	int32_t new_knob_pos = calculateKnobPosForModEncoderTurn(modelStackWithParam, knobPos, offset, quantizedSongRate);
 
 	// if you had selected a parameter in performance view and the parameter name
 	// and current value is displayed on the screen, don't show pop-up as the display
@@ -921,7 +926,7 @@ void View::modEncoderAction_existentParam(int32_t whichModEncoder, int32_t offse
 
 	char newModelStackMemory[MODEL_STACK_MAX_SIZE];
 
-	// Hack to make it so stutter can't be automated
+	// Respect parameter collections that disable live automation recording.
 	if (modelStackWithParam->timelineCounterIsSet()
 	    && !modelStackWithParam->paramCollection->doesParamIdAllowAutomation(modelStackWithParam)) {
 		copyModelStack(newModelStackMemory, modelStackWithParam, sizeof(ModelStackWithAutoParam));
@@ -929,10 +934,15 @@ void View::modEncoderAction_existentParam(int32_t whichModEncoder, int32_t offse
 		modelStackWithParam->setTimelineCounter(nullptr);
 	}
 
-	int32_t new_value = modelStackWithParam->paramCollection->knobPosToParamValue(new_knob_pos, modelStackWithParam);
+	bool recordedRate = !modLength && !Buttons::isShiftButtonPressed()
+	                    && params::isParamStutter(kind, modelStackWithParam->paramId)
+	                    && stutterer.recordRateTurn(modelStackWithParam, knobPos, new_knob_pos, quantizedSongRate);
+	if (!recordedRate) {
+		int32_t new_value =
+		    modelStackWithParam->paramCollection->knobPosToParamValue(new_knob_pos, modelStackWithParam);
 
-	// Perform the actual change
-	modelStackWithParam->autoParam->setValuePossiblyForRegion(new_value, modelStackWithParam, modPos, modLength);
+		modelStackWithParam->autoParam->setValuePossiblyForRegion(new_value, modelStackWithParam, modPos, modLength);
+	}
 
 	if (activeModControllableModelStack.timelineCounterIsSet()) {
 		bool noteTailsAllowedAfter =
@@ -961,7 +971,14 @@ static constexpr int32_t middleKnobPos(deluge::modulation::params::Kind kind) {
 }
 
 int32_t View::calculateKnobPosForModEncoderTurn(ModelStackWithAutoParam* modelStackWithParam, int32_t knobPos,
-                                                int32_t offset) {
+                                                int32_t offset, bool quantizedSongRate) {
+	bool idleSelector = quantizedSongRate && !stutterer.isStuttering(modelStackWithParam->modControllable);
+	bool automated = idleSelector && modelStackWithParam->autoParam->isAutomated();
+	if (automated) {
+		int32_t previous = currentSong->globalEffectable.idleStutterRateKnobPos;
+		knobPos =
+		    Stutterer::quantizedKnobPos(previous) == knobPos ? previous : Stutterer::selectorForEffectiveRate(knobPos);
+	}
 	auto* collection = modelStackWithParam->paramCollection;
 	auto kind = collection->getParamKind();
 	int32_t lowerLimit;
@@ -979,7 +996,13 @@ int32_t View::calculateKnobPosForModEncoderTurn(ModelStackWithAutoParam* modelSt
 	}
 	int32_t new_knob_pos = std::clamp(knobPos + offset, lowerLimit, upperLimit);
 	if (collection->shouldParamIndicateMiddleValue(modelStackWithParam)) {
-		return encoders::ContinuousEncoder::stopAtCenter(knobPos, new_knob_pos, middleKnobPos(kind));
+		new_knob_pos = encoders::ContinuousEncoder::stopAtCenter(knobPos, new_knob_pos, middleKnobPos(kind));
+	}
+	if (idleSelector) {
+		currentSong->globalEffectable.idleStutterRateKnobPos = new_knob_pos;
+		if (automated) {
+			new_knob_pos = Stutterer::quantizedKnobPos(new_knob_pos);
+		}
 	}
 	return new_knob_pos;
 }
@@ -1202,27 +1225,16 @@ void View::displayModEncoderValuePopup(params::Kind kind, int32_t paramID, int32
 	int32_t current_display_value = 0;
 	if (isParamQuantizedStutter(kind, paramID,
 	                            (ModControllableAudio*)view.activeModControllableModelStack.modControllable)
-	    && !isUIModeActive(UI_MODE_STUTTERING)) {
-		if (newKnobPos < -39) { // 4ths stutter: no leds turned on
-			current_display_value = 4;
-			parameter_value.append("4ths");
-		}
-		else if (newKnobPos < -14) { // 8ths stutter: 1 led turned on
-			current_display_value = 8;
-			parameter_value.append("8ths");
-		}
-		else if (newKnobPos < 14) { // 16ths stutter: 2 leds turned on
-			current_display_value = 16;
-			parameter_value.append("16ths");
-		}
-		else if (newKnobPos < 39) { // 32nds stutter: 3 leds turned on
-			current_display_value = 32;
-			parameter_value.append("32nds");
-		}
-		else { // 64ths stutter: all 4 leds turned on
-			current_display_value = 64;
-			parameter_value.append("64ths");
-		}
+	    && !stutterer.isStuttering(view.activeModControllableModelStack.modControllable)) {
+		auto* manager = activeModControllableModelStack.paramManager;
+		auto* collection = manager ? manager->summaries[0].paramCollection : nullptr;
+		bool automated = currentSong->usesEffectiveStutterRate(manager) && collection
+		                 && collection->getParamKind() == kind
+		                 && manager->getUnpatchedParamSet()->params[paramID].isAutomated();
+		int32_t division = Stutterer::subdivisionIndex(newKnobPos, automated);
+		current_display_value = 4 << division;
+		constexpr const char* labels[] = {"4ths", "8ths", "16ths", "32nds", "64ths"};
+		parameter_value.append(labels[division]);
 	}
 	// if turning arpeggiator rhythm mod encoder
 	else if (isParamArpRhythm(kind, paramID)) {
@@ -1382,6 +1394,9 @@ void View::flushPendingModEncoderValuePopup() {
 
 // convert deluge internal knobPos range to same range as used by menu's.
 int32_t View::calculateKnobPosForDisplay(params::Kind kind, int32_t paramID, int32_t knobPos) {
+	if (params::isParamToggle(kind, paramID)) {
+		return knobPos >= kKnobPosOffset ? 1 : 0;
+	}
 	if (kind == params::Kind::MIDI) {
 		return knobPos;
 	}
@@ -1412,6 +1427,10 @@ void View::instrumentBeenEdited() {
 }
 
 void View::modEncoderButtonAction(uint8_t whichModEncoder, bool on) {
+	// A release belongs to the original song gate even after changing selection or modifiers.
+	if (!on && currentSong->globalEffectable.stutterEncoderButtonAction(whichModEncoder, false)) {
+		return;
+	}
 
 	// If the learn button is pressed, user is trying to copy or paste, and the fact that we've ended up here means they
 	// can't
@@ -1515,22 +1534,11 @@ void View::setKnobIndicatorLevel(uint8_t whichModEncoder) {
 		knobPos = std::clamp(knobPos, lowerLimit, 64_i32);
 		if (isParamQuantizedStutter(kind, modelStackWithParam->paramId,
 		                            (ModControllableAudio*)modelStackWithParam->modControllable)
-		    && !isUIModeActive(UI_MODE_STUTTERING)) {
-			if (knobPos < -39) { // 4ths stutter: no leds turned on
-				knobPos = -64;
-			}
-			else if (knobPos < -14) { // 8ths stutter: 1 led turned on
-				knobPos = -32;
-			}
-			else if (knobPos < 14) { // 16ths stutter: 2 leds turned on
-				knobPos = 0;
-			}
-			else if (knobPos < 39) { // 32nds stutter: 3 leds turned on
-				knobPos = 32;
-			}
-			else { // 64ths stutter: all 4 leds turned on
-				knobPos = 64;
-			}
+		    && !stutterer.isStuttering(view.activeModControllableModelStack.modControllable)) {
+			int32_t index = Stutterer::subdivisionIndex(
+			    knobPos, currentSong->usesEffectiveStutterRate(modelStackWithParam->paramManager)
+			                 && modelStackWithParam->autoParam->isAutomated());
+			knobPos = (index - 2) * 32;
 		}
 		knobPos += kKnobPosOffset;
 

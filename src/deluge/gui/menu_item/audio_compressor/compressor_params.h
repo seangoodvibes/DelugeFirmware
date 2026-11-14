@@ -30,7 +30,9 @@ public:
 		this->setValue(computeCurrentValueForHalfPrecisionMenuItem(
 		    soundEditor.currentParamManager->getUnpatchedParamSet()->getValue(getP())));
 	}
-	int32_t getFinalValue() override { return computeFinalValueForHalfPrecisionMenuItem(this->getValue()); }
+	int32_t getFinalValue(ModelStackWithAutoParam*) override {
+		return computeFinalValueForHalfPrecisionMenuItem(this->getValue());
+	}
 };
 
 } // namespace deluge::gui::menu_item::audio_compressor

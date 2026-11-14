@@ -191,7 +191,7 @@ public:
 	bool isClipContext();
 
 	int32_t calculateKnobPosForModEncoderTurn(ModelStackWithAutoParam* modelStackWithParam, int32_t knobPos,
-	                                          int32_t offset);
+	                                          int32_t offset, bool quantizedSongRate = false);
 
 private:
 	void clearModEncoderCenterHolds();

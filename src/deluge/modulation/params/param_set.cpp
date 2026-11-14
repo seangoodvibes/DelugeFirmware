@@ -124,7 +124,8 @@ void ParamSet::processCurrentPos(ModelStackWithParamCollection* modelStack, int3
 		AutoParam* param = &params[p];
 		ModelStackWithAutoParam* modelStackWithAutoParam = modelStack->addAutoParam(p, param);
 		int32_t ticksTilNextEventThisParam =
-		    param->processCurrentPos(modelStackWithAutoParam, reversed, didPingpong, mayInterpolate);
+		    param->processCurrentPos(modelStackWithAutoParam, reversed, didPingpong,
+		                             mayInterpolate && !params::isParamToggle(getParamKind(), p));
 		ticksTilNextEvent = std::min(ticksTilNextEvent, ticksTilNextEventThisParam);
 
 		checkWhetherParamHasInterpolationNow(modelStack, p);
@@ -183,12 +184,14 @@ void ParamSet::setPlayPos(uint32_t pos, ModelStackWithParamCollection* modelStac
 }
 
 void ParamSet::writeParamAsAttribute(Serializer& writer, char const* name, int32_t p, bool writeAutomation,
-                                     bool onlyIfContainsSomething, int32_t* valuesForOverride) {
+                                     bool onlyIfContainsSomething, int32_t* valuesForOverride,
+                                     const int32_t* unautomatedValue) {
 	if (onlyIfContainsSomething && !params[p].containsSomething()) {
 		return;
 	}
 
-	int32_t* valueForOverride = valuesForOverride ? &valuesForOverride[p] : nullptr;
+	const int32_t* valueForOverride =
+	    params[p].isAutomated() ? (valuesForOverride ? &valuesForOverride[p] : nullptr) : unautomatedValue;
 	writer.insertCommaIfNeeded();
 	writer.write("\n");
 	writer.printIndents();
@@ -400,6 +403,10 @@ void UnpatchedParamSet::beenCloned(bool copyAutomation, int32_t reverseDirection
 	ParamSet::beenCloned(copyAutomation, reverseDirectionWithLength);
 }
 
+bool UnpatchedParamSet::mayParamInterpolate(int32_t paramId) {
+	return !params::isParamToggle(kind, paramId);
+}
+
 bool UnpatchedParamSet::shouldInterpolateWithFloat(ModelStackWithParamId const* modelStack) {
 	// Global
 	if (modelStack->paramCollection->getParamKind() == deluge::modulation::params::Kind::UNPATCHED_GLOBAL) {
@@ -418,7 +425,7 @@ bool UnpatchedParamSet::shouldParamIndicateMiddleValue(ModelStackWithParamId con
 		return !(((ModControllableAudio*)modelStack->modControllable)->stutterConfig.useSongStutter
 		             ? currentSong->globalEffectable.stutterConfig.quantized
 		             : ((ModControllableAudio*)modelStack->modControllable)->stutterConfig.quantized)
-		       || isUIModeActive(UI_MODE_STUTTERING);
+		       || stutterer.isStuttering(modelStack->modControllable);
 	case params::UNPATCHED_BASS:
 	case params::UNPATCHED_TREBLE:
 		return true;
@@ -436,6 +443,9 @@ bool UnpatchedParamSet::shouldParamIndicateMiddleValue(ModelStackWithParamId con
 	return false;
 }
 int32_t UnpatchedParamSet::paramValueToKnobPos(int32_t paramValue, ModelStackWithAutoParam* modelStack) {
+	if (modelStack && params::isParamToggle(kind, modelStack->paramId)) {
+		return paramValue > 0 ? 64 : -64;
+	}
 	if (modelStack && (modelStack->paramId == params::UNPATCHED_COMPRESSOR_THRESHOLD)) {
 		return (paramValue >> 24) - 64;
 	}
@@ -445,6 +455,9 @@ int32_t UnpatchedParamSet::paramValueToKnobPos(int32_t paramValue, ModelStackWit
 }
 
 int32_t UnpatchedParamSet::knobPosToParamValue(int32_t knobPos, ModelStackWithAutoParam* modelStack) {
+	if (modelStack && params::isParamToggle(kind, modelStack->paramId)) {
+		return knobPos >= 0 ? INT32_MAX : INT32_MIN;
+	}
 	if (modelStack && (modelStack->paramId == params::UNPATCHED_COMPRESSOR_THRESHOLD)) {
 		int32_t paramValue = 2147483647;
 		if (knobPos < 64) {
@@ -455,10 +468,6 @@ int32_t UnpatchedParamSet::knobPosToParamValue(int32_t knobPos, ModelStackWithAu
 	else {
 		return ParamSet::knobPosToParamValue(knobPos, modelStack);
 	}
-}
-
-bool UnpatchedParamSet::doesParamIdAllowAutomation(ModelStackWithParamId const* modelStack) {
-	return (modelStack->paramId != params::UNPATCHED_STUTTER_RATE);
 }
 
 bool UnpatchedParamSet::shouldRecordUnautomatedParamChange(ModelStackWithParamId const* modelStack) {

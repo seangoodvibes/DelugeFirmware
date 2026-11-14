@@ -147,7 +147,8 @@ private:
 	                          int32_t on);
 	bool isPadShortcut(int32_t xDisplay, int32_t yDisplay);
 	bool setParameterValue(ModelStackWithThreeMainThings* modelStack, deluge::modulation::params::Kind paramKind,
-	                       int32_t paramID, int32_t xDisplay, int32_t knobPos, bool renderDisplay = true);
+	                       int32_t paramID, int32_t xDisplay, int32_t knobPos, bool renderDisplay = true,
+	                       bool releasingPad = false);
 	void getParameterValue(ModelStackWithThreeMainThings* modelStack, deluge::modulation::params::Kind paramKind,
 	                       int32_t paramID, int32_t xDisplay, bool renderDisplay = true);
 	void padPressAction(ModelStackWithThreeMainThings* modelStack, deluge::modulation::params::Kind paramKind,
@@ -157,6 +158,7 @@ private:
 	void resetFXColumn(ModelStackWithThreeMainThings* modelStack, int32_t xDisplay);
 	void releaseViewOnExit(ModelStackWithThreeMainThings* modelStack);
 	void resetPadPressInfo();
+	int32_t stutterPadColumn = kNoSelection;
 	void releaseStutter(ModelStackWithThreeMainThings* modelStack);
 
 	/// write/load default values

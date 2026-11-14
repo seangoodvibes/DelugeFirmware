@@ -556,8 +556,9 @@ void ModControllableAudio::writeParamAttributesToFile(Serializer& writer, ParamM
                                                       bool writeAutomation, int32_t* valuesForOverride) {
 	UnpatchedParamSet* unpatchedParams = paramManager->getUnpatchedParamSet();
 
-	unpatchedParams->writeParamAsAttribute(writer, "stutterRate", params::UNPATCHED_STUTTER_RATE, writeAutomation,
-	                                       false, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(
+	    writer, "stutterRate", params::UNPATCHED_STUTTER_RATE, writeAutomation, false, valuesForOverride,
+	    stutterer.idleValueForSave(unpatchedParams->params[params::UNPATCHED_STUTTER_RATE]));
 	unpatchedParams->writeParamAsAttribute(writer, "sampleRateReduction", params::UNPATCHED_SAMPLE_RATE_REDUCTION,
 	                                       writeAutomation, false, valuesForOverride);
 	unpatchedParams->writeParamAsAttribute(writer, "bitCrush", params::UNPATCHED_BITCRUSHING, writeAutomation, false,
@@ -1409,14 +1410,26 @@ const uint32_t stutterUIModes[] = {UI_MODE_CLIP_PRESSED_IN_SONG_VIEW, UI_MODE_HO
                                    UI_MODE_HOLDING_ARRANGEMENT_ROW_AUDITION, UI_MODE_AUDITIONING, 0};
 
 void ModControllableAudio::beginStutter(ParamManagerForTimeline* paramManager) {
+	if (currentSong && currentSong->globalEffectable.stutterTriggerOwnsCapture()) {
+		return;
+	}
 	if (!isUIModeWithinRange(stutterUIModes)) {
 		return;
+	}
+	char memory[MODEL_STACK_MAX_SIZE];
+	ModelStackWithAutoParam* rateStack = nullptr;
+	if (view.activeModControllableModelStack.modControllable == this
+	    && view.activeModControllableModelStack.paramManager == paramManager) {
+		copyModelStack(memory, &view.activeModControllableModelStack, sizeof(ModelStackWithThreeMainThings));
+		rateStack = reinterpret_cast<ModelStackWithThreeMainThings*>(memory)->getUnpatchedAutoParamFromId(
+		    params::UNPATCHED_STUTTER_RATE);
 	}
 	if (Error::NONE
 	    == stutterer.beginStutter(
 	        this, paramManager,
 	        stutterConfig.useSongStutter ? currentSong->globalEffectable.stutterConfig : stutterConfig,
-	        currentSong->getInputTickMagnitude(), playbackHandler.getTimePerInternalTickInverse())) {
+	        currentSong->getInputTickMagnitude(), playbackHandler.getTimePerInternalTickInverse(), rateStack, -1,
+	        paramManager == &currentSong->paramManager ? Stutterer::Source::SONG_MANUAL : Stutterer::Source::CLIP)) {
 		// Redraw the LEDs. Really only for quantized stutter, but doing it for unquantized won't hurt.
 		view.notifyParamAutomationOccurred(paramManager);
 		enterUIMode(UI_MODE_STUTTERING);
@@ -1432,7 +1445,18 @@ void ModControllableAudio::processStutter(std::span<StereoSample> buffer, ParamM
 
 // paramManager is optional - if you don't send it, it won't restore the stutter rate and we won't redraw the LEDs
 void ModControllableAudio::endStutter(ParamManagerForTimeline* paramManager) {
-	stutterer.endStutter(paramManager);
+	if (!stutterer.isStuttering(this) || (currentSong && currentSong->globalEffectable.stutterTriggerOwnsCapture())) {
+		return;
+	}
+	char memory[MODEL_STACK_MAX_SIZE];
+	ModelStackWithAutoParam* rateStack = nullptr;
+	if (paramManager && view.activeModControllableModelStack.modControllable == this
+	    && view.activeModControllableModelStack.paramManager == paramManager) {
+		copyModelStack(memory, &view.activeModControllableModelStack, sizeof(ModelStackWithThreeMainThings));
+		rateStack = reinterpret_cast<ModelStackWithThreeMainThings*>(memory)->getUnpatchedAutoParamFromId(
+		    params::UNPATCHED_STUTTER_RATE);
+	}
+	stutterer.endStutter(paramManager, rateStack);
 	if (paramManager) {
 		// Redraw the LEDs.
 		view.notifyParamAutomationOccurred(paramManager);

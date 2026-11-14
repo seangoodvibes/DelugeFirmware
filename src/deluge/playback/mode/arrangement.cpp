@@ -128,6 +128,8 @@ void Arrangement::doTickForward(int32_t posIncrement) {
 		currentSong->updateBPMFromAutomation();
 	}
 
+	currentSong->globalEffectable.updateStutterTrigger(&currentSong->paramManager);
+
 	int32_t nearestArpTickTime = 2147483647;
 
 	for (uint8_t iPass = 0; iPass < 2; iPass++) {
@@ -348,6 +350,7 @@ void Arrangement::resetPlayPos(int32_t newPos, bool doingComplete, int32_t butto
 
 	AudioEngine::bypassCulling = true;
 
+	currentSong->globalEffectable.seekStutterTrigger(newPos);
 	playbackStartedAtPos = newPos;
 	lastProcessedPos = newPos;
 	arrangerView.xScrollWhenPlaybackStarted = currentSong->xScroll[NAVIGATION_ARRANGEMENT];

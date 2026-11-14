@@ -215,6 +215,10 @@ public:
 	int32_t getInputTickMagnitude() const { return insideWorldTickMagnitude + insideWorldTickMagnitudeOffsetFromBPM; }
 
 	GlobalEffectableForSong globalEffectable;
+	bool legacyStutterRateSelectors = false;
+	bool usesEffectiveStutterRate(const ParamManager* manager) const {
+		return manager == &paramManager && !legacyStutterRateSelectors;
+	}
 
 	ClipArray sessionClips;
 	ClipArray arrangementOnlyClips;

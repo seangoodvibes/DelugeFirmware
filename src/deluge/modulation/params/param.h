@@ -233,6 +233,7 @@ enum UnpatchedGlobal : ParamType {
 	UNPATCHED_SIDECHAIN_VOLUME,
 	UNPATCHED_PITCH_ADJUST,
 	UNPATCHED_TEMPO,
+	UNPATCHED_STUTTER_TRIGGER,
 	UNPATCHED_GLOBAL_MAX_NUM,
 };
 
@@ -262,6 +263,17 @@ constexpr ParamType kUnpatchedAndPatchedMaximum = kMaxNumUnpatchedParams + UNPAT
 static_assert(kMaxNumUnpatchedParams < STATIC_START, "Error: Too many UNPATCHED parameters, (collision with STATIC)");
 
 bool isParamBipolar(Kind kind, int32_t paramID);
+/// On/Off parameters using INT32_MIN for Off and INT32_MAX for On.
+bool isParamToggle(Kind kind, int32_t paramID);
+
+// Adjacent recorded captures can share an Off/On tick. Preserve their distinct On nodes on replay.
+constexpr int32_t kStutterRetrigger = INT32_MAX - 1;
+constexpr int32_t stutterGateValue(int32_t value, bool preserveRetrigger) {
+	if (preserveRetrigger && value == kStutterRetrigger) {
+		return value;
+	}
+	return value > 0 ? INT32_MAX : INT32_MIN;
+}
 bool isParamPan(Kind kind, int32_t paramID);
 bool isParamPitch(Kind kind, int32_t paramID);
 bool isParamPitchBend(Kind kind, int32_t paramID);

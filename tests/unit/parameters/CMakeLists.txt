@@ -8,6 +8,7 @@ add_executable(ParameterTests
   ../../../src/deluge/util/container/array/ordered_resizeable_array_with_multi_word_key.cpp
   ../../../src/deluge/modulation/params/param_manager.cpp
   ../../../src/deluge/modulation/params/param_collection.cpp
+  ../../../src/deluge/modulation/params/param.cpp
   ../../../src/deluge/modulation/params/param_set.cpp
   ../../../src/deluge/modulation/patch/patch_cable_set.cpp
   ../../../src/deluge/modulation/patch/patch_cable.cpp

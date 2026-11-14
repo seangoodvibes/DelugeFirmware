@@ -26,6 +26,26 @@ public:
 	uint8_t* getModKnobMode() override { return &modKnobMode; }
 
 	uint8_t modKnobMode;
+	// Keep the position within a subdivision when a gold encoder turn spans several increments.
+	int8_t idleStutterRateKnobPos = 0;
+
+	bool modEncoderButtonAction(uint8_t whichModEncoder, bool on, ModelStackWithThreeMainThings* modelStack) override;
+	void setStutterTrigger(bool on);
+	bool stutterEncoderButtonAction(uint8_t whichModEncoder, bool on);
+	void updateStutterTrigger(ParamManagerForTimeline* paramManager);
+	void finishStutterRecording();
+	void seekStutterTrigger(int32_t newPos);
+	void stopStutterTrigger(ParamManagerForTimeline* paramManager);
+	bool isStutterTriggerHeld() const { return stutterTriggerHeld; }
+	bool stutterTriggerOwnsCapture() const { return triggerOwnsCapture; }
+
+private:
+	int32_t stutterTriggerValue = INT32_MIN;
+	bool triggerOwnsCapture = false;
+	bool stutterTriggerHeld = false;
+	uint8_t stutterEncodersHeld = 0;
+	bool changingStutterTrigger = false;
+	int32_t stutterTriggerRecordPos = -1;
 
 protected:
 	bool isSong() override { return true; }

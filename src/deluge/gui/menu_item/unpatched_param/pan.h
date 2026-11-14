@@ -29,7 +29,7 @@ protected:
 	[[nodiscard]] int32_t getMaxValue() const override { return kMaxMenuRelativeValue; }
 	[[nodiscard]] int32_t getMinValue() const override { return kMinMenuRelativeValue; }
 	[[nodiscard]] RenderingStyle getRenderingStyle() const override { return PAN; }
-	int32_t getFinalValue() override;
+	int32_t getFinalValue(ModelStackWithAutoParam*) override;
 	void readCurrentValue() override;
 };
 } // namespace deluge::gui::menu_item::unpatched_param

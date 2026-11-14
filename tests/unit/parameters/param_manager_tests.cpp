@@ -1,6 +1,9 @@
 #include "CppUTest/TestHarness.h"
+#include "CppUTestExt/MockSupport.h"
 #include "memory/general_memory_allocator.h"
 #include "mocks/memory.h"
+#include "model/model_stack.h"
+#include "modulation/automation/copied_param_automation.h"
 #include "modulation/params/param_manager.h"
 #include "modulation/params/param_node.h"
 #include "modulation/params/param_set.h"
@@ -53,6 +56,75 @@ void populateCollections(ParamManager& manager) {
 // branches. These diagnostics describe framework expansion rather than test logic.
 // NOLINTBEGIN(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
 TEST_GROUP(ParamManagerTests){};
+
+TEST(ParamManagerTests, ExpressionPlaybackInterpolatesStoredRamps) {
+	ParamManager manager;
+	CHECK(manager.ensureExpressionParamSetExists());
+	auto* expression = manager.getExpressionParamSet();
+	for (int32_t id : {X_PITCH_BEND, Z_PRESSURE}) {
+		ModelStackWithAutoParam stack{};
+		stack.addParam(expression, manager.getExpressionParamSetSummary(), id, &expression->params[id]);
+		CHECK(stack.autoParam->setNodeAtPos(0, 0, false) >= 0);
+		CHECK(stack.autoParam->setNodeAtPos(24, 24000, true) >= 0);
+		CHECK_EQUAL(12000, stack.autoParam->getValueAtPos(12, &stack));
+	}
+}
+
+TEST(ParamManagerTests, StutterTriggerHoldsItsValueUntilEachCaptureBoundary) {
+	namespace params = deluge::modulation::params;
+	ParamManager manager;
+	CHECK(manager.setupUnpatched() == Error::NONE);
+	auto* global = manager.getUnpatchedParamSet();
+	global->kind = params::Kind::UNPATCHED_GLOBAL;
+	ModelStackWithAutoParam stack{};
+	stack.addParam(global, manager.getUnpatchedParamSetSummary(), params::UNPATCHED_STUTTER_TRIGGER,
+	               &global->params[params::UNPATCHED_STUTTER_TRIGGER]);
+	CHECK(stack.autoParam->setNodeAtPos(0, INT32_MIN, false) >= 0);
+	CHECK(stack.autoParam->setNodeAtPos(8, INT32_MAX, true) >= 0);
+	CHECK(stack.autoParam->setNodeAtPos(12, INT32_MAX - 1, false) >= 0);
+	CHECK_EQUAL(INT32_MIN, stack.autoParam->getValueAtPos(4, &stack));
+	CHECK_EQUAL(INT32_MAX, stack.autoParam->getValueAtPos(11, &stack));
+	CHECK_EQUAL(INT32_MAX - 1, stack.autoParam->getValueAtPos(12, &stack));
+}
+
+TEST_GROUP(AutomationPasteTests){void teardown() override{mock().clear();
+}
+}
+;
+
+TEST(AutomationPasteTests, OnlyTriggerClipboardPreservesRecordedRetriggers) {
+	namespace params = deluge::modulation::params;
+	ParamManagerForTimeline manager;
+	CHECK(manager.setupUnpatched() == Error::NONE);
+	auto* global = manager.getUnpatchedParamSet();
+	global->kind = params::Kind::UNPATCHED_GLOBAL;
+	ModelStackWithAutoParam stack{};
+	stack.paramManager = &manager;
+	stack.addParam(global, manager.getUnpatchedParamSetSummary(), params::UNPATCHED_STUTTER_TRIGGER,
+	               &global->params[params::UNPATCHED_STUTTER_TRIGGER]);
+	std::array<ParamNode, 4> nodes{};
+	constexpr std::array<int32_t, 4> values{1, params::kStutterRetrigger, INT32_MAX, 0};
+	for (int32_t i = 0; i < 4; ++i) {
+		nodes[i].pos = i * 8;
+		nodes[i].value = values[i];
+		nodes[i].interpolated = true;
+	}
+	CopiedParamAutomation clipboard{};
+	clipboard.nodes = nodes.data();
+	clipboard.numNodes = nodes.size();
+	clipboard.width = 32;
+	mock().expectNCalls(2, "getLoopLength").andReturnValue(32);
+	stack.autoParam->paste(0, 32, 1.0f, &stack, &clipboard, false);
+	for (int32_t i = 0; i < 4; ++i) {
+		auto* node = stack.autoParam->nodes.getElement(i);
+		CHECK_EQUAL(i < 3 ? INT32_MAX : INT32_MIN, node->value);
+		CHECK_FALSE(node->interpolated);
+	}
+	clipboard.isStutterTrigger = true;
+	stack.autoParam->paste(0, 32, 1.0f, &stack, &clipboard, false);
+	CHECK_EQUAL(params::kStutterRetrigger, stack.autoParam->getValueAtPos(8, &stack));
+	mock().checkExpectations();
+}
 
 TEST(ParamManagerTests, PatchedSetupUsesOneAlignedAllocation) {
 	ParamManager manager;

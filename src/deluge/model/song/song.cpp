@@ -1316,7 +1316,12 @@ weAreInArrangementEditorOrInClipInstance:
 	int32_t* valuesForOverride = paramsInAutomationMode ? unautomatedParamValues : NULL;
 
 	writer.writeOpeningTagBeginning("songParams");
+	if (legacyStutterRateSelectors) {
+		writer.writeAttribute("stutterRateUsesSelectors", 1);
+	}
 	GlobalEffectableForClip::writeParamAttributesToFile(writer, &paramManager, true, valuesForOverride);
+	paramManager.getUnpatchedParamSet()->writeParamAsAttribute(
+	    writer, "stutterTrigger", params::UNPATCHED_STUTTER_TRIGGER, true, false, valuesForOverride);
 	writer.writeOpeningTagEnd();
 	GlobalEffectableForClip::writeParamTagsToFile(writer, &paramManager, true, valuesForOverride);
 	writer.writeClosingTag("songParams");
@@ -2122,7 +2127,9 @@ loadOutput:
 
 			else if (!strcmp(tagName, "songParams")) {
 				reader.match('{');
-				GlobalEffectableForClip::readParamsFromFile(reader, &paramManager, 2147483647);
+				legacyStutterRateSelectors =
+				    GlobalEffectableForClip::readParamsFromFile(reader, &paramManager, 2147483647)
+				    && paramManager.getUnpatchedParamSet()->params[params::UNPATCHED_STUTTER_RATE].isAutomated();
 				reader.exitTag("songParams", true);
 			}
 
@@ -4856,6 +4863,14 @@ void Song::setParamsInAutomationMode(bool newState) {
 		// Back up the unautomated values
 		for (int32_t p = 0; p < params::kMaxNumUnpatchedParams; p++) {
 			unautomatedParamValues[p] = unpatchedParams->params[p].getCurrentValue();
+		}
+		// This backup is only restored or saved if the lane becomes automated during the take.
+		if (globalEffectable.stutterConfig.quantized
+		    && !unpatchedParams->params[params::UNPATCHED_STUTTER_RATE].isAutomated()) {
+			auto& backup = unautomatedParamValues[params::UNPATCHED_STUTTER_RATE];
+			const int32_t* idle = stutterer.idleValueForSave(unpatchedParams->params[params::UNPATCHED_STUTTER_RATE]);
+			int32_t knobPos = unpatchedParams->paramValueToKnobPos(idle ? *idle : backup, nullptr);
+			backup = unpatchedParams->knobPosToParamValue(Stutterer::quantizedKnobPos(knobPos), nullptr);
 		}
 	}
 

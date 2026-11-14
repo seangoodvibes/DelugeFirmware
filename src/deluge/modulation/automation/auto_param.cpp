@@ -42,6 +42,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <math.h>
+#include <optional>
+
+namespace params = deluge::modulation::params;
 
 #define SAMPLES_TO_CLEAR_AFTER_RECORD 8820          // 200ms
 #define SAMPLES_TO_IGNORE_AFTER_BEGIN_OVERRIDE 9200 // 200ms + a bit
@@ -92,6 +95,39 @@ void AutoParam::setCurrentValueWithNoReversionOrRecording(ModelStackWithAutoPara
 	modelStack->paramCollection->notifyParamModifiedInSomeWay(modelStack, oldValue, false, automatedNow, automatedNow);
 }
 
+// An empty master rate lane holds the selector. Its first automation edit has to
+// preserve the same sounding subdivision in the parts of the song outside the edit.
+static std::optional<int32_t> initialSongRateForAutomation(AutoParam& rate, ModelStackWithAutoParam const* stack) {
+	if (rate.isAutomated() || stack->paramId != params::UNPATCHED_STUTTER_RATE || !stack->song
+	    || !stack->song->usesEffectiveStutterRate(stack->paramManager)
+	    || stack->paramCollection->getParamKind() != params::Kind::UNPATCHED_GLOBAL) {
+		return std::nullopt;
+	}
+	if (!stack->song->globalEffectable.stutterConfig.quantized) {
+		return rate.getCurrentValue();
+	}
+	const int32_t* idle = stutterer.idleValueForSave(rate);
+	int32_t selector = stack->paramCollection->paramValueToKnobPos(idle ? *idle : rate.getCurrentValue(), nullptr);
+	return stack->paramCollection->knobPosToParamValue(Stutterer::quantizedKnobPos(selector), nullptr);
+}
+
+bool AutoParam::prepareSongRateAutomation(ModelStackWithAutoParam const* stack, ActionType actionType) {
+	auto baseline = initialSongRateForAutomation(*this, stack);
+	if (!baseline) {
+		return true;
+	}
+	if (Action* action = actionLogger.getNewAction(actionType, ActionAddition::ALLOWED)) {
+		action->recordParamChangeIfNotAlreadySnapshotted(stack);
+	}
+	if (setNodeAtPos(0, *baseline, false) < 0) {
+		return false;
+	}
+	int32_t oldValue = currentValue;
+	currentValue = *baseline;
+	stack->paramCollection->notifyParamModifiedInSomeWay(stack, oldValue, true, false, true);
+	return true;
+}
+
 // Clip not required, but if you don't supply it, you can't record anything.
 // You can assume that this will always change the currentValue.
 // livePos may be supplied as -1, meaning get it live. Or, you can override this by specifying one.
@@ -100,7 +136,8 @@ void AutoParam::setCurrentValueWithNoReversionOrRecording(ModelStackWithAutoPara
 // possible in case they later switch it from Synth to MIDI output.
 void AutoParam::setCurrentValueInResponseToUserInput(int32_t value, ModelStackWithAutoParam const* modelStack,
                                                      bool shouldLogAction, int32_t livePos,
-                                                     bool mayDeleteNodesInLinearRun, bool doMPEMode) {
+                                                     bool mayDeleteNodesInLinearRun, bool doMPEMode, bool stepChange) {
+	bool isStutterTrigger = params::isParamToggle(modelStack->paramCollection->getParamKind(), modelStack->paramId);
 	int32_t oldValue = currentValue;
 	bool automatedBefore = isAutomated();
 	bool automationChanged = false;
@@ -117,7 +154,7 @@ void AutoParam::setCurrentValueInResponseToUserInput(int32_t value, ModelStackWi
 		    && modelStack->getTimelineCounter()->armedForRecording) {
 
 			// If in record mode and shift button held down, delete automation
-			if (Buttons::isShiftButtonPressed()) {
+			if (Buttons::isShiftButtonPressed() && !isStutterTrigger && !stepChange) {
 
 				if (isAutomated()) {
 					Action* action =
@@ -129,6 +166,12 @@ void AutoParam::setCurrentValueInResponseToUserInput(int32_t value, ModelStackWi
 				return;
 			}
 
+			if (!automatedBefore && !stepChange && modelStack->paramId == params::UNPATCHED_STUTTER_RATE) {
+				if (!prepareSongRateAutomation(modelStack, ActionType::RECORD)) {
+					return;
+				}
+				stepChange = isAutomated() && modelStack->song->globalEffectable.stutterConfig.quantized;
+			}
 			Action* action = actionLogger.getNewAction(ActionType::RECORD, ActionAddition::ALLOWED);
 
 			if (livePos == -1) {
@@ -139,7 +182,8 @@ void AutoParam::setCurrentValueInResponseToUserInput(int32_t value, ModelStackWi
 			// 1. While recording, any nodes in that region are going to be ignored anyway.
 			// 2. If recording is exited, we want to have a 0.2s transition before going back to the next node
 			uint32_t timePerInternalTick = playbackHandler.getTimePerInternalTick();
-			int32_t ticksToClear = (uint16_t)SAMPLES_TO_CLEAR_AFTER_RECORD / timePerInternalTick;
+			int32_t ticksToClear =
+			    (isStutterTrigger || stepChange) ? 0 : (uint16_t)SAMPLES_TO_CLEAR_AFTER_RECORD / timePerInternalTick;
 
 			// If the Clip is too short to meaningfully record anything / not cause an error
 			int32_t effectiveLength = modelStack->getLoopLength();
@@ -191,6 +235,17 @@ investigatePrevNode:
 						prevNodeI = reversed ? 0 : (nodes.getNumElements() - 1);
 						goto investigatePrevNode;
 					}
+				}
+			}
+
+			if (stepChange) {
+				shouldInterpolateRegionStart = false;
+			}
+			if (isStutterTrigger) {
+				shouldInterpolateRegionStart = false;
+				// Preserve silence before the first recorded press on the non-looping song timeline.
+				if (!nodes.getNumElements() && livePos > 0 && setNodeAtPos(0, INT32_MIN, false) == -1) {
+					goto getOut;
 				}
 			}
 
@@ -372,6 +427,7 @@ removeMiddleNodeInRun:
 void AutoParam::deleteAutomation(Action* action, ModelStackWithAutoParam const* modelStack, bool shouldNotify) {
 
 	bool wasAutomated = isAutomated();
+	int32_t oldValue = currentValue;
 
 	if (action) {
 		action->recordParamChangeIfNotAlreadySnapshotted(modelStack, true);
@@ -384,8 +440,16 @@ void AutoParam::deleteAutomation(Action* action, ModelStackWithAutoParam const* 
 	resetInterpolationIncrement();
 	renewedOverridingAtTime = 0;
 
+	if (wasAutomated && modelStack->song && modelStack->song->usesEffectiveStutterRate(modelStack->paramManager)
+	    && modelStack->paramId == params::UNPATCHED_STUTTER_RATE
+	    && modelStack->paramCollection->getParamKind() == params::Kind::UNPATCHED_GLOBAL
+	    && modelStack->song->globalEffectable.stutterConfig.quantized) {
+		int32_t knob = modelStack->paramCollection->paramValueToKnobPos(oldValue, nullptr);
+		currentValue =
+		    modelStack->paramCollection->knobPosToParamValue(Stutterer::selectorForEffectiveRate(knob), nullptr);
+	}
 	if (shouldNotify && wasAutomated) {
-		modelStack->paramCollection->notifyParamModifiedInSomeWay(modelStack, getCurrentValue(), true, true, false);
+		modelStack->paramCollection->notifyParamModifiedInSomeWay(modelStack, oldValue, true, true, false);
 	}
 }
 
@@ -483,6 +547,22 @@ int32_t AutoParam::processCurrentPos(ModelStackWithAutoParam const* modelStack, 
 	else {
 		ParamNode* nodeToRight = nodes.getElement(iRight);
 		nextNodeInOurDirection = nodeToRight;
+	}
+
+	// The held song trigger is a gate. Overdub only the node we actually
+	// crossed, without creating a transition into the next (possibly unplayed) node.
+	if (params::isParamToggle(modelStack->paramCollection->getParamKind(), modelStack->paramId) && modelStack->song
+	    && modelStack->getTimelineCounterAllowNull() == modelStack->song
+	    && modelStack->song->globalEffectable.isStutterTriggerHeld()) {
+		if (playbackHandler.isCurrentlyRecording() && modelStack->song->armedForRecording
+		    && (nodeJustReached->value != currentValue || nodeJustReached->interpolated)) {
+			if (auto* action = actionLogger.getNewAction(ActionType::RECORD, ActionAddition::ALLOWED)) {
+				action->recordParamChangeIfNotAlreadySnapshotted(modelStack);
+			}
+			nodeJustReached->value = currentValue;
+			nodeJustReached->interpolated = false;
+		}
+		goto getOut;
 	}
 
 	// If overriding...
@@ -1510,7 +1590,8 @@ int32_t AutoParam::getValueAtPos(uint32_t pos, ModelStackWithAutoParam const* mo
 		leftI += nodes.getNumElements();
 	}
 	ParamNode* leftNode = nodes.getElement(leftI);
-	if (!rightNode->interpolated) {
+	if (!rightNode->interpolated
+	    || params::isParamToggle(modelStack->paramCollection->getParamKind(), modelStack->paramId)) {
 returnLeftNodeValue:
 		return leftNode->value;
 	}
@@ -1571,7 +1652,8 @@ void AutoParam::setPlayPos(uint32_t pos, ModelStackWithAutoParam const* modelSta
 		    nodes.getElement(rightI); // This will initially point to the node to the right, regardless of direction;
 		                              // it'll be corrected to left if we're reversed below.
 
-		if (nextNodeOurDirection->interpolated) {
+		if (nextNodeOurDirection->interpolated
+		    && !params::isParamToggle(modelStack->paramCollection->getParamKind(), modelStack->paramId)) {
 
 			if (reversed) {
 				int32_t leftI = rightI - 1;
@@ -2013,12 +2095,12 @@ addNewNodeAt0IfNecessary:
 	}
 }
 
-void AutoParam::writeToFile(Serializer& writer, bool writeAutomation, int32_t* valueForOverride) {
+void AutoParam::writeToFile(Serializer& writer, bool writeAutomation, const int32_t* valueForOverride) {
 	char buffer[9];
 
 	writer.write("0x");
 
-	int32_t valueNow = (valueForOverride && isAutomated()) ? *valueForOverride : currentValue;
+	int32_t valueNow = valueForOverride ? *valueForOverride : currentValue;
 
 	intToHex(valueNow, buffer);
 	writer.write(buffer);
@@ -2216,14 +2298,35 @@ void AutoParam::swapState(AutoParamState* state, ModelStackWithAutoParam const* 
 	bool automatedBefore = isAutomated();
 
 	int32_t oldValueHere = currentValue;
+	const int32_t* idle = automatedBefore ? nullptr : stutterer.idleValueForSave(*this);
 	currentValue = state->value;
-	state->value = oldValueHere;
+	state->value = idle ? *idle : oldValueHere;
 	nodes.swapStateWith(&state->nodes);
 
 	bool automatedNow = isAutomated();
+	if (!automatedNow && stutterer.isCapturingQuantizedRate(*this)) {
+		int32_t selector = modelStack->paramCollection->paramValueToKnobPos(currentValue, nullptr);
+		int32_t liveKnob = stutterer.restoreIdleSelector(currentValue, selector);
+		currentValue = modelStack->paramCollection->knobPosToParamValue(liveKnob, nullptr);
+		resetInterpolationIncrement();
+	}
 
 	modelStack->paramCollection->notifyParamModifiedInSomeWay(modelStack, oldValueHere, true, automatedBefore,
 	                                                          automatedNow);
+}
+
+static CopiedParamAutomation::RateFormat stutterRateFormat(ModelStackWithAutoParam const* stack) {
+	using Format = CopiedParamAutomation::RateFormat;
+	auto kind = stack->paramCollection->getParamKind();
+	if (!params::isParamStutter(kind, stack->paramId) || !stack->song || !stack->modControllable) {
+		return Format::OTHER;
+	}
+	if (stack->song->usesEffectiveStutterRate(stack->paramManager)) {
+		return Format::EFFECTIVE;
+	}
+	auto& config = static_cast<ModControllableAudio*>(stack->modControllable)->stutterConfig;
+	bool quantized = config.useSongStutter ? stack->song->globalEffectable.stutterConfig.quantized : config.quantized;
+	return quantized ? Format::SELECTOR : Format::EFFECTIVE;
 }
 
 void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, ModelStackWithAutoParam const* modelStack,
@@ -2242,7 +2345,26 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 		return;
 	}
 
-	// Save the current value at the start and end of the region w'ere pasting in to, before we start messing with it.
+	bool pasteGate = params::isParamToggle(modelStack->paramCollection->getParamKind(), modelStack->paramId);
+	using Format = CopiedParamAutomation::RateFormat;
+	Format source = copiedParamAutomation->stutterRateFormat;
+	Format dest = stutterRateFormat(modelStack);
+	auto pastedValue = [&](int32_t value) {
+		if (pasteGate) {
+			return params::stutterGateValue(value, copiedParamAutomation->isStutterTrigger);
+		}
+		if (source == Format::OTHER || dest == Format::OTHER || source == dest) {
+			return value;
+		}
+		int32_t knob = modelStack->paramCollection->paramValueToKnobPos(value, nullptr);
+		knob =
+		    dest == Format::EFFECTIVE ? Stutterer::quantizedKnobPos(knob) : Stutterer::selectorForEffectiveRate(knob);
+		return modelStack->paramCollection->knobPosToParamValue(knob, nullptr);
+	};
+
+	// Capture both boundaries before modifying the lane. On the first song rate paste,
+	// all guard nodes and the live parameter must use the automated representation.
+	auto initialRate = initialSongRateForAutomation(*this, modelStack);
 	int32_t startValue = getValueAtPos(startPos, modelStack);
 	int32_t endValue = getValueAtPos(wrappedEndPos, modelStack);
 
@@ -2256,10 +2378,29 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 
 	// Make sure that automation data before the paste region starts and after it ends aligns with what we're about to
 	// put there
-	if (!overwrittingEntireRegion) {
+	if (initialRate) {
+		const ParamNode& first = copiedParamAutomation->nodes[0];
+		bool guardBeforeRamp = startPos > 1 && first.interpolated && pastedValue(first.value) != *initialRate;
+		int32_t guardCount = (startPos > 0) + guardBeforeRamp + (endPos < effectiveLength);
+		if (!nodes.ensureEnoughSpaceAllocated(copiedParamAutomation->numNodes + guardCount)) {
+			return;
+		}
+		if (startPos > 0 && setNodeAtPos(0, *initialRate, false) < 0) {
+			return;
+		}
+		// Keep an incoming ramp from extending into the ticks before the paste.
+		if (guardBeforeRamp && setNodeAtPos(startPos - 1, *initialRate, false) < 0) {
+			return;
+		}
+		if (endPos < effectiveLength && setNodeAtPos(endPos, *initialRate, false) < 0) {
+			return;
+		}
+		currentValue = *initialRate;
+	}
+	else if (!overwrittingEntireRegion) {
 		// The copied parameter automation always has a node at t=0, if that doesn't match the existing content we need
 		// to insert a node right before it to preserve the automation before the paste.
-		if (startValue != copiedParamAutomation->nodes[0].value) {
+		if (startValue != pastedValue(copiedParamAutomation->nodes[0].value)) {
 			int32_t ticksBeforeStart = 1;
 			int32_t resetPos = (ticksBeforeStart > startPos) ? (effectiveLength + startPos) - ticksBeforeStart
 			                                                 : (startPos - ticksBeforeStart);
@@ -2283,7 +2424,7 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 
 		// If the final node does not match the value at the end position, we need to insert a node.
 		ParamNode const& finalNode = copiedParamAutomation->nodes[copiedParamAutomation->numNodes - 1];
-		if (endValue != finalNode.value) {
+		if (endValue != pastedValue(finalNode.value)) {
 			int32_t resetPos = 0;
 			// The copied automation has a node that will overlap, need to insert 1-past-the-end
 			if (finalNode.pos == endPos - startPos) {
@@ -2336,8 +2477,8 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 			return;
 		}
 
-		nodeDest->value = nodeSource->value;
-		nodeDest->interpolated = nodeSource->interpolated;
+		nodeDest->value = pastedValue(nodeSource->value);
+		nodeDest->interpolated = !pasteGate && nodeSource->interpolated;
 
 		if (isPatchCable) {
 			nodeDest->value >>= 1;
@@ -2346,11 +2487,19 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 		minPos = newPos + 1;
 	}
 
-	// TODO: should currentValue instantly change if we're playing?
-
+	int32_t oldValue = currentValue;
+	if (pasteGate && currentSong && modelStack->paramManager == &currentSong->paramManager
+	    && modelStack->getTimelineCounterAllowNull() == currentSong && playbackHandler.isEitherClockActive()
+	    && currentSong->isPlayingAutomationNow() && !currentSong->globalEffectable.isStutterTriggerHeld()) {
+		int32_t pos = modelStack->getTimelineCounter()->getLivePos();
+		if (pos >= startPos && pos < endPos) {
+			cancelOverriding();
+			currentValue = getValueAtPos(pos, modelStack);
+		}
+	}
 	nodes.testSequentiality("E440");
 
-	modelStack->paramCollection->notifyParamModifiedInSomeWay(modelStack, currentValue, true, automatedBefore,
+	modelStack->paramCollection->notifyParamModifiedInSomeWay(modelStack, oldValue, true, automatedBefore,
 	                                                          isAutomated());
 }
 
@@ -2362,6 +2511,9 @@ void AutoParam::copy(int32_t startPos, int32_t endPos, CopiedParamAutomation* co
 	int32_t endI = nodes.search(endPos, GREATER_OR_EQUAL);
 
 	copiedParamAutomation->width = endPos - startPos;
+	copiedParamAutomation->stutterRateFormat = stutterRateFormat(modelStack);
+	copiedParamAutomation->isStutterTrigger =
+	    params::isParamToggle(modelStack->paramCollection->getParamKind(), modelStack->paramId);
 
 	copiedParamAutomation->numNodes = endI - startI;
 

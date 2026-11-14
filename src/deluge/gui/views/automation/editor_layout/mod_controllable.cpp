@@ -18,6 +18,7 @@
 #include "gui/views/automation/editor_layout/mod_controllable.h"
 #include "gui/views/instrument_clip_view.h"
 #include "gui/views/view.h"
+#include "hid/buttons.h"
 #include "hid/display/display.h"
 #include "hid/led/indicator_leds.h"
 #include "model/action/action_logger.h"
@@ -296,6 +297,12 @@ void AutomationEditorLayoutModControllable::renderAutomationEditorDisplayOLED(
 
 	// display parameter value
 	yPos = yPos + 12;
+
+	if (modelStackWithParam
+	    && params::isParamToggle(modelStackWithParam->paramCollection->getParamKind(), modelStackWithParam->paramId)) {
+		canvas.drawStringCentred(knobPosLeft > 0 ? "On" : "Off", yPos, kTextSpacingX, kTextSpacingY);
+		return;
+	}
 
 	if (knobPosRight != kNoSelection) {
 		char bufferLeft[10];
@@ -659,6 +666,15 @@ bool AutomationEditorLayoutModControllable::recordAutomationSinglePadPress(int32
 	return false;
 }
 
+static int32_t calculateAutomationKnobPosForModEncoderTurn(ModelStackWithAutoParam* modelStackWithParam,
+                                                           int32_t knobPos, int32_t offset) {
+	auto kind = modelStackWithParam->paramCollection->getParamKind();
+	if (params::isParamToggle(kind, modelStackWithParam->paramId) && offset != 0) {
+		return offset > 0 ? 64 : -64;
+	}
+	return view.calculateKnobPosForModEncoderTurn(modelStackWithParam, knobPos, offset);
+}
+
 bool AutomationEditorLayoutModControllable::automationModEncoderActionForSelectedPad(
     ModelStackWithAutoParam* modelStackWithParam, int32_t whichModEncoder, int32_t offset, int32_t effectiveLength) {
 	Clip* clip = getCurrentClip();
@@ -712,7 +728,7 @@ bool AutomationEditorLayoutModControllable::automationModEncoderActionForSelecte
 
 			int32_t knob_pos = getAutomationParameterKnobPos(modelStackWithParam, static_cast<uint32_t>(square_start));
 
-			int32_t new_knob_pos = view.calculateKnobPosForModEncoderTurn(modelStackWithParam, knob_pos, offset);
+			int32_t new_knob_pos = calculateAutomationKnobPosForModEncoderTurn(modelStackWithParam, knob_pos, offset);
 
 			// use default interpolation settings
 			initInterpolation();
@@ -751,7 +767,15 @@ void AutomationEditorLayoutModControllable::automationModEncoderActionForUnselec
 
 			int32_t knobPos = getAutomationParameterKnobPos(modelStackWithParam, view.modPos);
 
-			int32_t new_knob_pos = view.calculateKnobPosForModEncoderTurn(modelStackWithParam, knobPos, offset);
+			bool liveRate = !view.modLength && !Buttons::isShiftButtonPressed()
+			                && params::isParamStutter(modelStackWithParam->paramCollection->getParamKind(),
+			                                          modelStackWithParam->paramId);
+			bool quantizedSongRate = liveRate
+			                         && currentSong->usesEffectiveStutterRate(modelStackWithParam->paramManager)
+			                         && currentSong->globalEffectable.stutterConfig.quantized;
+			int32_t new_knob_pos =
+			    quantizedSongRate ? view.calculateKnobPosForModEncoderTurn(modelStackWithParam, knobPos, offset, true)
+			                      : calculateAutomationKnobPosForModEncoderTurn(modelStackWithParam, knobPos, offset);
 
 			int32_t newValue =
 			    modelStackWithParam->paramCollection->knobPosToParamValue(new_knob_pos, modelStackWithParam);
@@ -759,8 +783,10 @@ void AutomationEditorLayoutModControllable::automationModEncoderActionForUnselec
 			// use default interpolation settings
 			initInterpolation();
 
-			modelStackWithParam->autoParam->setValuePossiblyForRegion(newValue, modelStackWithParam, view.modPos,
-			                                                          view.modLength);
+			if (!liveRate || !stutterer.recordRateTurn(modelStackWithParam, knobPos, new_knob_pos, quantizedSongRate)) {
+				modelStackWithParam->autoParam->setValuePossiblyForRegion(newValue, modelStackWithParam, view.modPos,
+				                                                          view.modLength);
+			}
 
 			if (!getOnArrangerView()) {
 				modelStackWithParam->getTimelineCounter()->instrumentBeenEdited();
@@ -948,6 +974,9 @@ void AutomationEditorLayoutModControllable::setAutomationParameterValue(ModelSta
                                                                         bool modEncoderAction) {
 
 	int32_t newValue = modelStack->paramCollection->knobPosToParamValue(knobPos, modelStack);
+	if (params::isParamToggle(modelStack->paramCollection->getParamKind(), modelStack->paramId)) {
+		knobPos = modelStack->paramCollection->paramValueToKnobPos(newValue, modelStack);
+	}
 
 	uint32_t squareWidth = 0;
 
@@ -967,6 +996,10 @@ void AutomationEditorLayoutModControllable::setAutomationParameterValue(ModelSta
 
 	getInterpolationBefore() = getAutomationNodeInterpolation(modelStack, squareStart, true);
 	getInterpolationAfter() = getAutomationNodeInterpolation(modelStack, squareStart, false);
+
+	if (!modelStack->autoParam->prepareSongRateAutomation(modelStack, ActionType::NOTE_EDIT)) {
+		return;
+	}
 
 	// create a node to the left with the current interpolation status
 	int32_t squareNodeLeftStart = squareStart - kParamNodeWidth;

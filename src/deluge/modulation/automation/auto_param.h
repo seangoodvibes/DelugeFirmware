@@ -46,9 +46,11 @@ public:
 	AutoParam();
 	void init();
 
+	bool prepareSongRateAutomation(ModelStackWithAutoParam const* stack, ActionType actionType);
 	void setCurrentValueInResponseToUserInput(int32_t value, ModelStackWithAutoParam const* modelStack,
 	                                          bool shouldLogAction = true, int32_t livePos = -1,
-	                                          bool mayDeleteNodesInLinearRun = true, bool isMPE = false);
+	                                          bool mayDeleteNodesInLinearRun = true, bool isMPE = false,
+	                                          bool stepChange = false);
 	int32_t processCurrentPos(ModelStackWithAutoParam const* modelStack, bool reversed, bool didPinpong,
 	                          bool mayInterpolate = true, bool mustUpdateValueAtEveryNode = false);
 	void setValueForRegion(uint32_t pos, uint32_t length, int32_t value, ModelStackWithAutoParam const* modelStack,
@@ -69,7 +71,7 @@ public:
 	void trimToLength(uint32_t newLength, Action* action, ModelStackWithAutoParam const* modelStack);
 	void deleteAutomation(Action* action, ModelStackWithAutoParam const* modelStack, bool shouldNotify = true);
 	void deleteAutomationBasicForSetup();
-	void writeToFile(Serializer& writer, bool writeAutomation, int32_t* valueForOverride = nullptr);
+	void writeToFile(Serializer& writer, bool writeAutomation, const int32_t* valueForOverride = nullptr);
 	Error readFromFile(Deserializer& reader, int32_t readAutomationUpToPos);
 	bool containsSomething(uint32_t neutralValue = 0);
 	static bool containedSomethingBefore(bool wasAutomatedBefore, uint32_t valueBefore, uint32_t neutralValue = 0);

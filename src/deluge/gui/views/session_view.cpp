@@ -387,6 +387,7 @@ moveAfterClipInstance:
 		else if (!on && currentUIMode == UI_MODE_NONE) {
 			if (lastSessionButtonActiveState && !sessionButtonActive && !sessionButtonUsed && !gridFirstPadActive()) {
 				if (playbackHandler.recording == RecordingMode::ARRANGEMENT) {
+					currentSong->globalEffectable.finishStutterRecording();
 					currentSong->endInstancesOfActiveClips(playbackHandler.getActualArrangementRecordPos());
 					// Must call before calling getArrangementRecordPos(), cos that detaches the cloned Clip
 					currentSong->resumeClipsClonedForArrangementRecording();

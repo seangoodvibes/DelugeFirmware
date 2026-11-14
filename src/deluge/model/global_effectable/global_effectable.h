@@ -49,7 +49,8 @@ public:
 	                                       int32_t* valuesForOverride = nullptr);
 	static void writeParamTagsToFile(Serializer& writer, ParamManager* paramManager, bool writeAutomation,
 	                                 int32_t* valuesForOverride = nullptr);
-	static void readParamsFromFile(Deserializer& reader, ParamManagerForTimeline* paramManager,
+	// Returns whether the file stores stutter automation as subdivision selectors.
+	static bool readParamsFromFile(Deserializer& reader, ParamManagerForTimeline* paramManager,
 	                               int32_t readAutomationUpToPos);
 	static bool readParamTagFromFile(Deserializer& reader, char const* tagName, ParamManagerForTimeline* paramManager,
 	                                 int32_t readAutomationUpToPos);

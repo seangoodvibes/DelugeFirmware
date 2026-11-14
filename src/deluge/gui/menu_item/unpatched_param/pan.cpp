@@ -39,7 +39,7 @@ void Pan::drawValue() {    // TODO: should really combine this with the "patched
 	display->setText(buffer, true, drawDot);
 }
 
-int32_t Pan::getFinalValue() {
+int32_t Pan::getFinalValue(ModelStackWithAutoParam*) {
 	return computeFinalValueForPan(this->getValue());
 }
 

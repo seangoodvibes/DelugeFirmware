@@ -29,6 +29,10 @@
 
 namespace deluge::modulation::params {
 
+bool isParamToggle(Kind kind, int32_t paramID) {
+	return kind == Kind::UNPATCHED_GLOBAL && paramID == UNPATCHED_STUTTER_TRIGGER;
+}
+
 bool isParamBipolar(Kind kind, int32_t paramID) {
 	return (kind == Kind::PATCH_CABLE) || isParamPan(kind, paramID) || isParamPitch(kind, paramID)
 	       || isParamPitchBend(kind, paramID);
@@ -417,6 +421,7 @@ char const* getParamDisplayName(Kind kind, int32_t p) {
 		    [UNPATCHED_SIDECHAIN_VOLUME - unc] = STRING_FOR_SIDECHAIN_LEVEL,
 		    [UNPATCHED_PITCH_ADJUST - unc] = STRING_FOR_MASTER_PITCH,
 		    [UNPATCHED_TEMPO - unc] = STRING_FOR_TEMPO,
+		    [UNPATCHED_STUTTER_TRIGGER - unc] = STRING_FOR_STUTTER_TRIGGER,
 		};
 		return l10n::get(NAMES[p - unc]);
 	}
@@ -567,6 +572,9 @@ constexpr char const* paramNameForFileConst(Kind const kind, ParamType const par
 				return "pitch";
 			}
 			return "pitchAdjust";
+
+		case UNPATCHED_STUTTER_TRIGGER:
+			return "stutterTrigger";
 
 		// explicit fallthrough cases
 		case UNPATCHED_TEMPO: // nothing, really?

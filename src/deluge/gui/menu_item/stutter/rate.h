@@ -26,6 +26,7 @@ public:
 	Rate(l10n::String newName, l10n::String title)
 	    : UnpatchedParam(newName, title, deluge::modulation::params::UNPATCHED_STUTTER_RATE) {}
 
+	void readCurrentValue() override;
 	void selectEncoderAction(int32_t offset) override;
 	void drawValue() override;
 	void drawPixelsForOled() override;
@@ -35,6 +36,7 @@ public:
 	void getColumnLabel(StringBuf& label) override { label.append(deluge::l10n::get(l10n::String::STRING_FOR_RATE)); }
 
 private:
+	int32_t getFinalValue(ModelStackWithAutoParam* stack) override;
 	int32_t getClosestQuantizedOptionIndex(int32_t value) const;
 	const char* getQuantizedOptionLabel();
 	bool usesQuantizedDivisions();

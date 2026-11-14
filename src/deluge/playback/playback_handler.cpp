@@ -279,7 +279,9 @@ static const uint32_t recordButtonUIModes[] = {UI_MODE_HORIZONTAL_ZOOM, UI_MODE_
 
 void PlaybackHandler::recordButtonPressed() {
 
-	if (isUIModeWithinRange(recordButtonUIModes)) {
+	if (isUIModeWithinRange(recordButtonUIModes)
+	    || (currentUIMode == UI_MODE_STUTTERING && recording != RecordingMode::OFF
+	        && currentSong->globalEffectable.isStutterTriggerHeld())) {
 
 		if (recording == RecordingMode::OFF) {
 			actionLogger.closeAction(ActionType::RECORD);
@@ -288,6 +290,18 @@ void PlaybackHandler::recordButtonPressed() {
 		// Disallow recording to begin if song pre-loaded
 		if (recording == RecordingMode::OFF && preLoadedSong) {
 			return;
+		}
+
+		if (recording != RecordingMode::OFF) {
+			stutterer.finishRecordingSelectorTurn(view.activeModControllableModelStack);
+		}
+		// Finish a recorded gate before disarming, even if the encoder is still held.
+		if (recording == RecordingMode::ARRANGEMENT) {
+			currentSong->globalEffectable.finishStutterRecording();
+		}
+		else if (recording != RecordingMode::OFF && currentSong->isPlayingAutomationNow()
+		         && currentSong->globalEffectable.isStutterTriggerHeld()) {
+			currentSong->globalEffectable.setStutterTrigger(false);
 		}
 
 		bool wasRecordingArrangement = (recording == RecordingMode::ARRANGEMENT);
@@ -317,6 +331,7 @@ void PlaybackHandler::recordButtonPressed() {
 		setLedStates();
 		if (wasRecordingArrangement) {
 			currentSong->setParamsInAutomationMode(false);
+			currentSong->globalEffectable.stopStutterTrigger(&currentSong->paramManager);
 			currentSong->endInstancesOfActiveClips(getActualArrangementRecordPos());
 			currentSong->resumeClipsClonedForArrangementRecording();
 			view.setModLedStates(); // Set song LED back
@@ -592,6 +607,15 @@ void PlaybackHandler::endPlayback() {
 	if (currentUIMode == UI_MODE_RECORD_COUNT_IN) {
 		currentUIMode = UI_MODE_NONE;
 	}
+
+	stutterer.finishRecordingSelectorTurn(view.activeModControllableModelStack);
+	if (recording == RecordingMode::ARRANGEMENT) {
+		currentSong->globalEffectable.finishStutterRecording();
+	}
+	else if (currentSong->globalEffectable.isStutterTriggerHeld() && currentSong->isPlayingAutomationNow()) {
+		currentSong->globalEffectable.setStutterTrigger(false);
+	}
+	currentSong->globalEffectable.stopStutterTrigger(&currentSong->paramManager);
 
 	bool wasRecordingArrangement = (recording == RecordingMode::ARRANGEMENT);
 
@@ -1449,6 +1473,9 @@ void PlaybackHandler::doSongSwap(bool preservePlayPosition) {
 
 	if (currentSong) {
 
+		currentSong->globalEffectable.stopStutterTrigger(&currentSong->paramManager);
+		// A manual master capture can also belong to the outgoing song.
+		currentSong->globalEffectable.endStutter(&currentSong->paramManager);
 		currentSong->stopAllAuditioning();
 
 		// If playing...
@@ -2847,6 +2874,9 @@ int32_t PlaybackHandler::getTimeLeftInCountIn() {
 void PlaybackHandler::stopAnyRecording() {
 	if (playbackState && recording != RecordingMode::OFF) {
 		bool wasRecordingArrangement = (recording == RecordingMode::ARRANGEMENT);
+		if (currentSong->isPlayingAutomationNow()) {
+			currentSong->globalEffectable.finishStutterRecording();
+		}
 		recording = RecordingMode::OFF;
 
 		setLedStates();
@@ -3169,6 +3199,10 @@ void PlaybackHandler::switchToArrangement() {
 }
 
 void PlaybackHandler::switchToSession() {
+	if (currentSong->globalEffectable.isStutterTriggerHeld()) {
+		currentSong->globalEffectable.setStutterTrigger(false);
+	}
+	currentSong->globalEffectable.stopStutterTrigger(&currentSong->paramManager);
 	if (recording != RecordingMode::OFF) {
 		arrangement.endAnyLinearRecording();
 	}

@@ -137,7 +137,7 @@ const uint32_t mutePadActionUIModes[] = {UI_MODE_NOTES_PRESSED, UI_MODE_AUDITION
 const uint32_t verticalScrollUIModes[] = {UI_MODE_NOTES_PRESSED, UI_MODE_AUDITIONING, UI_MODE_RECORD_COUNT_IN, 0};
 
 constexpr int32_t kNumNonGlobalParamsForAutomation = 83;
-constexpr int32_t kNumGlobalParamsForAutomation = 39;
+constexpr int32_t kNumGlobalParamsForAutomation = 40;
 
 // synth and kit rows FX - sorted in the order that Parameters are scrolled through on the display
 const std::array<std::pair<params::Kind, ParamType>, kNumNonGlobalParamsForAutomation> nonGlobalParamsForAutomation{{
@@ -313,7 +313,16 @@ const std::array<std::pair<params::Kind, ParamType>, kNumGlobalParamsForAutomati
     {params::Kind::UNPATCHED_GLOBAL, params::UNPATCHED_REVERSE_PROBABILITY},
     {params::Kind::UNPATCHED_GLOBAL, params::UNPATCHED_ARP_RHYTHM},
     {params::Kind::UNPATCHED_GLOBAL, params::UNPATCHED_ARP_SEQUENCE_LENGTH},
+    // Arranger-only parameter; keep last so clip navigation can exclude it.
+    {params::Kind::UNPATCHED_GLOBAL, params::UNPATCHED_STUTTER_TRIGGER},
 }};
+
+static uint32_t globalAutomationShortcut(int32_t x, int32_t y, bool arranger) {
+	if (arranger && x == 5 && y == 6) {
+		return params::UNPATCHED_STUTTER_TRIGGER;
+	}
+	return unpatchedGlobalParamShortcuts[x][y];
+}
 
 // shortcuts for toggling interpolation and pad selection mode
 constexpr uint8_t kInterpolationShortcutX = 0;
@@ -868,7 +877,7 @@ void AutomationView::renderAutomationOverview(ModelStackWithTimelineCounter* mod
 			}
 
 			else if ((onArrangerView || (outputType == OutputType::AUDIO) || affectEntireKit)) {
-				int32_t paramID = unpatchedGlobalParamShortcuts[xDisplay][yDisplay];
+				int32_t paramID = globalAutomationShortcut(xDisplay, yDisplay, onArrangerView);
 				if (paramID != kNoParamID) {
 					if (onArrangerView) {
 						// don't make pitch adjust or sidechain available for automation in arranger
@@ -2052,10 +2061,10 @@ void AutomationView::handleParameterSelection(Clip* clip, Output* output, Output
 	// if you are in arranger, an audio clip, or a kit clip with affect entire enabled
 	else if ((onArrangerView || (outputType == OutputType::AUDIO)
 	          || (outputType == OutputType::KIT && getAffectEntire()))
-	         && (unpatchedGlobalParamShortcuts[xDisplay][yDisplay] != kNoParamID)) {
+	         && (globalAutomationShortcut(xDisplay, yDisplay, onArrangerView) != kNoParamID)) {
 
 		params::Kind paramKind = params::Kind::UNPATCHED_GLOBAL;
-		int32_t paramID = unpatchedGlobalParamShortcuts[xDisplay][yDisplay];
+		int32_t paramID = globalAutomationShortcut(xDisplay, yDisplay, onArrangerView);
 
 		// don't allow automation of pitch adjust, or sidechain in arranger
 		if (onArrangerView
@@ -2561,6 +2570,31 @@ void AutomationView::potentiallyVerticalScrollToSelectedDrum(InstrumentClip* cli
 // used to change the value of a step when you press and hold a pad on the timeline
 // used to record live automations in
 void AutomationView::modEncoderAction(int32_t whichModEncoder, int32_t offset) {
+	if (onArrangerView && inAutomationEditor() && currentSong->lastSelectedParamKind == params::Kind::UNPATCHED_GLOBAL
+	    && currentSong->lastSelectedParamID == params::UNPATCHED_STUTTER_TRIGGER
+	    && (currentSong->globalEffectable.isStutterTriggerHeld()
+	        || (playbackHandler.isEitherClockActive() && currentSong->isPlayingAutomationNow()
+	            && !isUIModeActive(UI_MODE_NOTES_PRESSED) && !padSelectionOn))) {
+		// Keep both encoders controlling rate throughout a live gesture, including
+		// movement just after release. Otherwise a release-time turn can latch the
+		// unautomated trigger On indefinitely. Selected steps still edit the gate.
+		char memory[MODEL_STACK_MAX_SIZE];
+		auto* rate = currentSong->setupModelStackWithSongAsTimelineCounter(memory)->getUnpatchedAutoParamFromId(
+		    params::UNPATCHED_STUTTER_RATE);
+		int32_t knobPos = rate->paramCollection->paramValueToKnobPos(rate->autoParam->getCurrentValue(), rate);
+		bool quantized = currentSong->globalEffectable.stutterConfig.quantized
+		                 && !currentSong->legacyStutterRateSelectors && !Buttons::isShiftButtonPressed();
+		int32_t next = view.calculateKnobPosForModEncoderTurn(rate, knobPos, offset, quantized);
+		if (next != knobPos) {
+			if (Buttons::isShiftButtonPressed() || !stutterer.recordRateTurn(rate, knobPos, next, quantized)) {
+				rate->autoParam->setCurrentValueInResponseToUserInput(
+				    rate->paramCollection->knobPosToParamValue(next, rate), rate);
+			}
+		}
+		int32_t actual = rate->paramCollection->paramValueToKnobPos(rate->autoParam->getCurrentValue(), rate);
+		view.displayModEncoderValuePopup(params::Kind::UNPATCHED_GLOBAL, params::UNPATCHED_STUTTER_RATE, actual);
+		return;
+	}
 
 	// if we're in automation overview or note editor
 	// then we want to change the value of the parameter assigned to the mod encoder
@@ -2626,6 +2660,22 @@ void AutomationView::modEncoderAction(int32_t whichModEncoder, int32_t offset) {
 
 // used to change gold knob parameter, copy paste automation or to delete automation of the current selected parameter
 void AutomationView::modEncoderButtonAction(uint8_t whichModEncoder, bool on) {
+	// A release belongs to the original song gate even after changing selection or modifiers.
+	if (!on && currentSong->globalEffectable.stutterEncoderButtonAction(whichModEncoder, false)) {
+		return;
+	}
+
+	// In either stutter editor, both encoders share a momentary gate. Keep modified
+	// presses available for the editor's copy/paste/delete commands.
+	if (on && onArrangerView && inAutomationEditor()
+	    && currentSong->lastSelectedParamKind == params::Kind::UNPATCHED_GLOBAL
+	    && (currentSong->lastSelectedParamID == params::UNPATCHED_STUTTER_TRIGGER
+	        || currentSong->lastSelectedParamID == params::UNPATCHED_STUTTER_RATE)
+	    && !Buttons::isShiftButtonPressed() && !Buttons::isButtonPressed(hid::button::LEARN)
+	    && playbackHandler.isEitherClockActive() && currentSong->isPlayingAutomationNow()) {
+		currentSong->globalEffectable.stutterEncoderButtonAction(whichModEncoder, true);
+		return;
+	}
 
 	// if we're in automation overview or note editor
 	// then we want to allow toggling with mod encoder buttons to change
@@ -2830,9 +2880,9 @@ void AutomationView::selectEncoderAction(int8_t offset) {
 
 // used with SelectEncoderAction to get the next arranger / audio clip / kit affect entire parameter
 void AutomationView::selectGlobalParam(int32_t offset, Clip* clip) {
+	const int32_t numParams = onArrangerView ? kNumGlobalParamsForAutomation : kNumGlobalParamsForAutomation - 1;
 	if (onArrangerView) {
-		auto idx = getNextSelectedParamArrayPosition(offset, currentSong->lastSelectedParamArrayPosition,
-		                                             kNumGlobalParamsForAutomation);
+		auto idx = getNextSelectedParamArrayPosition(offset, currentSong->lastSelectedParamArrayPosition, numParams);
 		auto [kind, id] = globalParamsForAutomation[idx];
 		{
 			while ((id == params::UNPATCHED_PITCH_ADJUST || id == params::UNPATCHED_SIDECHAIN_SHAPE
@@ -2846,8 +2896,7 @@ void AutomationView::selectGlobalParam(int32_t offset, Clip* clip) {
 				else if (offset > 0) {
 					offset += 1;
 				}
-				idx = getNextSelectedParamArrayPosition(offset, currentSong->lastSelectedParamArrayPosition,
-				                                        kNumGlobalParamsForAutomation);
+				idx = getNextSelectedParamArrayPosition(offset, currentSong->lastSelectedParamArrayPosition, numParams);
 				id = globalParamsForAutomation[idx].second;
 			}
 		}
@@ -2856,8 +2905,7 @@ void AutomationView::selectGlobalParam(int32_t offset, Clip* clip) {
 		currentSong->lastSelectedParamArrayPosition = idx;
 	}
 	else if (clip->output->type == OutputType::AUDIO) {
-		auto idx = getNextSelectedParamArrayPosition(offset, clip->lastSelectedParamArrayPosition,
-		                                             kNumGlobalParamsForAutomation);
+		auto idx = getNextSelectedParamArrayPosition(offset, clip->lastSelectedParamArrayPosition, numParams);
 		auto [kind, id] = globalParamsForAutomation[idx];
 		{
 			while ((id >= params::UNPATCHED_FIRST_ARP_PARAM && id <= params::UNPATCHED_LAST_ARP_PARAM)
@@ -2869,8 +2917,7 @@ void AutomationView::selectGlobalParam(int32_t offset, Clip* clip) {
 				else if (offset > 0) {
 					offset += 1;
 				}
-				idx = getNextSelectedParamArrayPosition(offset, clip->lastSelectedParamArrayPosition,
-				                                        kNumGlobalParamsForAutomation);
+				idx = getNextSelectedParamArrayPosition(offset, clip->lastSelectedParamArrayPosition, numParams);
 				id = globalParamsForAutomation[idx].second;
 			}
 		}
@@ -2879,8 +2926,7 @@ void AutomationView::selectGlobalParam(int32_t offset, Clip* clip) {
 		clip->lastSelectedParamArrayPosition = idx;
 	}
 	else {
-		auto idx = getNextSelectedParamArrayPosition(offset, clip->lastSelectedParamArrayPosition,
-		                                             kNumGlobalParamsForAutomation);
+		auto idx = getNextSelectedParamArrayPosition(offset, clip->lastSelectedParamArrayPosition, numParams);
 		auto [kind, id] = globalParamsForAutomation[idx];
 		clip->lastSelectedParamID = id;
 		clip->lastSelectedParamKind = kind;
@@ -3077,7 +3123,7 @@ void AutomationView::getLastSelectedParamShortcut(Clip* clip) {
 	for (int32_t x = 0; x < kDisplayWidth; x++) {
 		for (int32_t y = 0; y < kDisplayHeight; y++) {
 			if (onArrangerView) {
-				if (unpatchedGlobalParamShortcuts[x][y] == currentSong->lastSelectedParamID) {
+				if (globalAutomationShortcut(x, y, onArrangerView) == currentSong->lastSelectedParamID) {
 					currentSong->lastSelectedParamShortcutX = x;
 					currentSong->lastSelectedParamShortcutY = y;
 					paramShortcutFound = true;
@@ -3098,7 +3144,7 @@ void AutomationView::getLastSelectedParamShortcut(Clip* clip) {
 				    || (clip->lastSelectedParamKind == params::Kind::UNPATCHED_SOUND
 				        && unpatchedNonGlobalParamShortcuts[x][y] == clip->lastSelectedParamID)
 				    || (clip->lastSelectedParamKind == params::Kind::UNPATCHED_GLOBAL
-				        && unpatchedGlobalParamShortcuts[x][y] == clip->lastSelectedParamID)
+				        && globalAutomationShortcut(x, y, onArrangerView) == clip->lastSelectedParamID)
 				    || (clip->lastSelectedParamKind == params::Kind::EXPRESSION
 				        && params::expressionParamFromShortcut(x, y) == clip->lastSelectedParamID)) {
 					clip->lastSelectedParamShortcutX = x;

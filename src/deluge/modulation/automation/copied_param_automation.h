@@ -40,4 +40,7 @@ public:
 
 	/// Number of nodes allocated at `nodes`.
 	int32_t numNodes = 0;
+	bool isStutterTrigger = false;
+	enum class RateFormat : uint8_t { OTHER, SELECTOR, EFFECTIVE };
+	RateFormat stutterRateFormat = RateFormat::OTHER;
 };

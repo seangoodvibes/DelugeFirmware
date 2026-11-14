@@ -1,6 +1,7 @@
 // External firmware services reachable through collection vtables. These tests
 // exercise ownership, not playback/UI: fail if any such service is invoked.
 #include "CppUTest/TestHarness.h"
+#include "CppUTestExt/MockSupport.h"
 #include "gui/ui/ui.h"
 #include "gui/views/view.h"
 #include "io/midi/midi_engine.h"
@@ -40,6 +41,18 @@ namespace deluge::gui {
 View view;
 } // namespace deluge::gui
 Song* currentSong = nullptr;
+Stutterer stutterer{};
+void DelayBuffer::discard() {
+	if (isActive()) {
+		unexpectedService();
+	}
+}
+bool Song::isPlayingAutomationNow() const {
+	unexpectedService();
+}
+void GlobalEffectableForSong::updateStutterTrigger(ParamManagerForTimeline* /*unused*/) {
+	unexpectedService();
+}
 // NOLINTEND(cppcoreguidelines-pro-type-member-init,bugprone-throwing-static-initialization)
 namespace AudioEngine {
 // ResizeableArray writes this under allocation pressure. Firmware provides it in
@@ -102,7 +115,7 @@ void Action::recordParamChangeIfNotAlreadySnapshotted(ModelStackWithAutoParam co
 	unexpectedService();
 }
 int32_t ModelStackWithNoteRow::getLoopLength() const {
-	unexpectedService();
+	return mock().actualCall("getLoopLength").returnIntValue();
 }
 int32_t ModelStackWithNoteRow::getLastProcessedPos() const {
 	unexpectedService();

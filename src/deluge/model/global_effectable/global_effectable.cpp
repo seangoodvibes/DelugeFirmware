@@ -63,6 +63,7 @@ void GlobalEffectable::initParams(ParamManager* paramManager) {
 	ModControllableAudio::initParams(paramManager);
 
 	UnpatchedParamSet* unpatchedParams = paramManager->getUnpatchedParamSet();
+	unpatchedParams->params[params::UNPATCHED_STUTTER_TRIGGER].setCurrentValueBasicForSetup(INT32_MIN);
 	unpatchedParams->kind = deluge::modulation::params::Kind::UNPATCHED_GLOBAL;
 
 	// Overwrite default arp Gate to 50 for Kit affect-entire arp
@@ -892,16 +893,26 @@ void GlobalEffectable::writeParamTagsToFile(Serializer& writer, ParamManager* pa
 	ModControllableAudio::writeParamTagsToFile(writer, paramManager, writeAutomation, valuesForOverride);
 }
 
-void GlobalEffectable::readParamsFromFile(Deserializer& reader, ParamManagerForTimeline* paramManager,
+bool GlobalEffectable::readParamsFromFile(Deserializer& reader, ParamManagerForTimeline* paramManager,
                                           int32_t readAutomationUpToPos) {
 	char const* tagName;
 
+	// Firmware with effective master rates always writes stutterTrigger, even for an empty gate lane.
+	bool hasTrigger = false;
+	bool usesSelectors = false;
 	while (*(tagName = reader.readNextTagOrAttributeName())) {
+		if (!strcmp(tagName, "stutterRateUsesSelectors")) {
+			usesSelectors = reader.readTagOrAttributeValueInt();
+			reader.exitTag(tagName);
+			continue;
+		}
+		hasTrigger |= !strcmp(tagName, "stutterTrigger");
 		if (readParamTagFromFile(reader, tagName, paramManager, readAutomationUpToPos)) {}
 		else {
 			reader.exitTag(tagName);
 		}
 	}
+	return usesSelectors || !hasTrigger;
 }
 
 bool GlobalEffectable::readParamTagFromFile(Deserializer& reader, char const* tagName,
@@ -987,6 +998,11 @@ bool GlobalEffectable::readParamTagFromFile(Deserializer& reader, char const* ta
 	else if (!strcmp(tagName, "hpfMorph")) {
 		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_HPF_MORPH, readAutomationUpToPos);
 		reader.exitTag("hpfMorph");
+	}
+	else if (!strcmp(tagName, "stutterTrigger")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_STUTTER_TRIGGER,
+		                           readAutomationUpToPos);
+		reader.exitTag("stutterTrigger");
 	}
 	else if (!strcmp(tagName, "tempo")) {
 		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_TEMPO, readAutomationUpToPos);

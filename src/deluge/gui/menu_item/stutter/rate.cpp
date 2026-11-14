@@ -20,12 +20,34 @@
 #include "gui/ui/ui.h"
 #include "hid/display/display.h"
 #include "hid/display/oled.h"
+#include "model/model_stack.h"
 #include "model/song/song.h"
+#include "modulation/params/param_set.h"
 
 namespace deluge::gui::menu_item::stutter {
 
 std::vector<const char*> Rate::optionLabels{"4ths", "8ths", "16ths", "32nds", "64ths"};
 std::vector<int32_t> Rate::optionValues{0, 12, 25, 37, 50};
+
+void Rate::readCurrentValue() {
+	if (!usesQuantizedDivisions()) {
+		return UnpatchedParam::readCurrentValue();
+	}
+	auto* set = soundEditor.currentParamManager->getUnpatchedParamSet();
+	auto& rate = set->params[getP()];
+	int32_t knobPos = set->paramValueToKnobPos(rate.getCurrentValue(), nullptr);
+	setValue(optionValues[Stutterer::subdivisionIndex(
+	    knobPos, currentSong->usesEffectiveStutterRate(soundEditor.currentParamManager) && rate.isAutomated())]);
+}
+
+int32_t Rate::getFinalValue(ModelStackWithAutoParam* stack) {
+	if (usesQuantizedDivisions() && currentSong->usesEffectiveStutterRate(stack->paramManager)
+	    && (stack->autoParam->isAutomated() || Stutterer::isRecordingAutomation(stack))) {
+		int32_t knobPos = (getClosestQuantizedOptionIndex(getValue()) - 2) * 8;
+		return stack->paramCollection->knobPosToParamValue(knobPos, stack);
+	}
+	return UnpatchedParam::getFinalValue(stack);
+}
 
 void Rate::selectEncoderAction(int32_t offset) {
 	if (!usesQuantizedDivisions()) {

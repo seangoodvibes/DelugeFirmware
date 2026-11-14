@@ -26,6 +26,7 @@
 #include "gui/views/view.h"
 #include "model/mod_controllable/mod_controllable.h"
 #include "model/settings/runtime_feature_settings.h"
+#include "model/song/song.h"
 #include "playback/mode/playback_mode.h"
 #include "playback/playback_handler.h"
 #include "processing/engines/audio_engine.h"
@@ -231,11 +232,13 @@ ActionResult buttonAction(deluge::hid::Button b, bool on, bool inCardRoutine) {
 	}
 
 	// Mod encoder buttons
-	else if (b == MOD_ENCODER_0) {
-		getCurrentUI()->modEncoderButtonAction(0, on);
-	}
-	else if (b == MOD_ENCODER_1) {
-		getCurrentUI()->modEncoderButtonAction(1, on);
+	else if (b == MOD_ENCODER_0 || b == MOD_ENCODER_1) {
+		uint8_t whichModEncoder = b == MOD_ENCODER_1 ? 1 : 0;
+		// Finish accepted stutter presses even if the screen or selected parameter changed.
+		if (!on && currentSong && currentSong->globalEffectable.stutterEncoderButtonAction(whichModEncoder, false)) {
+			goto dealtWith;
+		}
+		getCurrentUI()->modEncoderButtonAction(whichModEncoder, on);
 	}
 dealtWith:
 

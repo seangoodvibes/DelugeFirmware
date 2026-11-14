@@ -19,6 +19,7 @@
 #include "definitions_cxx.hpp"
 #include "model/clip/instrument_clip.h"
 #include "model/consequence/consequence.h"
+#include "model/fx/stutterer.h"
 #include "model/note/note_row.h"
 #include "modulation/params/param_collection.h"
 #include "modulation/params/param_node_vector.h"
@@ -31,7 +32,9 @@ ConsequenceParamChange::ConsequenceParamChange(ModelStackWithAutoParam const* mo
 	NoteRow* noteRow = modelStack->getNoteRowAllowNull();
 	paramsBelongToNoteRow = (noteRow != nullptr && modelStack->paramManager == &noteRow->paramManager);
 
-	state.value = modelStack->autoParam->currentValue;
+	auto& param = *modelStack->autoParam;
+	const int32_t* idle = param.isAutomated() ? nullptr : stutterer.idleValueForSave(param);
+	state.value = idle ? *idle : param.getCurrentValue();
 
 	// Either steal the data...
 	if (stealData) {

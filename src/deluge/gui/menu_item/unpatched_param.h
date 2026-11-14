@@ -71,7 +71,7 @@ public:
 	}
 
 protected:
-	virtual int32_t getFinalValue();
+	virtual int32_t getFinalValue(ModelStackWithAutoParam*);
 
 private:
 	std::optional<RenderingStyle> number_style_{std::nullopt};

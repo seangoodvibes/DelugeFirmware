@@ -59,3 +59,41 @@ Stutter is a general system effect that is only available for control through th
   See [Per-clip Stutter with options: Direction and
   Quantize](/features/community_features#428---per-clip-stutter-with-options-direction-and-quantize).
 </Unwritten>
+
+## Arrangement stutter trigger automation
+
+The song's **Stutter Trigger** parameter records when master stutter starts and stops.
+In arranger automation overview, select the pad directly below Stutter Rate
+(column 6, second row from the top), or select **Stutter Trigger** with SELECT.
+The upper four rows write On; the lower four write Off. Trigger automation uses
+steps, even when interpolation is enabled. Adjacent On regions form one held
+stutter; insert an Off region between them to capture a new stutter.
+
+To record a performance, play the arrangement with recording enabled and
+Affect Entire selected. Select Stutter and press and release the upper gold
+encoder as usual. Each press records On and each release records Off at the
+current song position. You can also press and release either gold encoder
+while either the Stutter Trigger or Stutter Rate automation editor is open.
+During playback, turning either encoder in the trigger editor changes the
+rate when no step is selected, including after releasing the encoder. With
+recording enabled, these turns record rate automation. Selecting a step still
+lets you edit its trigger value. Stopping playback or turning recording off
+closes a held recorded trigger. If both encoders are held, the trigger stays On
+until both are released.
+
+This also works when recording a session into the arranger, including Session
+Performance View, and while recording in Arranger Performance View. Performance
+stutter pads record the trigger as well; turning the stutter encoder while a pad
+is held records the rate changes.
+
+Turning the stutter encoder during recording also writes **Stutter Rate** automation.
+Press/release timing is stored in Stutter Trigger; encoder movements are stored
+in Stutter Rate, which can also be drawn in automation view. In quantized mode,
+the chosen starting rate and its restoration on release are recorded as steps.
+While recording or playing rate automation, the rate parameter represents the
+effective rate rather than a temporary offset from the selected subdivision.
+
+Playback uses the recorded rate and current direction settings. Starting
+playback inside an On region captures a new stutter from that playback position.
+Only one stutter effect can run at a time; a trigger cannot take the capture
+buffer from a clip that is already stuttering.

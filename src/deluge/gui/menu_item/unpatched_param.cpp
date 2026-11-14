@@ -46,7 +46,7 @@ ModelStackWithAutoParam* UnpatchedParam::getModelStack(void* memory) {
 void UnpatchedParam::writeCurrentValue() {
 	char modelStackMemory[MODEL_STACK_MAX_SIZE];
 	ModelStackWithAutoParam* modelStackWithParam = getModelStack(modelStackMemory);
-	int32_t value = getFinalValue();
+	int32_t value = getFinalValue(modelStackWithParam);
 
 	// If affect-entire button held, do whole kit
 	if (currentUIMode == UI_MODE_HOLDING_AFFECT_ENTIRE_IN_SOUND_EDITOR && soundEditor.editingKitRow()) {
@@ -61,7 +61,8 @@ void UnpatchedParam::writeCurrentValue() {
 				ModelStackWithAutoParam* modelStackForSoundDrum =
 				    getModelStackFromSoundDrum(modelStackMemoryForSoundDrum, soundDrum)
 				        ->getUnpatchedAutoParamFromId(getP());
-				modelStackForSoundDrum->autoParam->setCurrentValueInResponseToUserInput(value, modelStackForSoundDrum);
+				modelStackForSoundDrum->autoParam->setCurrentValueInResponseToUserInput(
+				    getFinalValue(modelStackForSoundDrum), modelStackForSoundDrum);
 			}
 		}
 	}
@@ -81,7 +82,7 @@ void UnpatchedParam::writeCurrentValue() {
 	}
 }
 
-int32_t UnpatchedParam::getFinalValue() {
+int32_t UnpatchedParam::getFinalValue(ModelStackWithAutoParam*) {
 	return computeFinalValueForStandardMenuItem(this->getValue());
 }
 

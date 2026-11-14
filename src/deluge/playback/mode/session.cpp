@@ -2470,6 +2470,7 @@ void Session::doTickForward(int32_t posIncrement) {
 
 		if (currentSong->paramManager.mightContainAutomation()) {
 			currentSong->paramManager.processCurrentPos(modelStackWithThreeMainThings, posIncrement, false);
+			currentSong->globalEffectable.updateStutterTrigger(&currentSong->paramManager);
 			playbackHandler.swungTicksTilNextEvent =
 			    std::min(playbackHandler.swungTicksTilNextEvent, currentSong->paramManager.ticksTilNextEvent);
 		}

@@ -813,6 +813,7 @@ ActionResult PerformanceView::buttonAction(deluge::hid::Button b, bool on, bool 
 			    && !sessionView.gridFirstPadActive()) {
 
 				if (playbackHandler.recording == RecordingMode::ARRANGEMENT) {
+					currentSong->globalEffectable.finishStutterRecording();
 					currentSong->endInstancesOfActiveClips(playbackHandler.getActualArrangementRecordPos());
 					// Must call before calling getArrangementRecordPos(), cos that detaches the cloned Clip
 					currentSong->resumeClipsClonedForArrangementRecording();
@@ -1192,7 +1193,7 @@ void PerformanceView::padPressAction(ModelStackWithThreeMainThings* modelStack, 
 void PerformanceView::padReleaseAction(ModelStackWithThreeMainThings* modelStack, params::Kind paramKind,
                                        int32_t paramID, int32_t xDisplay, bool renderDisplay) {
 	if (setParameterValue(modelStack, paramKind, paramID, xDisplay, fxPress[xDisplay].previousKnobPosition,
-	                      renderDisplay)) {
+	                      renderDisplay, true)) {
 		// if there was a previously held pad in this column and you pressed another pad
 		// but didn't set that pad to held, then when we let go of this pad, we want to
 		// restore the pad press info back to the previous held pad state
@@ -1401,9 +1402,9 @@ void PerformanceView::resetPadPressInfo() {
 
 /// check if stutter is active and release it if it is
 void PerformanceView::releaseStutter(ModelStackWithThreeMainThings* modelStack) {
-	if (isUIModeActive(UI_MODE_STUTTERING)) {
+	if (stutterPadColumn != kNoSelection) {
 		padReleaseAction(modelStack, params::Kind::UNPATCHED_GLOBAL, deluge::modulation::params::UNPATCHED_STUTTER_RATE,
-		                 lastPadPress.xDisplay, false);
+		                 stutterPadColumn, false);
 	}
 }
 
@@ -1414,7 +1415,8 @@ void PerformanceView::releaseStutter(ModelStackWithThreeMainThings* modelStack) 
 /// menu for the parameter to show you the current value in the menu
 /// in regular performance view, this function will also update the parameter value shown on the display
 bool PerformanceView::setParameterValue(ModelStackWithThreeMainThings* modelStack, params::Kind paramKind,
-                                        int32_t paramID, int32_t xDisplay, int32_t knobPos, bool renderDisplay) {
+                                        int32_t paramID, int32_t xDisplay, int32_t knobPos, bool renderDisplay,
+                                        bool releasingPad) {
 	ModelStackWithAutoParam* modelStackWithParam = currentSong->getModelStackWithParam(modelStack, paramID);
 
 	if (modelStackWithParam && modelStackWithParam->autoParam) {
@@ -1422,30 +1424,87 @@ bool PerformanceView::setParameterValue(ModelStackWithThreeMainThings* modelStac
 		if (modelStackWithParam->getTimelineCounter()
 		    == view.activeModControllableModelStack.getTimelineCounterAllowNull()) {
 
-			// if switching to a new pad in the stutter column and stuttering is already active
-			// e.g. it means a pad was held before, end previous stutter before starting stutter again
-			if (params::isParamStutter(paramKind, paramID) && (isUIModeActive(UI_MODE_STUTTERING))) {
-				((ModControllableAudio*)view.activeModControllableModelStack.modControllable)
-				    ->endStutter((ParamManagerForTimeline*)view.activeModControllableModelStack.paramManager);
+			bool stutterRate = params::isParamStutter(paramKind, paramID);
+			bool startStutter = stutterRate && !defaultEditingMode && !releasingPad;
+			bool gateOwnsCapture = currentSong->globalEffectable.stutterTriggerOwnsCapture();
+			// A pad starts a new capture even when the arranger opened the previous gate.
+			if (stutterRate
+			    && (isUIModeActive(UI_MODE_STUTTERING) || stutterPadColumn != kNoSelection
+			        || (startStutter && gateOwnsCapture))) {
+				stutterPadColumn = kNoSelection;
+				if (currentSong->globalEffectable.isStutterTriggerHeld() || gateOwnsCapture) {
+					currentSong->globalEffectable.setStutterTrigger(false);
+					exitUIMode(UI_MODE_STUTTERING);
+				}
+				else {
+					((ModControllableAudio*)view.activeModControllableModelStack.modControllable)
+					    ->endStutter((ParamManagerForTimeline*)view.activeModControllableModelStack.paramManager);
+				}
 			}
 
+			bool songStutter =
+			    stutterRate && playbackHandler.isEitherClockActive() && currentSong->isPlayingAutomationNow();
+			bool quantizedEffectiveRate =
+			    currentSong->globalEffectable.stutterConfig.quantized && !currentSong->legacyStutterRateSelectors;
 			if (fxPress[xDisplay].previousKnobPosition == kNoSelection) {
 				int32_t oldParameterValue =
 				    modelStackWithParam->autoParam->getValuePossiblyAtPos(view.modPos, modelStackWithParam);
 				fxPress[xDisplay].previousKnobPosition =
 				    modelStackWithParam->paramCollection->paramValueToKnobPos(oldParameterValue, modelStackWithParam);
+				if (songStutter && quantizedEffectiveRate && !modelStackWithParam->autoParam->isAutomated()
+				    && Stutterer::isRecordingAutomation(modelStackWithParam)) {
+					fxPress[xDisplay].previousKnobPosition =
+					    Stutterer::quantizedKnobPos(fxPress[xDisplay].previousKnobPosition);
+				}
 			}
 
+			int32_t effectiveKnobPos = knobPos;
+			if (startStutter && quantizedEffectiveRate
+			    && (modelStackWithParam->autoParam->isAutomated()
+			        || Stutterer::isRecordingAutomation(modelStackWithParam))) {
+				// Pads select a subdivision. The automated rate lane stores its effective knob position.
+				effectiveKnobPos = Stutterer::quantizedKnobPos(knobPos);
+			}
 			int32_t newParameterValue =
-			    modelStackWithParam->paramCollection->knobPosToParamValue(knobPos, modelStackWithParam);
+			    modelStackWithParam->paramCollection->knobPosToParamValue(effectiveKnobPos, modelStackWithParam);
+			if (songStutter) {
+				int32_t pos = modelStackWithParam->getLivePos();
+				if (startStutter && pos > 0 && !modelStackWithParam->autoParam->isAutomated()
+				    && Stutterer::isRecordingAutomation(modelStackWithParam)) {
+					// The first pad changes the rate before it opens the gate. Anchor earlier gates first.
+					int32_t baseline = modelStackWithParam->autoParam->getCurrentValue();
+					if (quantizedEffectiveRate) {
+						auto* collection = modelStackWithParam->paramCollection;
+						int32_t selector = collection->paramValueToKnobPos(baseline, modelStackWithParam);
+						baseline =
+						    collection->knobPosToParamValue(Stutterer::quantizedKnobPos(selector), modelStackWithParam);
+					}
+					modelStackWithParam->autoParam->setCurrentValueInResponseToUserInput(baseline, modelStackWithParam,
+					                                                                     true, 0, false, false, true);
+				}
+				modelStackWithParam->autoParam->setCurrentValueInResponseToUserInput(
+				    newParameterValue, modelStackWithParam, true, pos, false, false, true);
+				if (!startStutter && !defaultEditingMode) {
+					modelStackWithParam->autoParam->cancelOverriding();
+				}
+			}
+			else {
+				modelStackWithParam->autoParam->setValuePossiblyForRegion(newParameterValue, modelStackWithParam,
+				                                                          view.modPos, view.modLength);
+			}
 
-			modelStackWithParam->autoParam->setValuePossiblyForRegion(newParameterValue, modelStackWithParam,
-			                                                          view.modPos, view.modLength);
-
-			if (!defaultEditingMode && params::isParamStutter(paramKind, paramID)
-			    && (fxPress[xDisplay].previousKnobPosition != knobPos)) {
-				((ModControllableAudio*)view.activeModControllableModelStack.modControllable)
-				    ->beginStutter((ParamManagerForTimeline*)view.activeModControllableModelStack.paramManager);
+			if (startStutter) {
+				stutterPadColumn = xDisplay;
+				if (songStutter) {
+					currentSong->globalEffectable.setStutterTrigger(true);
+					if (currentSong->globalEffectable.stutterTriggerOwnsCapture()) {
+						enterUIMode(UI_MODE_STUTTERING);
+					}
+				}
+				else {
+					((ModControllableAudio*)view.activeModControllableModelStack.modControllable)
+					    ->beginStutter((ParamManagerForTimeline*)view.activeModControllableModelStack.paramManager);
+				}
 			}
 
 			if (renderDisplay) {
