@@ -103,7 +103,7 @@ void AutomationEditorLayoutNote::renderNoteEditorDisplayOLED(deluge::hid::displa
 void AutomationEditorLayoutNote::renderNoteEditorDisplay7SEG(InstrumentClip* clip, OutputType outputType,
                                                              int32_t knobPosLeft) {
 	if (knobPosLeft != kNoSelection) {
-		char buffer[5];
+		char buffer[12];
 		intToString(knobPosLeft, buffer);
 		display->setText(buffer, true, 255, false);
 	}

@@ -16,6 +16,7 @@
  */
 
 #include "gui/views/automation/editor_layout/note/expression.h"
+#include "gui/views/automation/editor_layout/mod_controllable.h"
 #include "gui/views/automation/editor_layout/note/expression_values.h"
 #include "gui/views/automation/editor_layout/note/velocity.h"
 #include "gui/views/instrument_clip_view.h"
@@ -60,6 +61,9 @@ void AutomationEditorLayoutNoteExpression::renderNoteColumn(ModelStackWithNoteRo
                                                             uint8_t occupancyMask[][kDisplayWidth + kSideBarWidth],
                                                             int32_t xDisplay, int32_t xScroll, int32_t xZoom,
                                                             SquareInfo& squareInfo) {
+	if (!squareInfo.numNotes) {
+		return; // The note editor has already cleared this column.
+	}
 	int32_t value = 0;
 	int32_t dimension = getExpressionDimension();
 	auto* noteRow = modelStackWithNoteRow->getNoteRow();
@@ -75,16 +79,19 @@ void AutomationEditorLayoutNoteExpression::renderNoteColumn(ModelStackWithNoteRo
 		value = param->autoParam->getValueAtPos(pos, param);
 	}
 	bool bipolar = dimension != Expression::Z_PRESSURE;
-	int32_t row = 0;
-	for (int32_t y = 1; y < kDisplayHeight; ++y) {
-		if (value >= note_expression::valueFromRow(y, bipolar)) {
-			row = y;
+	if (bipolar) {
+		int32_t knobPos = note_expression::bipolarKnobPosition(value);
+		bool isHead = squareInfo.squareType == SQUARE_NOTE_HEAD || squareInfo.squareType == SQUARE_BLURRED;
+		for (int32_t y = 0; y < kDisplayHeight; ++y) {
+			automationEditorLayoutModControllable.renderAutomationBipolarSquare(
+			    image, occupancyMask, xDisplay, y, isHead, params::Kind::EXPRESSION, knobPos, false);
 		}
+		return;
 	}
-	// Reuse the velocity editor's head / tail / blurred colours and bar rendering.
-	constexpr int32_t barValues[] = {0, 17, 33, 49, 65, 81, 97, 113};
+	// Pressure uses the channel editor's display bands, not the values assigned by a pad press.
+	// In particular, MIDI's maximum of 127 must still light the top row.
 	SquareInfo displaySquare = squareInfo;
-	displaySquare.averageVelocity = barValues[row];
+	displaySquare.maxVelocity = value >> 24;
 	automationEditorLayoutNoteVelocity.renderNoteColumn(modelStackWithNoteRow, clip, image, occupancyMask, xDisplay,
 	                                                    xScroll, xZoom, displaySquare);
 }
@@ -114,9 +121,9 @@ void AutomationEditorLayoutNoteExpression::expressionEditPadAction(ModelStackWit
 		return;
 	}
 	bool bipolar = dimension != Expression::Z_PRESSURE;
-	int32_t value = note_expression::valueFromRow(y, bipolar);
+	int32_t value = note_expression::valueFromRow(y, bipolar, clip->output->type == OutputType::MIDI_OUT);
 	// AutoParam preserves values outside this region and records the change for undo.
 	param->autoParam->setValueForRegion(region.start, region.end - region.start, value, param, ActionType::NOTE_EDIT);
-	renderDisplay(note_expression::displayValueFromRow(y, bipolar));
+	renderDisplay(note_expression::displayValue(value, dimension, clip->output->type == OutputType::MIDI_OUT));
 	uiNeedsRendering(&automationView);
 }

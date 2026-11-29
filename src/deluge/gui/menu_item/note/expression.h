@@ -21,6 +21,7 @@
 #include "gui/menu_item/integer.h"
 #include "gui/menu_item/note/selected_note.h"
 #include "gui/ui/sound_editor.h"
+#include "gui/views/automation/editor_layout/note/expression_values.h"
 #include "gui/views/instrument_clip_view.h"
 #include "gui/views/view.h"
 #include "hid/display/oled.h"
@@ -44,10 +45,10 @@ public:
 	    : SelectedNote(newName), expressionDimension(newExpressionDimension) {}
 
 	[[nodiscard]] int32_t getMaxValue() const override {
-		return expressionDimension == Expression::X_PITCH_BEND ? 8191 : 127;
+		return note_expression::maxDisplayValue(expressionDimension, isMidiClip());
 	}
 	[[nodiscard]] int32_t getMinValue() const override {
-		return expressionDimension == Expression::X_PITCH_BEND ? -8192 : 0;
+		return note_expression::minDisplayValue(expressionDimension, isMidiClip());
 	}
 	[[nodiscard]] RenderingStyle getRenderingStyle() const override { return NUMBER; }
 
@@ -61,98 +62,63 @@ public:
 	}
 
 	void readCurrentValue() override {
-		int32_t xDisplay;
-		int32_t yDisplay;
-		if (!getSelectedSquare(xDisplay, yDisplay)) {
-			this->setValue(0);
-			return;
-		}
-		if (!instrumentClipView.gridSquareInfo[yDisplay][xDisplay].isValid) {
-			this->setValue(0);
-			return;
-		}
-		if (!instrumentClipView.gridSquareInfo[yDisplay][xDisplay].firstNote) {
-			this->setValue(0);
-			return;
-		}
-
-		int32_t noteRowIndex = 0;
-		NoteRow* noteRow = getCurrentInstrumentClip()->getNoteRowOnScreen(yDisplay, currentSong, &noteRowIndex);
-		if (!noteRow) {
-			this->setValue(0);
-			return;
-		}
-
-		SquareInfo& squareInfo = instrumentClipView.gridSquareInfo[yDisplay][xDisplay];
-		Note* selectedNote = squareInfo.firstNote;
-		if (!selectedNote) {
-			this->setValue(0);
+		this->setValue(note_expression::displayValue(0, expressionDimension, isMidiClip()));
+		const EditPadPress* target = getSelectedTarget();
+		if (!target) {
 			return;
 		}
 
 		char modelStackMemory[MODEL_STACK_MAX_SIZE];
-		ModelStackWithTimelineCounter* modelStack = currentSong->setupModelStackWithCurrentClip(modelStackMemory);
-		ModelStackWithNoteRow* modelStackWithNoteRow =
-		    modelStack->addNoteRow(getCurrentInstrumentClip()->getNoteRowId(noteRow, noteRowIndex), noteRow);
-		uint32_t squareLength = (squareInfo.squareEndPos > squareInfo.squareStartPos)
-		                            ? (uint32_t)(squareInfo.squareEndPos - squareInfo.squareStartPos)
-		                            : 0;
-		view.setModRegion(squareInfo.squareStartPos, squareLength, modelStackWithNoteRow->noteRowId);
-
-		ParamCollectionSummary* mpeParamsSummary = noteRow->paramManager.getExpressionParamSetSummary();
-		ExpressionParamSet* mpeParams = (ExpressionParamSet*)mpeParamsSummary->paramCollection;
-		if (!mpeParams) {
-			this->setValue(0);
+		auto* modelStack = currentSong->setupModelStackWithCurrentClip(modelStackMemory);
+		auto* rowStack = instrumentClipView.get_note_edit_row(modelStack, *target);
+		auto* noteRow = rowStack->getNoteRowAllowNull();
+		if (!noteRow) {
 			return;
 		}
+		view.setModRegion(target->intendedPos, target->intendedLength, rowStack->noteRowId);
 
-		ModelStackWithParamCollection* modelStackWithParamCollection =
-		    modelStackWithNoteRow->addOtherTwoThingsAutomaticallyGivenNoteRow()->addParamCollection(mpeParams,
-		                                                                                            mpeParamsSummary);
-		AutoParam* param = &mpeParams->params[expressionDimension];
-		ModelStackWithAutoParam* modelStackWithAutoParam =
-		    modelStackWithParamCollection->addAutoParam(expressionDimension, param);
-		int32_t rawValue = param->getValuePossiblyAtPos(view.modPos, modelStackWithAutoParam);
-		this->setValue(expressionDimension == Expression::X_PITCH_BEND ? rawValue >> 16 : rawValue >> 24);
+		// Reading an untouched selection must not allocate expression data.
+		auto* summary = noteRow->paramManager.getExpressionParamSetSummary();
+		auto* expression = static_cast<ExpressionParamSet*>(summary->paramCollection);
+		if (!expression) {
+			return;
+		}
+		auto* param = &expression->params[expressionDimension];
+		auto* paramStack = rowStack->addOtherTwoThingsAutomaticallyGivenNoteRow()->addParam(expression, summary,
+		                                                                                    expressionDimension, param);
+		int32_t rawValue = param->getValueAtPos(target->intendedPos, paramStack);
+		this->setValue(note_expression::displayValue(rawValue, expressionDimension, isMidiClip()));
 	}
 
 	void selectEncoderAction(int32_t offset) override {
-		int32_t xDisplay;
-		int32_t yDisplay;
-		if (!getSelectedSquare(xDisplay, yDisplay)) {
-			return;
-		}
-		if (!instrumentClipView.gridSquareInfo[yDisplay][xDisplay].isValid) {
-			return;
-		}
-		SquareInfo& squareInfo = instrumentClipView.gridSquareInfo[yDisplay][xDisplay];
-		Note* selectedNote = squareInfo.firstNote;
-		if (!selectedNote) {
-			return;
-		}
-
-		int32_t currentValue = this->getValue();
-		int32_t newValue = std::clamp(currentValue + offset, getMinValue(), getMaxValue());
-
-		int32_t noteRowIndex = 0;
-		NoteRow* noteRow = getCurrentInstrumentClip()->getNoteRowOnScreen(yDisplay, currentSong, &noteRowIndex);
-		if (!noteRow) {
+		EditPadPress* target = getSelectedTarget();
+		if (!target || target->intendedLength <= 0) {
 			return;
 		}
 
 		char modelStackMemory[MODEL_STACK_MAX_SIZE];
-		ModelStackWithTimelineCounter* modelStack = currentSong->setupModelStackWithCurrentClip(modelStackMemory);
-		ModelStackWithNoteRow* modelStackWithNoteRow =
-		    modelStack->addNoteRow(getCurrentInstrumentClip()->getNoteRowId(noteRow, noteRowIndex), noteRow);
-		uint32_t squareLength = (squareInfo.squareEndPos > squareInfo.squareStartPos)
-		                            ? (uint32_t)(squareInfo.squareEndPos - squareInfo.squareStartPos)
-		                            : 0;
-		view.setModRegion(squareInfo.squareStartPos, squareLength, modelStackWithNoteRow->noteRowId);
-		int32_t valueBig =
-		    expressionDimension == Expression::X_PITCH_BEND ? ((int32_t)newValue) << 16 : ((int32_t)newValue) << 24;
-		if (noteRow->recordPolyphonicExpressionEvent(modelStackWithNoteRow, valueBig, expressionDimension, false)) {
-			this->setValue(newValue);
+		auto* modelStack = currentSong->setupModelStackWithCurrentClip(modelStackMemory);
+		auto* rowStack = instrumentClipView.get_note_edit_row(modelStack, *target);
+		auto* noteRow = rowStack->getNoteRowAllowNull();
+		if (!noteRow) {
+			return;
 		}
+		auto* paramStack =
+		    noteRow->getModelStackWithParam(rowStack, expressionDimension, deluge::modulation::params::Kind::EXPRESSION,
+		                                    getCurrentInstrumentClip()->output->type == OutputType::KIT);
+		if (!paramStack || !paramStack->autoParam) {
+			return;
+		}
+
+		int32_t rawValue = paramStack->autoParam->getValueAtPos(target->intendedPos, paramStack);
+		int32_t currentValue = note_expression::displayValue(rawValue, expressionDimension, isMidiClip());
+		int32_t newValue = std::clamp(currentValue + offset, getMinValue(), getMaxValue());
+		int32_t valueBig = note_expression::valueFromDisplay(newValue, expressionDimension, isMidiClip());
+		// Edit the saved note region directly, even after release or scrolling. The live-input recording
+		// path can otherwise write at the playhead when there is no active modulation region.
+		paramStack->autoParam->setValueForRegion(target->intendedPos, target->intendedLength, valueBig, paramStack,
+		                                         ActionType::NOTE_EDIT);
+		target->deleteOnDepress = false;
 		readValueAgain();
 	}
 
@@ -173,19 +139,16 @@ public:
 	void writeCurrentValue() override { ; }
 
 private:
-	bool getSelectedSquare(int32_t& xDisplay, int32_t& yDisplay) {
-		const EditPadPress* selected = nullptr;
-		for (const auto& target : instrumentClipView.get_note_edit_targets()) {
+	static bool isMidiClip() { return getCurrentInstrumentClip()->output->type == OutputType::MIDI_OUT; }
+
+	EditPadPress* getSelectedTarget() {
+		EditPadPress* selected = nullptr;
+		for (auto& target : instrumentClipView.get_note_edit_targets()) {
 			if (target.isActive && (!selected || target.intendedPos < selected->intendedPos)) {
 				selected = &target;
 			}
 		}
-		if (!selected) {
-			return false;
-		}
-		xDisplay = selected->xDisplay;
-		yDisplay = selected->yDisplay;
-		return xDisplay >= 0 && xDisplay < kDisplayWidth && yDisplay >= 0 && yDisplay < kDisplayHeight;
+		return selected;
 	}
 
 	const char* getDisplayString() {

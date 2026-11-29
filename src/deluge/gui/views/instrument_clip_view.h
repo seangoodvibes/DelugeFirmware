@@ -293,6 +293,8 @@ public:
 	// note editor
 	bool enterNoteEditor();
 	std::span<EditPadPress> get_note_edit_targets();
+	// Resolve held or remembered targets without relying on cached screen coordinates.
+	ModelStackWithNoteRow* get_note_edit_row(ModelStackWithTimelineCounter* model_stack, const EditPadPress& target);
 	void exitNoteEditor();
 	void handleNoteEditorEditPadAction(int32_t x, int32_t y, int32_t on);
 	void deselectNoteAndGoUpOneLevel();
@@ -401,7 +403,6 @@ private:
 	// note editor functions
 	// note editor selected / remembered note targets
 	Note* get_remembered_note(int32_t selection_index = -1);
-	ModelStackWithNoteRow* get_note_edit_row(ModelStackWithTimelineCounter* model_stack, const EditPadPress& target);
 	friend class NoteLockEditor; // Edits the notes the note editor targets
 	EditPadPress remembered_notes[kEditPadPressBufferSize]{};
 	int32_t remembered_note_row_ids[kEditPadPressBufferSize]{};

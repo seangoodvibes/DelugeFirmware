@@ -16,6 +16,7 @@
  */
 
 #include "gui/views/automation/editor_layout/mod_controllable.h"
+#include "gui/views/automation/editor_layout/pad_values.h"
 #include "gui/views/instrument_clip_view.h"
 #include "gui/views/view.h"
 #include "hid/display/display.h"
@@ -54,7 +55,7 @@ const RGB rowBipolarDownTailColour[kDisplayHeight / 2] = {{53, 2, 2}, {38, 17, 2
 const RGB rowBipolarDownBlurColour[kDisplayHeight / 2] = {{79, 39, 39}, {77, 60, 48}, {73, 90, 62}, {71, 111, 71}};
 
 // lookup tables for the values that are set when you press the pads in each row of the grid
-const int32_t nonPatchCablePadPressValues[kDisplayHeight] = {0, 18, 37, 55, 73, 91, 110, 128};
+constexpr auto& nonPatchCablePadPressValues = automation_grid::padPressValues;
 const int32_t patchCablePadPressValues[kDisplayHeight] = {-128, -90, -60, -30, 30, 60, 90, 128};
 
 // lookup tables for the min value of each pad's value range used to display automation on each row of the grid
@@ -127,7 +128,7 @@ void AutomationEditorLayoutModControllable::renderAutomationColumn(
 /// render column for bipolar params - e.g. pan, pitch, patch cable
 void AutomationEditorLayoutModControllable::renderAutomationBipolarSquare(
     RGB image[][kDisplayWidth + kSideBarWidth], uint8_t occupancyMask[][kDisplayWidth + kSideBarWidth],
-    int32_t xDisplay, int32_t yDisplay, bool isAutomated, params::Kind kind, int32_t knobPos) {
+    int32_t xDisplay, int32_t yDisplay, bool isAutomated, params::Kind kind, int32_t knobPos, bool renderCursor) {
 	RGB& pixel = image[yDisplay][xDisplay];
 
 	int32_t middleKnobPos;
@@ -194,7 +195,8 @@ void AutomationEditorLayoutModControllable::renderAutomationBipolarSquare(
 	}
 
 	// pad selection mode, render cursor
-	if (getPadSelectionOn() && ((xDisplay == getLeftPadSelectedX()) || (xDisplay == getRightPadSelectedX()))) {
+	if (renderCursor && getPadSelectionOn()
+	    && ((xDisplay == getLeftPadSelectedX()) || (xDisplay == getRightPadSelectedX()))) {
 		if (doRender) {
 			if (knobPos > middleKnobPos) {
 				pixel = rowBipolarDownBlurColour[-yDisplay + 7];
