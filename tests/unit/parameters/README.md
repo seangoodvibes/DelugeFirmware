@@ -33,10 +33,11 @@ tests. No parameter, manager or collection algorithm is copied into the tests.
   has no free slot, while clearing needs no slot; that an unchanged shared value restores a route
   a clip lacks; that undo leaves no empty routes in backups; that each undo and redo restores the
   polarities its deletion left; and that a control of a route its clip lacks leaves it to the
-  linked edit. The clips, output, sound, actions and consequences are the production classes.
-  `song.cpp`, `instrument_clip.cpp`, `note_row.cpp`, `kit.cpp` and `sound_drum.cpp` don't build
-  for the 64-bit host, so `mocks/track_link_firmware.cpp` gives the song only its members'
-  defaults, and kit rows and note rows aren't covered. `mocks/firmware_services.cpp` stands in for
+  linked edit. The clips, output, actions and consequences are the production classes, as are the
+  sound's shared values in `mod_controllable_audio_presets.cpp`. The sound's audio processing uses
+  NEON, which CI's x86 host lacks, and `song.cpp`, `instrument_clip.cpp`, `note_row.cpp`, `kit.cpp`
+  and `sound_drum.cpp` don't build for a 64-bit host either, so `mocks/track_link_firmware.cpp`
+  gives the song and sound only their members' defaults, and kit rows and note rows aren't covered. `mocks/firmware_services.cpp` stands in for
   the UI, playback, MIDI and file services those classes reach: the few the tests reach answer as
   with no UI shown and nothing playing, and every other one fails if called.
   `mocks/ui_objects.cpp` gives the UI, session and MIDI follow objects, which the logger compares

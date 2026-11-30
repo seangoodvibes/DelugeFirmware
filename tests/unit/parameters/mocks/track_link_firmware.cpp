@@ -1,6 +1,6 @@
-// Construction and vtable adapters for the Track Link tests' song and its effects. song.cpp doesn't build for the
-// 64-bit host, so the song's constructor here sets only its members' own defaults; every virtual here fails if called,
-// as Track Link mustn't reach it.
+// Construction and vtable adapters for the Track Link tests' song and sound, whose files don't build for the tests'
+// host. Their constructors here set only their members' own defaults; every virtual here fails if called, as Track
+// Link mustn't reach it.
 #include "CppUTest/TestHarness.h"
 #include "model/clip/clip.h"
 #include "model/clip/instrument_clip.h"
@@ -66,6 +66,36 @@ void Song::expectEvent() {
 	unexpectedCall();
 }
 TimelineCounter* Song::getTimelineCounterToRecordTo() {
+	unexpectedCall();
+}
+
+// The sound's own audio processing, in mod_controllable_audio.cpp, doesn't build for the tests' host; its shared
+// values, in mod_controllable_audio_presets.cpp, do.
+ModControllableAudio::ModControllableAudio() = default;
+ModControllableAudio::~ModControllableAudio() {
+	freePresets();
+}
+void ModControllableAudio::cloneFrom(ModControllableAudio* /*other*/) {
+	unexpectedCall();
+}
+ModelStackWithAutoParam* ModControllableAudio::getParamFromMIDIKnob(MIDIKnob& /*knob*/,
+                                                                    ModelStackWithThreeMainThings* /*modelStack*/) {
+	unexpectedCall();
+}
+bool ModControllableAudio::learnKnob(MIDICable* /*cable*/, ParamDescriptor /*paramDescriptor*/, uint8_t /*whichKnob*/,
+                                     uint8_t /*modKnobMode*/, uint8_t /*midiChannel*/, Song* /*song*/) {
+	unexpectedCall();
+}
+Error ModControllableAudio::readTagFromFile(Deserializer& /*reader*/, char const* /*tagName*/,
+                                            ParamManagerForTimeline* /*paramManager*/,
+                                            int32_t /*readAutomationUpToPos*/, ArpeggiatorSettings* /*arpSettings*/,
+                                            Song* /*song*/) {
+	unexpectedCall();
+}
+bool ModControllableAudio::setModFXType(ModFXType /*newType*/) {
+	unexpectedCall();
+}
+void ModControllableAudio::wontBeRenderedForAWhile() {
 	unexpectedCall();
 }
 

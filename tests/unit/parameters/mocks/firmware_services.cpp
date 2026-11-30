@@ -45,12 +45,6 @@ namespace {
 // NOLINTBEGIN(readability-convert-member-functions-to-static,readability-make-member-function-const,cppcoreguidelines-avoid-non-const-global-variables)
 PlaybackMode* currentPlaybackMode = nullptr;
 deluge::hid::Display* display = nullptr;
-namespace MIDIDeviceManager {
-bool differentiatingInputsByDevice = false;
-MIDICable* readDeviceReferenceFromFile(Deserializer& /*reader*/) {
-	unexpectedService();
-}
-} // namespace MIDIDeviceManager
 
 // No UI is shown: there's no current or root UI, UI mode or clip, and nothing to redraw.
 namespace deluge::gui {
@@ -70,9 +64,6 @@ bool SoundEditor::inNoteRowEditor() {
 	return false;
 }
 void changeRootUI(UI* /*newUI*/) {
-	unexpectedService();
-}
-void exitUIMode(uint32_t /*uiMode*/) {
 	unexpectedService();
 }
 void renderUIsForOled() {
@@ -170,9 +161,6 @@ int32_t Song::getYScrollSongViewWithoutPendingOverdubs() {
 void Song::clearArrangementBeyondPos(int32_t /*pos*/, Action* /*action*/) {
 	unexpectedService();
 }
-int32_t Song::convertSyncLevelFromFileValueToInternalValue(int32_t /*fileValue*/) {
-	unexpectedService();
-}
 ParamManager* Song::getBackedUpParamManagerPreferablyWithClip(ModControllableAudio* /*modControllable*/, Clip* /*clip*/,
                                                               ParamManager* /*stealInto*/) {
 	unexpectedService();
@@ -203,30 +191,6 @@ SequenceDirection NoteRow::getEffectiveSequenceDirectionMode(ModelStackWithNoteR
 bool NoteRow::hasIndependentPlayPos() {
 	unexpectedService();
 }
-Error Sound::createParamManagerForLoading(ParamManagerForTimeline* /*paramManager*/) {
-	unexpectedService();
-}
-bool ArpeggiatorSettings::readCommonTagsFromFile(Deserializer& /*reader*/, char const* /*tagName*/,
-                                                 Song* /*songToConvertSyncLevel*/) {
-	unexpectedService();
-}
-void SideChain::cloneFrom(SideChain* /*other*/) {
-	unexpectedService();
-}
-void Stutterer::endStutter(ParamManagerForTimeline* /*paramManager*/) {
-	unexpectedService();
-}
-GranularProcessor::~GranularProcessor() {
-	unexpectedService();
-}
-namespace deluge::modulation::params {
-ParamType fileKeyToParam(Kind /*kind*/, char const* /*name*/) {
-	unexpectedService();
-}
-ParamType fileStringToParam(Kind /*kind*/, char const* /*name*/, bool /*allowPatched*/) {
-	unexpectedService();
-}
-} // namespace deluge::modulation::params
 int32_t howMuchMoreMagnitude(uint32_t /*to*/, uint32_t /*from*/) {
 	unexpectedService();
 }
@@ -234,15 +198,6 @@ char const* launchStyleToString(LaunchStyle /*launchStyle*/) {
 	unexpectedService();
 }
 char const* sequenceDirectionModeToString(SequenceDirection /*sequenceDirectionMode*/) {
-	unexpectedService();
-}
-PatchSource stringToSource(char const* /*string*/) {
-	unexpectedService();
-}
-FilterRoute stringToFilterRoute(char const* /*string*/) {
-	unexpectedService();
-}
-FilterMode stringToLPFType(char const* /*string*/) {
 	unexpectedService();
 }
 // NOLINTEND(readability-convert-member-functions-to-static,readability-make-member-function-const,cppcoreguidelines-avoid-non-const-global-variables)

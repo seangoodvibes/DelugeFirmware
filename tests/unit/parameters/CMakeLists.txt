@@ -31,7 +31,7 @@ add_executable(ParameterTests
   ../../../src/deluge/model/action/action_clip_state.cpp
   ../../../src/deluge/model/consequence/consequence_param_change.cpp
   ../../../src/deluge/model/consequence/consequence_clip_length.cpp
-  ../../../src/deluge/model/mod_controllable/mod_controllable_audio.cpp
+  ../../../src/deluge/model/mod_controllable/mod_controllable_audio_presets.cpp
   ../../../src/deluge/model/scale/musical_key.cpp
   ../../../src/deluge/model/global_effectable/global_effectable_for_song.cpp
   ../../../src/deluge/util/container/array/resizeable_pointer_array.cpp

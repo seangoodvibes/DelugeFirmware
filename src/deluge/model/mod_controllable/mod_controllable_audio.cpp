@@ -95,43 +95,10 @@ ModControllableAudio::ModControllableAudio() {
 ModControllableAudio::~ModControllableAudio() {
 	// delay.discardBuffers(); // No! The DelayBuffers will themselves destruct and do this
 	delete grainFX;
-	if (presets_ != nullptr) {
-		presets_->~PresetValues();
-		delugeDealloc(presets_);
-	}
-}
-
-ModControllableAudio::PresetValues* ModControllableAudio::ensurePresets() {
-	if (presets_ == nullptr) {
-		void* memory = GeneralMemoryAllocator::get().allocLowSpeed(sizeof(PresetValues));
-		if (memory != nullptr) {
-			// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-			presets_ = new (memory) PresetValues();
-		}
-	}
-	return presets_;
-}
-
-const PatchCablePresetValues& ModControllableAudio::getPresetPatchCableValues() const {
-	static const PatchCablePresetValues none{};
-	return presets_ != nullptr ? presets_->patchCables : none;
+	freePresets();
 }
 
 namespace {
-// Binds a manager's collections to no baseline, keeping each clip value.
-PLACE_SDRAM_TEXT void detachPresetValues(ParamManager* manager) {
-	for (auto* summary = manager->summaries; summary->paramCollection != nullptr; ++summary) {
-		auto kind = summary->paramCollection->getParamKind();
-		if (kind == params::Kind::PATCHED || kind == params::Kind::UNPATCHED_SOUND
-		    || kind == params::Kind::UNPATCHED_GLOBAL) {
-			static_cast<ParamSet*>(summary->paramCollection)->bindPresetValues(nullptr);
-		}
-		else if (kind == params::Kind::PATCH_CABLE) {
-			static_cast<PatchCableSet*>(summary->paramCollection)->bindPresetValues(nullptr);
-		}
-	}
-}
-
 // A song writes an output's baselines keyed by name, in decimal. Each fixed parameter has one.
 template <size_t N>
 void writePresetParams(Serializer& writer, const char* tag, params::Kind kind, const std::array<int32_t, N>& values,
@@ -225,102 +192,6 @@ uint32_t patchRouteFromKey(char const* name) {
 	return PatchCableSet::isValidParamId(route.data) ? route.data : 0;
 }
 } // namespace
-
-// Clip launches call this, so it stays in internal RAM. A bind covers a whole manager, so one fixed
-// parameter shows whether the manager is bound to these baselines.
-bool ModControllableAudio::isBoundToPresetValues(ParamManager* manager) {
-	// Without baselines there's nothing to bind to; binding now would only allocate them.
-	if (presets_ == nullptr) {
-		return true;
-	}
-	for (auto* summary = manager->summaries; summary->paramCollection != nullptr; ++summary) {
-		auto kind = summary->paramCollection->getParamKind();
-		bool patched = kind == params::Kind::PATCHED;
-		if (patched || kind == params::Kind::UNPATCHED_SOUND || kind == params::Kind::UNPATCHED_GLOBAL) {
-			const int32_t* baseline = patched ? presets_->patched.data() : presets_->unpatched.data();
-			size_t count = summary->paramCollection != nullptr
-			                   ? static_cast<size_t>(static_cast<ParamSet*>(summary->paramCollection)->getNumParams())
-			                   : 0;
-			bool initialized = (patched ? presets_->patchedKnown.count() : presets_->unpatchedKnown.count()) >= count;
-			auto* scalar = summary->paramCollection->getClipValueStorage(0);
-			return initialized && scalar != nullptr && scalar->isBoundTo(baseline);
-		}
-	}
-	return false;
-}
-
-PLACE_SDRAM_TEXT void ModControllableAudio::bindPresetValues(ParamManager* manager) {
-	PresetValues* presets = ensurePresets();
-	if (presets == nullptr) {
-		// Without storage every baseline reads as zero. The manager may still be bound to another owner's
-		// baselines, which could be freed, so detach it.
-		detachPresetValues(manager);
-		return;
-	}
-	for (auto* summary = manager->summaries; summary->paramCollection != nullptr; ++summary) {
-		auto kind = summary->paramCollection->getParamKind();
-		if (kind == params::Kind::PATCH_CABLE) {
-			auto* cables = static_cast<PatchCableSet*>(summary->paramCollection);
-			if (!presets->hasPatchCables) {
-				presets->patchCables.count = cables->numPatchCables;
-				for (int32_t c = 0; c < cables->numPatchCables; ++c) {
-					auto& cable = cables->patchCables[c];
-					presets->patchCables.entries[c] = {.id = static_cast<uint32_t>(PatchCableSet::getParamId(
-					                                       cable.destinationParamDescriptor, cable.from)),
-					                                   .value = cable.clipValue.getValue()};
-				}
-				presets->hasPatchCables = true;
-				// As for fixed parameters below, clips may already be bound to these baselines.
-				parameterBaselinesChanged();
-			}
-			cables->bindPresetValues(&presets->patchCables);
-			continue;
-		}
-
-		bool patched = kind == params::Kind::PATCHED;
-		if (!patched && kind != params::Kind::UNPATCHED_SOUND && kind != params::Kind::UNPATCHED_GLOBAL) {
-			continue;
-		}
-		auto* set = static_cast<ParamSet*>(summary->paramCollection);
-		int32_t* baseline = patched ? presets->patched.data() : presets->unpatched.data();
-		// A parameter without a saved baseline, as in a song saved before baselines were, takes its value here.
-		bool captured = false;
-		for (int32_t p = 0; p < set->getNumParams(); ++p) {
-			bool known = patched ? presets->patchedKnown.test(p) : presets->unpatchedKnown.test(p);
-			if (!known) {
-				baseline[p] = set->getClipValue(p);
-				if (patched) {
-					presets->patchedKnown.set(p);
-				}
-				else {
-					presets->unpatchedKnown.set(p);
-				}
-				captured = true;
-			}
-		}
-		if (captured) {
-			// Clips may already be bound to the baselines just filled. Otherwise rebinding changes a value
-			// only where its binding changes, which records the change itself, so a clip launch does not
-			// invalidate every resolved value.
-			parameterBaselinesChanged();
-		}
-		set->bindPresetValues(baseline);
-	}
-}
-
-int32_t ModControllableAudio::getPresetValue(params::Kind kind, int32_t id) const {
-	if (presets_ == nullptr) {
-		return 0;
-	}
-	if (kind == params::Kind::PATCHED && id >= 0 && id < static_cast<int32_t>(presets_->patched.size())) {
-		return presets_->patched[id];
-	}
-	if ((kind == params::Kind::UNPATCHED_SOUND || kind == params::Kind::UNPATCHED_GLOBAL) && id >= 0
-	    && id < static_cast<int32_t>(presets_->unpatched.size())) {
-		return presets_->unpatched[id];
-	}
-	return 0;
-}
 
 void ModControllableAudio::cloneFrom(ModControllableAudio* other) {
 	if (other->presets_ != nullptr) {
@@ -2263,66 +2134,4 @@ void ModControllableAudio::disableGrain() {
 	if (grainFX) {
 		grainFX->startSkippingRendering();
 	}
-}
-
-PLACE_SDRAM_TEXT int32_t* ModControllableAudio::getPresetValueStorage(params::Kind kind, int32_t id) {
-	PresetValues* presets = ensurePresets();
-	if (presets == nullptr) {
-		return nullptr;
-	}
-	if (kind == params::Kind::PATCHED && id >= 0 && id < static_cast<int32_t>(presets->patched.size())) {
-		return &presets->patched[id];
-	}
-	if ((kind == params::Kind::UNPATCHED_SOUND || kind == params::Kind::UNPATCHED_GLOBAL) && id >= 0
-	    && id < static_cast<int32_t>(presets->unpatched.size())) {
-		return &presets->unpatched[id];
-	}
-	if (kind == params::Kind::PATCH_CABLE) {
-		for (int32_t c = 0; c < presets->patchCables.count; ++c) {
-			if (presets->patchCables.entries[c].id == static_cast<uint32_t>(id)) {
-				return &presets->patchCables.entries[c].value;
-			}
-		}
-		if (presets->patchCables.count == kMaxNumPatchCables) {
-			return nullptr;
-		}
-		auto& entry = presets->patchCables.entries[presets->patchCables.count++];
-		entry = {.id = static_cast<uint32_t>(id), .value = 0};
-		return &entry.value;
-	}
-	return nullptr;
-}
-
-PLACE_SDRAM_TEXT int32_t* ModControllableAudio::reuseZeroPresetPatchCable(Song* song, uint32_t id) {
-	// This is only needed when the stable slot table fills. Include undo-backed
-	// clips and detached kit rows: their scalar pointers must not follow a reused ID.
-	// Only bindings to the reused slot detach; other zero-baseline routes keep following the preset.
-	if (presets_ == nullptr) {
-		return nullptr;
-	}
-	const int32_t* slot = presets_->patchCables.zeroEntry();
-	if (slot == nullptr) {
-		return nullptr;
-	}
-	auto detach = [&](ParamManager& manager) {
-		for (auto* summary = manager.summaries; summary->paramCollection != nullptr; ++summary) {
-			if (summary->paramCollection->getParamKind() == params::Kind::PATCH_CABLE) {
-				static_cast<PatchCableSet*>(summary->paramCollection)->detachPresetSlot(slot);
-			}
-		}
-	};
-	for (Clip* clip : AllClips::everywhere(song)) {
-		detach(clip->paramManager);
-		if (clip->type == ClipType::INSTRUMENT) {
-			auto* instrument_clip = static_cast<InstrumentClip*>(clip);
-			for (int32_t r = 0; r < instrument_clip->noteRows.getNumElements(); ++r) {
-				detach(instrument_clip->noteRows.getElement(r)->paramManager);
-			}
-		}
-	}
-	for (int32_t i = 0; i < song->backedUpParamManagers.getNumElements(); ++i) {
-		auto* backup = static_cast<BackedUpParamManager*>(song->backedUpParamManagers.getElementAddress(i));
-		detach(backup->paramManager);
-	}
-	return presets_->patchCables.reuseZeroEntry(id);
 }

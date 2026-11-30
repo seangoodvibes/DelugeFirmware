@@ -73,6 +73,7 @@ private:
 	};
 	PresetValues* presets_ = nullptr;
 	PresetValues* ensurePresets();
+	void freePresets();
 	static void writeLayeredParamTags(Serializer& writer, ParamManager* paramManager);
 	static bool readLayeredParamTag(Deserializer& reader, char const* tagName, ParamManagerForTimeline* paramManager,
 	                                int32_t readAutomationUpToPos);
