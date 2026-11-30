@@ -40,7 +40,4 @@ public:
 
 	/// Number of nodes allocated at `nodes`.
 	int32_t numNodes = 0;
-
-	/// Whether the source ramps on across the copy's right edge, which the copied nodes don't show.
-	bool rampsThroughEnd = false;
 };
