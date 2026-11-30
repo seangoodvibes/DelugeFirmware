@@ -462,6 +462,11 @@ uint8_t PatchCableSet::getPatchCableIndex(PatchSource from, ParamDescriptor dest
 		return 255;
 	}
 
+	// No cable is created while the cables are being written.
+	if (writing_) {
+		return 255;
+	}
+
 	// If all patch cables are full up, see if we can overwrite an "unusable" one
 	if (numPatchCables >= kMaxNumPatchCables) {
 		/* Deactivated - what if we overwrote one currently being edited in the SoundEditor? Just fail for now
@@ -1090,6 +1095,9 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 	if (!numPatchCables) {
 		return;
 	}
+	// Writing can run MIDI input. Creating or deleting a cable then would move the ones being written, pairing
+	// one route's amount with another's.
+	writing_ = true;
 
 	// Patch cables
 	writer.writeArrayStart("patchCables");
@@ -1177,6 +1185,7 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 			writer.closeTag(true);
 		}
 	}
+	writing_ = false;
 	writer.writeArrayEnding("patchCables");
 }
 
@@ -1186,18 +1195,24 @@ int32_t PatchCableSet::getParamId(ParamDescriptor destinationParamDescriptor, Pa
 }
 
 bool PatchCableSet::isValidParamId(uint32_t paramId) {
-	ParamDescriptor destination;
-	PatchSource source = PatchSource::NOT_AVAILABLE;
-	dissectParamId(paramId, &destination, &source);
-	if (util::to_underlying(source) >= kNumPatchSources
-	    || static_cast<uint32_t>(getParamId(destination, source)) != paramId
-	    || destination.getJustTheParam() >= params::kNumParams) {
+	// A route is a parameter with one source, or, for a range-adjusting route, the source of another route to it.
+	uint32_t p = paramId & 0xFF;
+	uint32_t source = (paramId >> 8) & 0xFF;
+	uint32_t range_source = (paramId >> 16) & 0xFF;
+	if (p >= params::kNumParams || source >= kNumPatchSources
+	    || (range_source != 0xFF && range_source >= kNumPatchSources)) {
 		return false;
 	}
-	// A range-adjusting route's destination is itself a route to a parameter.
-	return destination.isJustAParam()
-	       || (util::to_underlying(destination.getBottomLevelSource()) < kNumPatchSources
-	           && destination.getDestination().isJustAParam());
+	// Rebuild the descriptor, so no reserved bit can make patching classify the route differently.
+	ParamDescriptor canonical;
+	if (range_source == 0xFF) {
+		canonical.setToHaveParamAndSource(static_cast<int32_t>(p), static_cast<PatchSource>(source));
+	}
+	else {
+		canonical.setToHaveParamAndTwoSources(static_cast<int32_t>(p), static_cast<PatchSource>(source),
+		                                      static_cast<PatchSource>(range_source));
+	}
+	return static_cast<uint32_t>(canonical.data) == paramId;
 }
 
 void PatchCableSet::dissectParamId(uint32_t paramId, ParamDescriptor* destinationParamDescriptor, PatchSource* s) {
@@ -1226,7 +1241,8 @@ void PatchCableSet::notifyParamValueModified(ModelStackWithAutoParam const* mode
 	// Delete the patch cable if it has no automation, clip offset or baseline, since it then has no effect. Each clip
 	// has its own PatchCableSet, so this deletes only this clip's cable; another clip's offset is on its own cable.
 	// This is a bit "dangerous" - it will probably delete the AutoParam that called us!
-	if (!modelStack->autoParam->containsSomething(0) && (getClipValueStorage(modelStack->paramId)->getOffset() == 0)
+	if (!writing_ && !modelStack->autoParam->containsSomething(0)
+	    && (getClipValueStorage(modelStack->paramId)->getOffset() == 0)
 	    && (getClipValueStorage(modelStack->paramId)->getPresetValue() == 0)) {
 		int32_t c = getPatchCableIndex(s, destination);
 		if (c != 255) {

@@ -794,6 +794,8 @@ void ExpressionParamSet::readFromFile(Deserializer& reader, ParamCollectionSumma
 
 	char const* tagName;
 
+	// In JSON the parameters are an object. XML has no braces, and matches them trivially.
+	reader.match('{');
 	while (*(tagName = reader.readNextTagOrAttributeName())) {
 		int32_t p;
 		for (p = 0; p < kNumExpressionDimensions; p++) {
@@ -822,6 +824,7 @@ doReadParam:
 finishedTag:
 		reader.exitTag();
 	}
+	reader.match('}');
 }
 
 void ExpressionParamSet::moveRegionHorizontally(ModelStackWithParamCollection* modelStack, int32_t pos, int32_t length,

@@ -819,16 +819,29 @@ PLACE_SDRAM_TEXT void restoreClipValueToPreset(ParamCollection* collection, Mode
 	}
 }
 
+// Whether a reset changes this parameter: one with an offset, or a missing route or CC it recreates. An unoffset
+// route at a zero baseline is deleted, unless automation keeps it.
+PLACE_SDRAM_TEXT bool resetChangesParameter(ParamCollection* collection, ClipParamValue* scalar, int32_t id,
+                                            bool create) {
+	if (scalar == nullptr) {
+		return create;
+	}
+	if (scalar->getOffset() != 0) {
+		return true;
+	}
+	if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE || scalar->getPresetValue() != 0) {
+		return false;
+	}
+	AutoParam* param = static_cast<PatchCableSet*>(collection)->getParam(id);
+	return param == nullptr || !param->isAutomated();
+}
+
 PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCollectionSummary* summary,
                                            ModelStackWithThreeMainThings* model_stack, int32_t id, bool create,
                                            Action& action, bool apply) {
 	auto* scalar = collection->getClipValueStorage(id);
 	bool existed = scalar != nullptr;
-	// A route at a zero baseline with no offset is deleted, so only that reset changes an unoffset route.
-	if ((scalar != nullptr && scalar->getOffset() == 0
-	     && (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE
-	         || scalar->getPresetValue() != 0))
-	    || (scalar == nullptr && !create)) {
+	if (!resetChangesParameter(collection, scalar, id, create)) {
 		return Error::NONE;
 	}
 	if (!apply) {

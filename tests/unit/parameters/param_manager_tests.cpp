@@ -5,9 +5,11 @@
 #include "modulation/params/param_node.h"
 #include "modulation/params/param_set.h"
 #include "modulation/patch/patch_cable_set.h"
+#include "storage/storage_manager.h"
 #include "util/algorithm/quick_sorter.h"
 #include <array>
 #include <cstdint>
+#include <string>
 
 namespace {
 using namespace parameter_test;
@@ -385,6 +387,22 @@ TEST(ParamManagerTests, CloneKeepsAnUnautomatedParameterSaturatedOffset) {
 	parameterBaselinesChanged();
 	CHECK_EQUAL(INT32_MAX - 10, source.getPatchedParamSet()->params[0].getCurrentValue());
 	CHECK_EQUAL(INT32_MAX - 10, destination.getPatchedParamSet()->params[0].getCurrentValue());
+}
+
+TEST(ParamManagerTests, JsonExpressionDataLoadsAutomationAndTheFollowingField) {
+	std::string json = R"({"expressionData":{"pitchBend":"0x000000640000006400000000"},"next":17})";
+	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+	CHECK(reader.match('{'));
+	STRCMP_EQUAL("expressionData", reader.readNextTagOrAttributeName());
+	ParamManager manager;
+	CHECK(manager.ensureExpressionParamSetExists());
+	auto* summary = manager.getExpressionParamSetSummary();
+	manager.getExpressionParamSet()->readFromFile(reader, summary, 2147483647);
+	// As the clip and note row readers do after reading the expression data.
+	reader.exitTag();
+	CHECK_EQUAL(1, manager.getExpressionParamSet()->params[0].nodeCount());
+	STRCMP_EQUAL("next", reader.readNextTagOrAttributeName());
+	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
 }
 
 // The collection source links QuickSorter. Exercise its host pointer arithmetic

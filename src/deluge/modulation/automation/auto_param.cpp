@@ -2104,8 +2104,11 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 	}
 
 	// Save the current value at the start and end of the region w'ere pasting in to, before we start messing with it.
-	int32_t startValue = getValueAtPos(startPos, modelStack);
-	int32_t endValue = getValueAtPos(wrappedEndPos, modelStack);
+	// Nodes which keep them hold their whole offsets, which clamped values could lose.
+	int64_t start_offset = getOffsetAtPos(startPos, modelStack);
+	int64_t end_offset = getOffsetAtPos(wrappedEndPos, modelStack);
+	int32_t startValue = resolveOffset(start_offset);
+	int32_t endValue = resolveOffset(end_offset);
 
 	// Clear out any nodes that already exiset in the region we're pasting in to
 	int32_t iDeleteBegin = nodes.search(startPos, GREATER_OR_EQUAL);
@@ -2139,7 +2142,7 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 				resetNode->interpolated = previousNodeInterpolated;
 			}
 
-			setNodeValue(resetNode, startValue);
+			resetNode->offset = start_offset;
 		}
 
 		// If the final node does not match the value at the end position, we need to insert a node.
@@ -2170,7 +2173,7 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 				resetNode->interpolated = finalNode.interpolated;
 			}
 
-			setNodeValue(resetNode, endValue);
+			resetNode->offset = end_offset;
 		}
 	}
 

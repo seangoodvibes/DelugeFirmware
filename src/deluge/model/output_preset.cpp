@@ -257,6 +257,38 @@ PLACE_SDRAM_TEXT Error clearUnsavedPatchCables(Output* output, Song* song, ModCo
 	return Error::NONE;
 }
 
+// Preparing a save creates each route it changes in every other manager lacking it. Check each manager has room
+// for all of them before creating any, so a failure leaves none behind.
+PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControllable* owner,
+                                          const ParamCollection* cables, std::span<const int32_t> ids,
+                                          PresetSaveValues& saved) {
+	const auto& table = static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues();
+	std::array<int32_t, kMaxNumPatchCables> created{};
+	size_t num_created = 0;
+	for (int32_t id : ids) {
+		auto value = saved.find(cables, id);
+		// As preparePresetParameter() decides.
+		if (value.has_value() && *value != 0 && *table.find(id) != *value) {
+			created.at(num_created++) = id;
+		}
+	}
+	if (num_created == 0) {
+		return Error::NONE;
+	}
+	auto routes = std::span(created).first(num_created);
+	return visitOutputParameters(
+	    output, song, owner, Kind::PATCH_CABLE, routes.front(),
+	    [&](ModelStackWithParamId* stack, Clip*) {
+		    auto* set = static_cast<PatchCableSet*>(stack->paramCollection);
+		    int32_t missing = 0;
+		    for (int32_t id : routes) {
+			    missing += static_cast<int32_t>(set->getClipValueStorage(id) == nullptr);
+		    }
+		    return set->numPatchCables + missing > kMaxNumPatchCables ? Error::INSUFFICIENT_RAM : Error::NONE;
+	    },
+	    true);
+}
+
 // With apply false, only prepares storage, so a failure leaves every baseline unchanged.
 PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModControllable* owner, ParamManager* manager,
                                            PresetSaveValues& saved, bool apply) {
@@ -282,6 +314,13 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 			for (int32_t c = 0; c < count; ++c) {
 				const auto& cable = cables->patchCables[c];
 				cable_ids[c] = PatchCableSet::getParamId(cable.destinationParamDescriptor, cable.from);
+			}
+			if (!apply) {
+				Error error = checkRouteCapacity(output, song, owner, collection,
+				                                 std::span<const int32_t>(cable_ids).first(count), saved);
+				if (error != Error::NONE) {
+					return error;
+				}
 			}
 		}
 		else if (kind == Kind::MIDI) {
