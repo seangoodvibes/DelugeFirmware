@@ -25,12 +25,90 @@
 
 namespace {
 using deluge::modulation::params::Kind;
-// A route a linked edit deleted from a clip, and the polarity to give it when undo recreates it.
-struct DeletedRoutePolarity {
+
+// A route's existence and polarity in one clip's or backup's patch cables.
+struct RouteState {
 	const PatchCableSet* cables;
+	bool exists;
 	Polarity polarity;
-	DeletedRoutePolarity* next;
 };
+
+// Whether each clip and backup of an output has a route, and its polarity, at one moment. A recorded collection is
+// compared, never dereferenced, so one freed since is skipped.
+class RouteSnapshot {
+public:
+	RouteSnapshot() = default;
+	RouteSnapshot(const RouteSnapshot&) = delete;
+	RouteSnapshot& operator=(const RouteSnapshot&) = delete;
+	RouteSnapshot(RouteSnapshot&&) = delete;
+	RouteSnapshot& operator=(RouteSnapshot&&) = delete;
+	~RouteSnapshot() { forget(); }
+
+	// False if there's no memory for it, leaving it unknown.
+	PLACE_SDRAM_TEXT bool take(Output* output, Song* song, ModControllable* owner, int32_t id) {
+		forget();
+		PatchSource source = PatchSource::NOT_AVAILABLE;
+		ParamDescriptor destination;
+		PatchCableSet::dissectParamId(id, &destination, &source);
+		int32_t count = 0;
+		static_cast<void>(visitOutputParameters(
+		    output, song, owner, Kind::PATCH_CABLE, id,
+		    [&](ModelStackWithParamId*, Clip*) {
+			    ++count;
+			    return Error::NONE;
+		    },
+		    true));
+		if (count > 0) {
+			states_ = static_cast<RouteState*>(GeneralMemoryAllocator::get().allocLowSpeed(sizeof(RouteState) * count));
+			if (states_ == nullptr) {
+				return false;
+			}
+		}
+		static_cast<void>(visitOutputParameters(
+		    output, song, owner, Kind::PATCH_CABLE, id,
+		    [&](ModelStackWithParamId* stack, Clip*) {
+			    if (count_ < count) {
+				    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+				    uint8_t c = cables->getPatchCableIndex(source, destination);
+				    states_[count_++] = {.cables = cables,
+				                         .exists = c != 255,
+				                         .polarity = c != 255 ? cables->patchCables[c].polarity : Polarity::BIPOLAR};
+			    }
+			    return Error::NONE;
+		    },
+		    true));
+		known_ = true;
+		return true;
+	}
+	[[nodiscard]] bool known() const { return known_; }
+	[[nodiscard]] const RouteState* find(const PatchCableSet* cables) const {
+		for (const auto& state : std::span(states_, count_)) {
+			if (state.cables == cables) {
+				return &state;
+			}
+		}
+		return nullptr;
+	}
+	void swap(RouteSnapshot& other) noexcept {
+		std::swap(states_, other.states_);
+		std::swap(count_, other.count_);
+		std::swap(known_, other.known_);
+	}
+
+private:
+	void forget() {
+		if (states_ != nullptr) {
+			delugeDealloc(states_);
+		}
+		states_ = nullptr;
+		count_ = 0;
+		known_ = false;
+	}
+	RouteState* states_{nullptr};
+	int32_t count_{0};
+	bool known_{false};
+};
+
 class PresetParamChange final : public Consequence {
 public:
 	Output* output;
@@ -40,8 +118,9 @@ public:
 	int32_t value;
 	// Moves every bound clip value too, when value can't hold the whole baseline after a rebase.
 	int64_t offset_shift{0};
-	// Creating a route gives it the default polarity, so keep any other polarity of a deleted route.
-	DeletedRoutePolarity* deleted_polarities{nullptr};
+	// For a route: where the next revert restores it, as the clips and backups had it before this change's edits,
+	// or before the last revert.
+	RouteSnapshot routes;
 	PresetParamChange(Output* output, ModControllable* owner, Kind kind, int32_t id, int32_t value)
 	    : output(output), owner(owner), kind(kind), id(id), value(value) {
 		type = PRESET_PARAM_CHANGE;
@@ -50,92 +129,123 @@ public:
 	PresetParamChange& operator=(const PresetParamChange&) = delete;
 	PresetParamChange(PresetParamChange&&) = delete;
 	PresetParamChange& operator=(PresetParamChange&&) = delete;
-	~PresetParamChange() override { clearDeletedPolarities(); }
-	void clearDeletedPolarities() {
-		while (deleted_polarities != nullptr) {
-			DeletedRoutePolarity* next = deleted_polarities->next;
-			delugeDealloc(deleted_polarities);
-			deleted_polarities = next;
-		}
-	}
-	// Before a zero baseline deletes the clip and backup routes with no offset or automation, keep their polarities.
-	void recordDeletedPolarities(Song* song) {
-		PatchSource source = PatchSource::NOT_AVAILABLE;
-		ParamDescriptor destination;
-		PatchCableSet::dissectParamId(id, &destination, &source);
-		static_cast<void>(visitOutputParameters(
-		    output, song, owner, kind, id,
-		    [&](ModelStackWithParamId* stack, Clip*) {
-			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
-			    auto* scalar = cables->getClipValueStorage(id);
-			    auto* param = cables->getAutoParamFromId(stack, false)->autoParam;
-			    if (scalar == nullptr || param == nullptr || scalar->getOffset() != 0 || param->isAutomated()) {
-				    return Error::NONE;
-			    }
-			    const PatchCable& cable = cables->patchCables[cables->getPatchCableIndex(source, destination)];
-			    if (cable.polarity == PatchCable::getDefaultPolarity(cable.from)) {
-				    return Error::NONE;
-			    }
-			    for (const auto* entry = deleted_polarities; entry != nullptr; entry = entry->next) {
-				    if (entry->cables == cables) {
-					    return Error::NONE;
-				    }
-			    }
-			    void* memory = GeneralMemoryAllocator::get().allocLowSpeed(sizeof(DeletedRoutePolarity));
-			    if (memory != nullptr) {
-				    // This change owns the list and frees it in its destructor.
-				    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-				    deleted_polarities = new (memory)
-				        DeletedRoutePolarity{.cables = cables, .polarity = cable.polarity, .next = deleted_polarities};
-			    }
-			    return Error::NONE;
-		    },
-		    true));
-	}
-	// Only routes in live clips and backups are restored; a recorded collection is compared, never dereferenced.
-	void restoreDeletedPolarities(Song* song) const {
-		PatchSource source = PatchSource::NOT_AVAILABLE;
-		ParamDescriptor destination;
-		PatchCableSet::dissectParamId(id, &destination, &source);
-		static_cast<void>(visitOutputParameters(
-		    output, song, owner, kind, id,
-		    [&](ModelStackWithParamId* stack, Clip*) {
-			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
-			    for (const auto* entry = deleted_polarities; entry != nullptr; entry = entry->next) {
-				    uint8_t c = entry->cables == cables ? cables->getPatchCableIndex(source, destination) : 255;
-				    if (c != 255) {
-					    // Rendering reads the polarity directly, so no patching setup is needed.
-					    cables->patchCables[c].polarity = entry->polarity;
-				    }
-			    }
-			    return Error::NONE;
-		    },
-		    true));
-	}
+	~PresetParamChange() override = default;
+
 	PLACE_SDRAM_TEXT Error revert(TimeType /*time*/, ModelStack* stack) override {
+		Song* song = stack->song;
 		auto* preset = owner->getPresetValueStorage(kind, id);
 		if (preset == nullptr && kind != Kind::PATCH_CABLE) {
 			return Error::INSUFFICIENT_RAM;
 		}
 		int32_t previous = preset != nullptr ? *preset : 0;
-		// Reverting to a zero baseline deletes routes too, e.g. undoing an edit which created them. Their
-		// polarities now replace any an earlier undo or redo kept, including a return to the default.
-		if (kind == Kind::PATCH_CABLE && value == 0) {
-			clearDeletedPolarities();
-			recordDeletedPolarities(stack->song);
-		}
-		Error error = output->setPresetParameter(stack->song, owner, kind, id, value, false, offset_shift);
-		if (error == Error::NONE) {
-			if (deleted_polarities != nullptr && value != 0) {
-				restoreDeletedPolarities(stack->song);
+		RouteSnapshot now;
+		if (kind != Kind::PATCH_CABLE || preset == nullptr || !routes.known() || !now.take(output, song, owner, id)) {
+			// Without a snapshot, the linked edit creates the route wherever it's missing.
+			Error error = output->setPresetParameter(song, owner, kind, id, value, false, offset_shift);
+			if (error == Error::NONE) {
+				value = previous;
+				offset_shift = -offset_shift;
 			}
-			value = previous;
-			offset_shift = -offset_shift;
+			return error;
 		}
+		Error error = recreateRoutes(song, *preset);
+		if (error != Error::NONE) {
+			return error;
+		}
+		if (value != previous || offset_shift != 0) {
+			error = output->applyPresetParameter(song, owner, kind, id, preset, value, offset_shift);
+		}
+		deleteAddedRoutes(song);
+		routes.swap(now);
+		value = previous;
+		offset_shift = -offset_shift;
 		return error;
 	}
+
+private:
+	// Before the baseline changes, as a linked edit creates routes: recreate each route the snapshot has where it's
+	// missing, with its polarity. Checked first, so a failure creates none.
+	PLACE_SDRAM_TEXT Error recreateRoutes(Song* song, int32_t baseline) const {
+		auto missing = [&](PatchCableSet* cables) {
+			const RouteState* state = routes.find(cables);
+			return state != nullptr && state->exists && cables->getClipValueStorage(id) == nullptr ? state : nullptr;
+		};
+		Error error = visitOutputParameters(
+		    output, song, owner, kind, id,
+		    [&](ModelStackWithParamId* stack, Clip*) {
+			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+			    bool full = missing(cables) != nullptr && cables->numPatchCables >= kMaxNumPatchCables;
+			    return full ? Error::INSUFFICIENT_RAM : Error::NONE;
+		    },
+		    true);
+		if (error != Error::NONE) {
+			return error;
+		}
+		PatchSource source = PatchSource::NOT_AVAILABLE;
+		ParamDescriptor destination;
+		PatchCableSet::dissectParamId(id, &destination, &source);
+		return visitOutputParameters(
+		    output, song, owner, kind, id,
+		    [&](ModelStackWithParamId* stack, Clip*) {
+			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+			    const RouteState* state = missing(cables);
+			    if (state == nullptr) {
+				    return Error::NONE;
+			    }
+			    owner->bindPresetValues(stack->paramManager);
+			    if (cables->getAutoParamFromId(stack, true)->autoParam == nullptr) {
+				    return Error::INSUFFICIENT_RAM;
+			    }
+			    cables->getClipValueStorage(id)->setValue(baseline);
+			    uint8_t c = cables->getPatchCableIndex(source, destination);
+			    if (c != 255) {
+				    // Rendering reads the polarity directly, so no patching setup is needed.
+				    cables->patchCables[c].polarity = state->polarity;
+			    }
+			    return Error::NONE;
+		    },
+		    true);
+	}
+	// After the baseline changes: delete each route the snapshot lacks, if nothing has given it an offset or
+	// automation since.
+	PLACE_SDRAM_TEXT void deleteAddedRoutes(Song* song) const {
+		auto added = [&](PatchCableSet* cables) {
+			const RouteState* state = routes.find(cables);
+			auto* scalar = cables->getClipValueStorage(id);
+			AutoParam* param = scalar != nullptr ? cables->getParam(id) : nullptr;
+			return state != nullptr && !state->exists && param != nullptr && scalar->getOffset() == 0
+			       && !param->isAutomated();
+		};
+		static_cast<void>(
+		    visitOutputParameters(output, song, owner, kind, id, [&](ModelStackWithParamId* stack, Clip*) {
+			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+			    if (added(cables)) {
+				    cables->deleteRoute(stack, id);
+			    }
+			    return Error::NONE;
+		    }));
+		PatchSource source = PatchSource::NOT_AVAILABLE;
+		ParamDescriptor destination;
+		PatchCableSet::dissectParamId(id, &destination, &source);
+		// A backup isn't playing, so deleting its route needs no patching recalculated for a sound.
+		static_cast<void>(visitBackedUpParameters(song, owner, kind, id, [&](ModelStackWithParamId* stack, Clip*) {
+			auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+			if (added(cables)) {
+				std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+				copyModelStack(memory.data(), stack, sizeof(ModelStackWithParamCollection));
+				// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+				cables->deletePatchCable(reinterpret_cast<ModelStackWithParamCollection*>(memory.data()),
+				                         cables->getPatchCableIndex(source, destination));
+			}
+			return Error::NONE;
+		}));
+	}
 };
-PresetParamChange* recordPresetChange(Output* output, ModControllable* owner, Kind kind, int32_t id, int32_t previous) {
+
+// The undo record of a linked edit, joining one already in the open action. A new one notes, before the edit,
+// where its route is.
+PresetParamChange* recordPresetChange(Output* output, Song* song, ModControllable* owner, Kind kind, int32_t id,
+                                      int32_t previous) {
 	Action* action = actionLogger.getParameterChangeAction(ActionOrigin::LINKED_PARAMETER_MENU);
 	if (action == nullptr) {
 		return nullptr;
@@ -156,6 +266,10 @@ PresetParamChange* recordPresetChange(Output* output, ModControllable* owner, Ki
 	// Ownership passes to the action, which destroys and deallocates the consequence.
 	// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
 	auto* change = new (memory) PresetParamChange(output, owner, kind, id, previous);
+	if (kind == Kind::PATCH_CABLE) {
+		// Without memory for it, undo creates the route wherever it's missing.
+		static_cast<void>(change->routes.take(output, song, owner, id));
+	}
 	action->addConsequence(change);
 	return change;
 }
@@ -171,6 +285,16 @@ PLACE_SDRAM_TEXT bool cablesHaveRoomFor(Output* output, Song* song, ModControlla
 	    },
 	    true);
 	return error == Error::NONE;
+}
+// Whether any clip or backup lacks the parameter, so a linked edit would create it.
+PLACE_SDRAM_TEXT bool anyLacks(Output* output, Song* song, ModControllable* owner, Kind kind, int32_t id) {
+	Error error = visitOutputParameters(
+	    output, song, owner, kind, id,
+	    [&](ModelStackWithParamId* stack, Clip*) {
+		    return stack->paramCollection->getClipValueStorage(id) == nullptr ? Error::RESULT_TAG_UNUSED : Error::NONE;
+	    },
+	    true);
+	return error != Error::NONE;
 }
 // Visit both session and arrangement clips, including the matching drum row when the baseline belongs to a sound
 // within a kit, and the owner's backed-up managers, which a restored kit row or instrument uses. Materialize missing
@@ -197,29 +321,6 @@ PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, Mo
 		    return Error::NONE;
 	    },
 	    true);
-}
-// A live clip deletes a route left with no clip offset, automation or baseline when it's notified of the change.
-// Backed-up managers aren't notified, so delete theirs here, or creating routes and undoing could fill one.
-PLACE_SDRAM_TEXT void deleteBackedUpRoutesWithNoEffect(Song* song, ModControllable* owner, int32_t id) {
-	PatchSource source = PatchSource::NOT_AVAILABLE;
-	ParamDescriptor destination;
-	PatchCableSet::dissectParamId(id, &destination, &source);
-	static_cast<void>(
-	    visitBackedUpParameters(song, owner, Kind::PATCH_CABLE, id, [&](ModelStackWithParamId* stack, Clip*) {
-		    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
-		    auto* scalar = cables->getClipValueStorage(id);
-		    uint8_t c = cables->getPatchCableIndex(source, destination);
-		    if (scalar == nullptr || c == 255 || scalar->getOffset() != 0
-		        || cables->patchCables[c].param.isAutomated()) {
-			    return Error::NONE;
-		    }
-		    // Patching writes further fields onto the stack it's given, so give it a full-sized copy.
-		    std::array<char, MODEL_STACK_MAX_SIZE> memory{};
-		    copyModelStack(memory.data(), stack, sizeof(ModelStackWithParamCollection));
-		    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-		    cables->deletePatchCable(reinterpret_cast<ModelStackWithParamCollection*>(memory.data()), c);
-		    return Error::NONE;
-	    }));
 }
 } // namespace
 
@@ -268,31 +369,34 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 	}
 	int32_t previous = *preset;
 	bool unchanged = previous == value && offset_shift == 0;
-	// A clip can lack a MIDI CC or route whose baseline is unchanged, e.g. a sound template removed it, so those are
-	// still created below.
-	if (unchanged && kind != Kind::MIDI && kind != Kind::PATCH_CABLE) {
+	// A clip can lack a MIDI CC or route whose baseline is unchanged, e.g. a sound template removed it. The edit
+	// still creates those, so it does nothing only if none is missing.
+	bool creates_missing = (kind == Kind::MIDI || kind == Kind::PATCH_CABLE) && materialize;
+	if (unchanged && !(creates_missing && anyLacks(this, song, owner, kind, id))) {
 		return Error::NONE;
 	}
-
+	// Recorded before creating anything, so undo knows where the route was. Creating MIDI CCs isn't undone.
+	if (recordUndo && (!unchanged || kind == Kind::PATCH_CABLE)) {
+		static_cast<void>(recordPresetChange(this, song, owner, kind, id, previous));
+	}
 	Error error = materializeOutputParameter(this, song, owner, kind, id, previous, materialize);
 	if (error != Error::NONE || unchanged) {
 		return error;
 	}
+	return applyPresetParameter(song, owner, kind, id, preset, value, offset_shift);
+}
 
-	if (recordUndo) {
-		auto* change = recordPresetChange(this, owner, kind, id, previous);
-		if (change != nullptr && kind == Kind::PATCH_CABLE && value == 0) {
-			change->recordDeletedPolarities(song);
-		}
-	}
+PLACE_SDRAM_TEXT Error Output::applyPresetParameter(Song* song, ModControllable* owner, Kind kind, int32_t id,
+                                                    int32_t* preset, int32_t value, int64_t offset_shift) {
+	int32_t previous = *preset;
 	if (offset_shift != 0) {
 		shiftPresetOffsets(song, kind, id, preset, offset_shift);
 	}
 	*preset = value;
 	parameterBaselinesChanged();
-	error = announcePresetParameterChange(song, owner, kind, id, previous, nullptr, offset_shift);
+	Error error = announcePresetParameterChange(song, owner, kind, id, previous, nullptr, offset_shift);
 	if (kind == Kind::PATCH_CABLE && value == 0) {
-		deleteBackedUpRoutesWithNoEffect(song, owner, id);
+		deleteEmptyBackedUpRoutes(song, owner, id);
 	}
 	return error;
 }

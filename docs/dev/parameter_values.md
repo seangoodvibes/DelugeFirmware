@@ -249,7 +249,9 @@ the save adds to its clips.
 Clips lacking a saved MIDI CC or patch route gain it with no offset, so it follows
 the baseline. Routes in the baseline table which the preset did not save get a zero
 baseline. As after any edit, a clip's cable is then removed only if its offset and
-automation are also zero; otherwise it keeps its offset.
+automation are also zero; otherwise it keeps its offset. Backed-up managers drop such a
+route too. A save checks that every manager has room for the routes it adds, counting the
+slots of the routes it clears there, and clears those before adding any.
 Song saving does not change the song baseline. Preset saving temporarily records
 the exact values serialized (12 bytes per entry on ARM plus array capacity), then
 releases that snapshot. This prevents automation advancing during SD IO from
@@ -440,9 +442,12 @@ edit, which creates it in every clip once all of them have room. Setting an unch
 value still creates the route or MIDI CC in clips which lack it.
 Setting a route's shared value to zero needs no capacity: clips without the route
 already follow a zero baseline. A zero baseline deletes routes left with no effect from the
-owner's backed-up managers too, as they aren't notified like live clips. Undoing a linked
-edit which deleted routes restores their polarities along with their strength, and each
-undo or redo which deletes them keeps the polarities they have then.
+owner's backed-up managers too, as they aren't notified like live clips. Each linked-edit
+undo record notes, before its first edit, which clips and backups have the route, and its
+polarity there. Undo and redo restore exactly that: they recreate the route only where it
+was, with its polarity, and delete one the edit added unless something has given it an
+offset or automation since. Setting an unchanged shared value which creates missing routes
+is recorded the same way.
 Zero-strength routes with a local offset are retained through save/load, since
 later shared edits can make them audible again. Reusing a zero baseline slot
 detaches only the routes bound to that slot. When a preset save moves a

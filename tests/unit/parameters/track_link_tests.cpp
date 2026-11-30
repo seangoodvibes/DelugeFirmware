@@ -13,6 +13,7 @@
 #include "modulation/params/param_descriptor.h"
 #include "modulation/params/param_manager.h"
 #include "modulation/patch/patch_cable_set.h"
+#include "storage/preset_save_values.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -346,6 +347,10 @@ TEST(TrackLinkTests, UndoingLinkedEditsLeavesNoRoutesInBackups) {
 		}
 	}
 	CHECK_EQUAL(1, LinkedWorld::cables(backup).numPatchCables);
+
+	// Clearing the shared strength removes the route the backup has, as it does from clips.
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	CHECK_EQUAL(0, LinkedWorld::cables(backup).numPatchCables);
 }
 
 TEST(TrackLinkTests, EachUndoAndRedoRestoresThePolaritiesItsDeletionLeft) {
@@ -397,5 +402,91 @@ TEST(TrackLinkTests, UndoingALinkedClearRestoresTheDeletedPolarities) {
 	CHECK(other == LinkedWorld::polarity(world.b.paramManager, kRoute));
 	CHECK(PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2)
 	      == LinkedWorld::polarity(world.a.paramManager, kRoute));
+}
+// Undo recreates a cleared route only where it was, so a clip which lacked it doesn't gain it.
+TEST(TrackLinkTests, UndoingALinkedClearDoesntGiveTheRouteToAClipWhichLackedIt) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.b, kRoute);
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+
+	LinkedWorld::undo();
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK(LinkedWorld::hasRoute(world.c.paramManager, kRoute));
+	LinkedWorld::redo();
+	CHECK_EQUAL(0, world.linkedValue(kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.c.paramManager, kRoute));
+}
+
+// A full clip which lacked a cleared route doesn't stop the undo, which would discard the history.
+TEST(TrackLinkTests, UndoingALinkedClearSucceedsWhenAClipWhichLackedTheRouteIsFull) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.b, kRoute);
+	world.fill(world.b);
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+
+	LinkedWorld::undo();
+	CHECK(actionLogger.firstAction[AFTER] != nullptr);
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+}
+
+// Reapplying the shared strength, as a sound template does, restores a route a clip lacks; undo removes it again.
+TEST(TrackLinkTests, RestoringAMissingRouteAtAnUnchangedStrengthIsUndoable) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.b, kRoute);
+	LinkedWorld::forgetUndo();
+
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK_EQUAL(1, LinkedWorld::numUndoRecords());
+	LinkedWorld::undo();
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	LinkedWorld::redo();
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+}
+
+// A preset saved without a route clears its shared strength, which removes the route from backups too.
+TEST(TrackLinkTests, SavingAPresetWithoutARouteRemovesItFromBackups) {
+	LinkedWorld world;
+	ParamManager& backup = world.addBackup();
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	LinkedWorld::forgetUndo();
+	world.deleteRoute(world.a, kRoute);
+
+	PresetSaveValues saved;
+	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	CHECK_EQUAL(0, world.linkedValue(kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(backup, kRoute));
+}
+
+// A preset which replaces one route with another needs no extra slot in a full clip: the old route goes first.
+TEST(TrackLinkTests, SavingAPresetWhichReplacesARouteFitsAFullClip) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	LinkedWorld::forgetUndo();
+	world.fill(world.b);
+	const int32_t replacement = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	world.deleteRoute(world.a, kRoute);
+	world.addRoute(world.a, replacement, kStrength);
+
+	PresetSaveValues saved;
+	PresetSaveValues::record(&LinkedWorld::cables(world.a.paramManager), replacement, kStrength);
+	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	CHECK_EQUAL(kStrength, world.linkedValue(replacement));
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, replacement));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK(LinkedWorld::hasRoute(world.c.paramManager, replacement));
 }
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

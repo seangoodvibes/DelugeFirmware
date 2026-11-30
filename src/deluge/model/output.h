@@ -101,6 +101,9 @@ public:
 	// Value-neutral: allocates any clip storage the rebase will need.
 	Error preparePresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
 	                             int32_t value);
+	// A live clip deletes a route left with no offset, automation or baseline when it's notified of the change. The
+	// owner's backed-up managers aren't notified, so this deletes theirs.
+	static void deleteEmptyBackedUpRoutes(Song* song, ModControllable* owner, int32_t id);
 	// Announces each clip value a baseline change from previous has moved. Values in preserved did not move.
 	// offset_shift is the amount every other bound value's offset was shifted along with the baseline.
 	Error announcePresetParameterChange(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind,
@@ -133,6 +136,9 @@ public:
 	// could not hold the whole of a rebase's difference.
 	Error setPresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
 	                         int32_t value, bool recordUndo = true, int64_t offset_shift = 0);
+	// Makes value the baseline stored at preset and announces it, creating no parameters and recording no undo.
+	Error applyPresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
+	                           int32_t* preset, int32_t value, int64_t offset_shift);
 	// Whether a control's edit of the patch route it addresses goes to the linked baseline while this clip lacks the
 	// route. The setter then creates it in every clip sharing the output once all of them have room, unless the edit
 	// clears it, so the control mustn't create it first. An edit of a region stays in its clip.

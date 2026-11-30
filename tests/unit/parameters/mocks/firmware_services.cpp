@@ -44,7 +44,39 @@ namespace {
 // The production signatures are kept, so these can't be static or const.
 // NOLINTBEGIN(readability-convert-member-functions-to-static,readability-make-member-function-const,cppcoreguidelines-avoid-non-const-global-variables)
 PlaybackMode* currentPlaybackMode = nullptr;
-deluge::hid::Display* display = nullptr;
+
+// The action logger shows an error when an undo fails, then discards the history, which tests check. Anything else
+// shown fails the test.
+namespace {
+class TestDisplay final : public deluge::hid::Display {
+public:
+	TestDisplay() : Display(deluge::hid::DisplayType::OLED) {}
+	size_t getNumBrowserAndMenuLines() override { unexpectedService(); }
+	void displayPopup(char const* /*newText*/, int8_t /*numFlashes*/, bool /*alignRight*/, uint8_t /*drawDot*/,
+	                  int32_t /*blinkSpeed*/, PopupType /*type*/) override {
+		unexpectedService();
+	}
+	void popupText(char const* /*text*/, PopupType /*type*/) override { unexpectedService(); }
+	void popupTextTemporary(char const* /*text*/, PopupType /*type*/) override { unexpectedService(); }
+	void cancelPopup() override { unexpectedService(); }
+	void freezeWithError(char const* /*text*/) override { unexpectedService(); }
+	bool isLayerCurrentlyOnTop(NumericLayer* /*layer*/) override { unexpectedService(); }
+	void displayError(Error /*error*/) override {}
+	void removeWorkingAnimation() override { unexpectedService(); }
+	void displayLoadingAnimationText(char const* /*text*/, bool /*delayed*/, bool /*transparent*/) override {
+		unexpectedService();
+	}
+	void removeLoadingAnimation() override { unexpectedService(); }
+	bool hasPopup() override { unexpectedService(); }
+	bool hasPopupOfType(PopupType /*type*/) override { unexpectedService(); }
+	void consoleText(char const* /*text*/) override { unexpectedService(); }
+	void timerRoutine() override { unexpectedService(); }
+};
+// Only static storage; constructing it throws nothing.
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
+TestDisplay test_display;
+} // namespace
+deluge::hid::Display* display = &test_display;
 
 // No UI is shown: there's no current or root UI, UI mode or clip, and nothing to redraw.
 namespace deluge::gui {
@@ -163,6 +195,9 @@ void Song::clearArrangementBeyondPos(int32_t /*pos*/, Action* /*action*/) {
 }
 ParamManager* Song::getBackedUpParamManagerPreferablyWithClip(ModControllableAudio* /*modControllable*/, Clip* /*clip*/,
                                                               ParamManager* /*stealInto*/) {
+	unexpectedService();
+}
+NoteRow* Song::findNoteRowForDrum(Kit* /*kit*/, Drum* /*drum*/, Clip* /*stopTraversalAtClip*/) {
 	unexpectedService();
 }
 Clip* Song::getSyncScalingClip() {

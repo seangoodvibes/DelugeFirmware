@@ -98,11 +98,9 @@ PLACE_SDRAM_TEXT void shiftClipHistory(const ParamCollection* collection, int32_
 PLACE_SDRAM_TEXT Error Output::preparePresetParameter(Song* song, ModControllable* owner, Kind kind, int32_t id,
                                                       int32_t value) {
 	if (kind == Kind::PATCH_CABLE) {
-		// A route absent from the baseline table reads zero. The rebase finds it a slot. A zero
-		// route follows its baseline by being absent, so clips lacking it need nothing.
-		int32_t baseline = *static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues().find(id);
-		return baseline == value || value == 0 ? Error::NONE
-		                                       : materializePresetParameter(this, song, owner, kind, id, baseline);
+		// Routes need no memory beyond each manager's fixed cable slots, which the save's check counted. The rebase
+		// creates them, once the routes the save clears have freed their slots, and finds each a baseline slot.
+		return Error::NONE;
 	}
 	auto* preset = owner->getPresetValueStorage(kind, id);
 	if (preset == nullptr) {
@@ -112,6 +110,28 @@ PLACE_SDRAM_TEXT Error Output::preparePresetParameter(Song* song, ModControllabl
 		return Error::NONE;
 	}
 	return materializePresetParameter(this, song, owner, kind, id, *preset);
+}
+
+PLACE_SDRAM_TEXT void Output::deleteEmptyBackedUpRoutes(Song* song, ModControllable* owner, int32_t id) {
+	PatchSource source = PatchSource::NOT_AVAILABLE;
+	ParamDescriptor destination;
+	PatchCableSet::dissectParamId(id, &destination, &source);
+	static_cast<void>(
+	    visitBackedUpParameters(song, owner, Kind::PATCH_CABLE, id, [&](ModelStackWithParamId* stack, Clip*) {
+		    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+		    auto* scalar = cables->getClipValueStorage(id);
+		    uint8_t c = cables->getPatchCableIndex(source, destination);
+		    if (scalar == nullptr || c == 255 || scalar->getPresetValue() != 0 || scalar->getOffset() != 0
+		        || cables->patchCables[c].param.isAutomated()) {
+			    return Error::NONE;
+		    }
+		    // Patching writes further fields onto the stack it's given, so give it a full-sized copy.
+		    std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		    copyModelStack(memory.data(), stack, sizeof(ModelStackWithParamCollection));
+		    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+		    cables->deletePatchCable(reinterpret_cast<ModelStackWithParamCollection*>(memory.data()), c);
+		    return Error::NONE;
+	    }));
 }
 
 PLACE_SDRAM_TEXT void Output::shiftPresetOffsets(Song* song, Kind kind, int32_t id, const int32_t* preset,
@@ -226,7 +246,11 @@ PLACE_SDRAM_TEXT Error Output::rebasePresetParameter(Song* song, ModControllable
 	}
 	*preset = value;
 	parameterBaselinesChanged();
-	return announcePresetParameterChange(song, owner, kind, id, previous, saved);
+	Error error = announcePresetParameterChange(song, owner, kind, id, previous, saved);
+	if (kind == Kind::PATCH_CABLE && value == 0) {
+		deleteEmptyBackedUpRoutes(song, owner, id);
+	}
+	return error;
 }
 
 namespace {
@@ -257,8 +281,8 @@ PLACE_SDRAM_TEXT Error clearUnsavedPatchCables(Output* output, Song* song, ModCo
 	return Error::NONE;
 }
 
-// Preparing a save creates each route it changes in every other manager lacking it. Check each manager has room
-// for all of them before creating any, so a failure leaves none behind.
+// Applying a save creates each route it changes in every other manager lacking it, after deleting those it clears.
+// Check each manager has room for all of them before changing anything, so a failure leaves no change behind.
 PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControllable* owner,
                                           const ParamCollection* cables, std::span<const int32_t> ids,
                                           PresetSaveValues& saved) {
@@ -267,7 +291,7 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 	size_t num_created = 0;
 	for (int32_t id : ids) {
 		auto value = saved.find(cables, id);
-		// As preparePresetParameter() decides.
+		// As rebasePresetParameter() decides.
 		if (value.has_value() && *value != 0 && *table.find(id) != *value) {
 			created.at(num_created++) = id;
 		}
@@ -275,7 +299,18 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 	if (num_created == 0) {
 		return Error::NONE;
 	}
+	// The routes clearUnsavedPatchCables() clears first. Each manager other than the saved one deletes those it has
+	// with no offset or automation, which frees their slots for the created routes.
+	std::array<int32_t, kMaxNumPatchCables> cleared{};
+	size_t num_cleared = 0;
+	for (const auto& entry : std::span(table.entries).first(table.count)) {
+		auto id = static_cast<int32_t>(entry.id);
+		if (entry.value != 0 && !saved.find(cables, id).has_value()) {
+			cleared.at(num_cleared++) = id;
+		}
+	}
 	auto routes = std::span(created).first(num_created);
+	auto freed_routes = std::span(cleared).first(num_cleared);
 	return visitOutputParameters(
 	    output, song, owner, Kind::PATCH_CABLE, routes.front(),
 	    [&](ModelStackWithParamId* stack, Clip*) {
@@ -284,7 +319,16 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 		    for (int32_t id : routes) {
 			    missing += static_cast<int32_t>(set->getClipValueStorage(id) == nullptr);
 		    }
-		    return set->numPatchCables + missing > kMaxNumPatchCables ? Error::INSUFFICIENT_RAM : Error::NONE;
+		    int32_t freed = 0;
+		    if (set != cables) {
+			    for (int32_t id : freed_routes) {
+				    auto* scalar = set->getClipValueStorage(id);
+				    AutoParam* param = scalar != nullptr ? set->getParam(id) : nullptr;
+				    freed +=
+				        static_cast<int32_t>(param != nullptr && scalar->getOffset() == 0 && !param->isAutomated());
+			    }
+		    }
+		    return set->numPatchCables + missing - freed > kMaxNumPatchCables ? Error::INSUFFICIENT_RAM : Error::NONE;
 	    },
 	    true);
 }
