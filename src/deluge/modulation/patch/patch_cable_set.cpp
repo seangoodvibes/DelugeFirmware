@@ -1127,20 +1127,26 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 			}
 			return;
 		}
-		patchCables[c].param.writeToFile(writer, true);
+		// Write the curve, clip value and relative metadata from a copy, since a write may move the cable.
+		ClipParamValue clip_value = patchCables[c].clipValue;
+		AutoParam curve;
+		curve.bindClipValue(&clip_value);
+		curve.cloneFrom(&patchCables[c].param, true);
+		// Without memory for the copy, write from the cable itself.
+		AutoParam* source = curve.nodeCount() == patchCables[c].param.nodeCount() ? &curve : &patchCables[c].param;
+		int32_t clip = clip_value.getValue();
+		source->writeToFile(writer, true);
 		writer.write("\"");
-		c = getPatchCableIndex(route.from, route.destination);
-		if (c == 255) {
-			return;
-		}
-		writer.writeAttribute("clipAmount", patchCables[c].clipValue.getValue());
+		writer.writeAttribute("clipAmount", clip);
 		writer.insertCommaIfNeeded();
 		writer.write("\n");
 		writer.printIndents();
 		writer.writeTagNameAndSeperator("relativeAmount");
 		writer.write("\"");
-		c = getPatchCableIndex(route.from, route.destination);
-		if (c != 255) {
+		if (source == &curve) {
+			curve.writeRelativeToFile(writer);
+		}
+		else if ((c = getPatchCableIndex(route.from, route.destination)) != 255) {
 			patchCables[c].param.writeRelativeToFile(writer);
 		}
 		writer.write("\"");

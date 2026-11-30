@@ -309,15 +309,15 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 			continue;
 		}
 		int32_t count = 0;
-		// Rebasing a route can delete it, moving the routes after it, so visit the routes by ID.
+		// Visit the routes the file saved, by ID: rebasing one can delete it, moving the others, and one may have
+		// been deleted while the file was written.
 		std::array<int32_t, kMaxNumPatchCables> cable_ids{};
 		if (kind == Kind::PATCH_CABLE) {
-			auto* cables = static_cast<PatchCableSet*>(collection);
-			count = cables->numPatchCables;
-			for (int32_t c = 0; c < count; ++c) {
-				const auto& cable = cables->patchCables[c];
-				cable_ids[c] = PatchCableSet::getParamId(cable.destinationParamDescriptor, cable.from);
-			}
+			saved.forEachId(collection, [&](int32_t id, int32_t) {
+				if (count < kMaxNumPatchCables) {
+					cable_ids.at(count++) = id;
+				}
+			});
 			if (pass == SavePass::CHECK) {
 				Error error = checkRouteCapacity(output, song, owner, collection,
 				                                 std::span<const int32_t>(cable_ids).first(count), saved);

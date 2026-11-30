@@ -2103,10 +2103,33 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 		return;
 	}
 
-	// Save the current value at the start and end of the region w'ere pasting in to, before we start messing with it.
-	// Nodes which keep them hold their whole offsets, which clamped values could lose.
+	int32_t maxPos = std::min(endPos, effectiveLength);
+	// Where a clipboard node lands. Scaling can round one past the end, or onto an earlier one; those aren't pasted.
+	auto paste_pos = [&](const ParamNode& node) {
+		return startPos + static_cast<int32_t>(roundf(static_cast<float>(node.pos) * scaleFactor));
+	};
+	int32_t last_pasted = copiedParamAutomation->numNodes - 1;
+	for (int32_t n = 0, min_pos = 0; n < copiedParamAutomation->numNodes; n++) {
+		int32_t pos = paste_pos(copiedParamAutomation->nodes[n]);
+		if (pos >= min_pos && pos < maxPos) {
+			last_pasted = n;
+			min_pos = pos + 1;
+		}
+	}
+	ParamNode const& finalNode = copiedParamAutomation->nodes[last_pasted];
+	int32_t start_reset_pos = (startPos < 1) ? effectiveLength + startPos - 1 : startPos - 1;
+	// A pasted node at the end needs the boundary node one past it. wrappedEndPos+1 is always within the sequence
+	// length since a sequence length of 0 or 1 is probably super broken in other places.
+	int32_t end_reset_pos =
+	    (paste_pos(finalNode) % effectiveLength == wrappedEndPos) ? wrappedEndPos + 1 : wrappedEndPos;
+
+	// Save the values at the start and end of the region we're pasting in to, and at the ticks where boundary nodes
+	// keep the values outside it, before we start messing with it. Nodes hold whole offsets, which clamped values
+	// could lose.
 	int64_t start_offset = getOffsetAtPos(startPos, modelStack);
 	int64_t end_offset = getOffsetAtPos(wrappedEndPos, modelStack);
+	int64_t start_reset_offset = getOffsetAtPos(start_reset_pos, modelStack);
+	int64_t end_reset_offset = getOffsetAtPos(end_reset_pos, modelStack);
 
 	// Clear out any nodes that already exiset in the region we're pasting in to
 	int32_t iDeleteBegin = nodes.search(startPos, GREATER_OR_EQUAL);
@@ -2126,9 +2149,7 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 		// The copied parameter automation always has a node at t=0, if that doesn't match the existing content we need
 		// to insert a node right before it to preserve the automation before the paste.
 		if (start_offset != pasted_offset(copiedParamAutomation->nodes[0])) {
-			int32_t ticksBeforeStart = 1;
-			int32_t resetPos = (ticksBeforeStart > startPos) ? (effectiveLength + startPos) - ticksBeforeStart
-			                                                 : (startPos - ticksBeforeStart);
+			int32_t resetPos = start_reset_pos;
 			int32_t resetI = nodes.search(resetPos, GREATER_OR_EQUAL);
 			ParamNode* resetNode = nodes.getElement(resetI);
 
@@ -2144,22 +2165,12 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 				resetNode->interpolated = previousNodeInterpolated;
 			}
 
-			resetNode->offset = start_offset;
+			resetNode->offset = start_reset_offset;
 		}
 
 		// If the final node does not match the value at the end position, we need to insert a node.
-		ParamNode const& finalNode = copiedParamAutomation->nodes[copiedParamAutomation->numNodes - 1];
 		if (end_offset != pasted_offset(finalNode)) {
-			int32_t resetPos = 0;
-			// The copied automation has a node that will overlap, need to insert 1-past-the-end
-			if (finalNode.pos == endPos - startPos) {
-				// wrappedEndPos+1 is always within the sequence length since a sequence length of 0 or 1 is probably
-				// super broken in other places.
-				resetPos = wrappedEndPos + 1;
-			}
-			else {
-				resetPos = wrappedEndPos;
-			}
+			int32_t resetPos = end_reset_pos;
 
 			int32_t resetI = nodes.search(resetPos, GREATER_OR_EQUAL);
 			ParamNode* resetNode = nodes.getElement(resetI);
@@ -2175,20 +2186,18 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 				resetNode->interpolated = finalNode.interpolated;
 			}
 
-			resetNode->offset = end_offset;
+			resetNode->offset = end_reset_offset;
 		}
 	}
 
 	// Ok now paste the stuff
 	int32_t minPos = 0;
 
-	int32_t maxPos = std::min(endPos, effectiveLength);
-
 	for (int32_t n = 0; n < copiedParamAutomation->numNodes; n++) {
 
 		ParamNode* nodeSource = &copiedParamAutomation->nodes[n];
 
-		int32_t newPos = startPos + (int32_t)roundf((float)nodeSource->pos * scaleFactor);
+		int32_t newPos = paste_pos(*nodeSource);
 
 		// Make sure that with dividing and rounding, we're not overlapping the previous node - or past the end of the
 		// screen / Clip

@@ -43,6 +43,18 @@ public:
 		return std::nullopt;
 	}
 
+	// Calls callback(id, value) for each value recorded for a collection.
+	template <typename Callback>
+	void forEachId(const ParamCollection* collection, const Callback& callback) {
+		auto key = keyFor(collection, 0);
+		for (int32_t i = 0; i < entries_.getNumElements(); ++i) {
+			const auto* entry = static_cast<const Entry*>(entries_.getElementAddress(i));
+			if (std::equal(key.begin(), key.end() - 1, entry->key.begin())) {
+				callback(static_cast<int32_t>(entry->key.back()), entry->value);
+			}
+		}
+	}
+
 	[[nodiscard]] Error error() const { return error_; }
 
 private:
