@@ -683,4 +683,106 @@ TEST(TrackLinkTests, AMidiPresetSaveWithoutMemoryChangesNoBaseline) {
 	actionLogger.deleteAllLogs();
 	currentSong = nullptr;
 }
+// Undoing an action which cleared routes and added others in a full clip frees the added routes' slots before
+// restoring the cleared ones, so neither undo nor redo runs out of room.
+TEST(TrackLinkTests, UndoingAnActionWhichSwappedRoutesInAFullClip) {
+	LinkedWorld world;
+	const int32_t second = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	const int32_t added = routeId(PatchSource::ENVELOPE_1, params::LOCAL_HPF_FREQ);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	CHECK(world.setLinked(second, kStrength) == Error::NONE);
+	world.fill(world.a);
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	CHECK(world.setLinked(added, kStrength) == Error::NONE);
+	CHECK(world.setLinked(second, 0) == Error::NONE);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+
+	LinkedWorld::undo();
+	CHECK(actionLogger.firstAction[AFTER] != nullptr);
+	CHECK_EQUAL(kStrength, world.linkedValue(second));
+	CHECK_EQUAL(0, world.linkedValue(added));
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, second));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, added));
+	LinkedWorld::redo();
+	CHECK(actionLogger.firstAction[BEFORE] != nullptr);
+	CHECK_EQUAL(kStrength, world.linkedValue(added));
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, added));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, second));
+}
+
+// A route which kept a local offset through a linked clear follows the baseline slot undo reclaims for it.
+TEST(TrackLinkTests, UndoingALinkedClearRebindsARouteWhichKeptItsOffset) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->setValue(kStrength + (kStrength / 2));
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	// Zeroed baselines fill the table, so the next route takes the first zero slot: the cleared route's.
+	for (int32_t p = params::LOCAL_OSC_A_VOLUME; world.sound.getPresetPatchCableValues().count < kMaxNumPatchCables;
+	     ++p) {
+		const int32_t id = routeId(PatchSource::ENVELOPE_1, p);
+		CHECK(world.setLinked(id, kStrength) == Error::NONE);
+		CHECK(world.setLinked(id, 0) == Error::NONE);
+	}
+	CHECK(world.setLinked(routeId(PatchSource::ENVELOPE_2, params::LOCAL_OSC_A_VOLUME), kStrength) == Error::NONE);
+	LinkedWorld::undo();
+
+	LinkedWorld::undo();
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	CHECK_EQUAL(kStrength + (kStrength / 2),
+	            LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+}
+
+// Undo without memory to note the routes for redo still deletes a route the edit created.
+TEST(TrackLinkTests, UndoWithoutMemoryForANoteStillDeletesACreatedRoute) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.b, kRoute);
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+
+	parameter_test::failAllocationAfter(0);
+	LinkedWorld::undo();
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	LinkedWorld::redo();
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+}
+
+// A linked MIDI edit without memory for a clip's CC changes nothing, including the redo history.
+TEST(TrackLinkTests, ALinkedMidiEditWithoutMemoryKeepsTheRedoHistory) {
+	Song song;
+	LinkedMidiOwner owner;
+	LinkedOutput output(&owner);
+	output.trackLink = true;
+	LinkedClip a(&output);
+	LinkedClip b(&output);
+	int32_t index = 0;
+	for (LinkedClip* clip : {&a, &b}) {
+		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
+		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
+	}
+	CHECK(a.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(1) != nullptr);
+	// Clip b's CCs fill the storage it has, so gaining another allocates.
+	for (int32_t cc : {1, 10, 11, 12, 13, 14, 15, 16}) {
+		CHECK(b.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(cc) != nullptr);
+	}
+	currentSong = &song;
+	CHECK(output.setPresetParameter(&song, &owner, Kind::MIDI, 1, 5) == Error::NONE);
+	LinkedWorld::undo();
+	CHECK_EQUAL(0, owner.baselines.at(1));
+
+	parameter_test::failAllocationsAfter(0, 2);
+	CHECK(output.setPresetParameter(&song, &owner, Kind::MIDI, 2, 7) == Error::INSUFFICIENT_RAM);
+	CHECK_EQUAL(0, owner.baselines.at(2));
+	CHECK(b.paramManager.getMIDIParamCollection()->params.getParamFromCC(2) == nullptr);
+	LinkedWorld::redo();
+	CHECK_EQUAL(5, owner.baselines.at(1));
+	actionLogger.deleteAllLogs();
+	currentSong = nullptr;
+}
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

@@ -122,6 +122,9 @@ public:
 	// For a route: where the next revert restores it, as the clips and backups had it before this change's edits,
 	// or before the last revert.
 	RouteSnapshot routes;
+	// While its action reverts: where the routes were before releaseAddedRoutes() deleted any.
+	RouteSnapshot released_routes;
+	bool released{false};
 	PresetParamChange(Output* output, ModControllable* owner, Kind kind, int32_t id, int32_t value)
 	    : output(output), owner(owner), kind(kind), id(id), value(value) {
 		type = PRESET_PARAM_CHANGE;
@@ -134,6 +137,16 @@ public:
 
 	PLACE_SDRAM_TEXT Error revert(TimeType /*time*/, ModelStack* stack) override {
 		Song* song = stack->song;
+		// The changes still to revert follow this one. Each deletes the routes it added before any restores one,
+		// so a route can take a slot another change of the action frees.
+		for (Consequence* cons = this; cons != nullptr; cons = cons->next) {
+			if (cons->type == PRESET_PARAM_CHANGE) {
+				static_cast<PresetParamChange*>(cons)->releaseAddedRoutes(song);
+			}
+		}
+		released = false;
+		RouteSnapshot now;
+		now.swap(released_routes);
 		auto* preset = owner->getPresetValueStorage(kind, id);
 		if (preset == nullptr && kind == Kind::PATCH_CABLE) {
 			// Later edits can have reused the route's baseline slot. Reclaim a zero one, as the edit would.
@@ -143,10 +156,9 @@ public:
 			return Error::INSUFFICIENT_RAM;
 		}
 		int32_t previous = preset != nullptr ? *preset : 0;
-		RouteSnapshot now;
-		if (kind != Kind::PATCH_CABLE || preset == nullptr || !routes.known() || !now.take(output, song, owner, id)) {
-			// Without a snapshot, the linked edit creates the route wherever it's missing. The recorded snapshot no
-			// longer matches the value, so later reverts do the same.
+		if (kind != Kind::PATCH_CABLE || preset == nullptr || !routes.known()) {
+			// Without a snapshot, the linked edit creates the route wherever it's missing. Later reverts do the
+			// same.
 			Error error = output->setPresetParameter(song, owner, kind, id, value, false, offset_shift);
 			if (error == Error::NONE) {
 				value = previous;
@@ -167,14 +179,30 @@ public:
 			// Nothing announces a route created, or given back its polarity, without its baseline moving.
 			output->recalculateActivePatching(song, owner, id);
 		}
-		deleteAddedRoutes(song);
-		routes.swap(now);
+		if (now.known()) {
+			routes.swap(now);
+		}
+		else {
+			// Without memory to note the routes for redo, it creates the route wherever it's missing.
+			routes.forget();
+		}
 		value = previous;
 		offset_shift = -offset_shift;
 		return error;
 	}
 
 private:
+	// Notes for redo where the routes are, then deletes each route the snapshot lacks, if nothing has given it an
+	// offset or automation since. Without memory for the note, it still deletes them.
+	PLACE_SDRAM_TEXT void releaseAddedRoutes(Song* song) {
+		if (released || kind != Kind::PATCH_CABLE || !routes.known()) {
+			return;
+		}
+		released = true;
+		static_cast<void>(released_routes.take(output, song, owner, id));
+		deleteAddedRoutes(song);
+	}
+
 	// Before the baseline changes, as a linked edit creates routes: recreate each route the snapshot has where it's
 	// missing, and give each route the snapshot has its polarity, which deleting and recreating it within the change
 	// can have reset. Checked first, so a failure creates none.
@@ -201,12 +229,13 @@ private:
 		    output, song, owner, kind, id,
 		    [&](ModelStackWithParamId* stack, Clip*) {
 			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+			    // As a linked edit does: a route which kept a local offset follows a baseline slot reclaimed for it.
+			    owner->bindPresetValues(stack->paramManager);
 			    const RouteState* state = routes.find(cables);
 			    if (state == nullptr || !state->exists) {
 				    return Error::NONE;
 			    }
 			    if (missing(cables) != nullptr) {
-				    owner->bindPresetValues(stack->paramManager);
 				    if (cables->getAutoParamFromId(stack, true)->autoParam == nullptr) {
 					    return Error::INSUFFICIENT_RAM;
 				    }
@@ -224,8 +253,6 @@ private:
 		    },
 		    true);
 	}
-	// After the baseline changes: delete each route the snapshot lacks, if nothing has given it an offset or
-	// automation since.
 	PLACE_SDRAM_TEXT void deleteAddedRoutes(Song* song) const {
 		auto added = [&](PatchCableSet* cables) {
 			const RouteState* state = routes.find(cables);
@@ -393,11 +420,16 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 	if (unchanged && !(creates_missing && anyLacks(this, song, owner, kind, id))) {
 		return Error::NONE;
 	}
-	// Recorded before creating anything, so undo knows where the route was. Creating MIDI CCs isn't undone.
-	if (recordUndo && (!unchanged || kind == Kind::PATCH_CABLE)) {
+	// A route's change is recorded before creating anything, so undo knows where the route was. Other changes are
+	// recorded once their CCs exist, so an edit without memory for them leaves the redo history. Creating MIDI CCs
+	// isn't undone.
+	if (recordUndo && kind == Kind::PATCH_CABLE) {
 		static_cast<void>(recordPresetChange(this, song, owner, kind, id, previous));
 	}
 	Error error = materializeOutputParameter(this, song, owner, kind, id, previous, materialize);
+	if (error == Error::NONE && recordUndo && kind != Kind::PATCH_CABLE && !unchanged) {
+		static_cast<void>(recordPresetChange(this, song, owner, kind, id, previous));
+	}
 	if (error != Error::NONE || unchanged) {
 		if (error == Error::NONE && kind == Kind::PATCH_CABLE) {
 			recalculateActivePatching(song, owner, id);

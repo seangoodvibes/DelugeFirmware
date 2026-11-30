@@ -1094,13 +1094,17 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 	int32_t num_routes = numPatchCables;
 	for (int32_t c = 0; c < num_routes; c++) {
 		const PatchCable& cable = patchCables[c];
-		routes[c] = {.destination = cable.destinationParamDescriptor,
-		             .from = cable.from,
-		             .polarity = cable.polarity,
-		             .amount = cable.param.getCurrentValue()};
+		// A layered value can exceed the strength rendering plays, e.g. after a shared baseline change. A preset
+		// holds the strength heard.
+		routes[c] = {
+		    .destination = cable.destinationParamDescriptor,
+		    .from = cable.from,
+		    .polarity = cable.polarity,
+		    .amount = std::clamp(cable.param.getCurrentValue(), -PatchCable::kMaxStrength, PatchCable::kMaxStrength)};
 	}
 
-	auto write_amount = [&](const Route& route) {
+	// A route whose primary route has no strength loads as nothing, so a preset save records it at zero.
+	auto write_amount = [&](const Route& route, bool loads_as_nothing = false) {
 		uint8_t c = writeAutomation ? getPatchCableIndex(route.from, route.destination) : 255;
 		// A song holds the cable's whole state in one string. Write it from a copy made before any write: writing can
 		// run MIDI input, which may move the cable or free its curve, and playback, which moves its value.
@@ -1127,7 +1131,8 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 		writer.write(amount.data());
 		writer.write("\"");
 		if (!writeAutomation) {
-			PresetSaveValues::record(this, getParamId(route.destination, route.from), route.amount);
+			PresetSaveValues::record(this, getParamId(route.destination, route.from),
+			                         loads_as_nothing ? 0 : route.amount);
 		}
 	};
 
@@ -1164,7 +1169,7 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 				writer.writeOpeningTagBeginning("patchCable", true);
 				writer.writeAttribute("source", sourceToString(depth.from));
 				writer.writeAttribute("polarity", polarityToString(depth.polarity).data());
-				write_amount(depth);
+				write_amount(depth, route.amount == 0);
 				writer.closeTag(true);
 			}
 		}

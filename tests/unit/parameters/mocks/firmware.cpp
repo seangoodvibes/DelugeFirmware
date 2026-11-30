@@ -57,6 +57,11 @@ Polarity defaultPatchCablePolarity = Polarity::BIPOLAR;
 // Matches the production patcher global, including its name and array type.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,readability-identifier-naming)
 int32_t rangeFinalValues[kMaxNumPatchCables]{};
+// Patch source names are in util/functions.cpp, which needs the firmware's file system and display. The tests check
+// what's written for a route, not its source's name.
+char const* sourceToString(PatchSource /*source*/) {
+	return "source";
+}
 namespace deluge::gui {
 bool isUIModeActive(uint32_t /*unused*/) {
 	unexpectedService();

@@ -2182,6 +2182,12 @@ loadOutput:
 	}
 	swingInterval = std::min(swingInterval, (uint8_t)9);
 
+	// A song loads into session playback, which plays the song's own values, so reading leaves no automation offset.
+	// Arrangement playback sets the offsets from the curves. The tempo then follows the clock the file saved.
+	UnpatchedParamSet* song_params = paramManager.getUnpatchedParamSet();
+	for (int32_t p = 0; p < song_params->getNumParams(); ++p) {
+		song_params->params[p].clearAutomationOffset();
+	}
 	setTimePerTimerTick(newTimePerTimerTick);
 
 	// make sure the bpm param matches the ticks in case something went wrong? ref issue 2455, possible cause is invalid

@@ -7,6 +7,7 @@
 #include "modulation/patch/patch_cable_set.h"
 #include "storage/storage_manager.h"
 #include "util/algorithm/quick_sorter.h"
+#include "util/db_shift.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -414,6 +415,33 @@ TEST(ParamManagerTests, EmptyJsonExpressionDataLeavesTheFollowingField) {
 	CHECK_EQUAL(0, manager.getExpressionParamSet()->params[0].nodeCount());
 	STRCMP_EQUAL("bendRange", reader.readNextTagOrAttributeName());
 	CHECK_EQUAL(7, reader.readTagOrAttributeValueInt());
+}
+
+// Converting an old song's automated value converts its clip value too, which removing the automation leaves.
+TEST(ParamManagerTests, ShiftingAnAutomatedValueShiftsWhatRemovingTheAutomationLeaves) {
+	ParamManager manager;
+	CHECK(manager.setupWithPatching() == Error::NONE);
+	auto* patched = manager.getPatchedParamSet();
+	setupValue(patched, 100);
+	addNode(patched->params[0], 300);
+	patched->params[0].shiftValues(50);
+	CHECK_EQUAL(350, firstNodeValue(patched->params[0]));
+	patched->params[0].deleteAutomationBasicForSetup();
+	CHECK_EQUAL(150, patched->params[0].getCurrentValue());
+}
+
+TEST(ParamManagerTests, ShiftingAnAutomatedVolumeShiftsWhatRemovingTheAutomationLeaves) {
+	ParamManager manager;
+	CHECK(manager.setupWithPatching() == Error::NONE);
+	auto* patched = manager.getPatchedParamSet();
+	constexpr int32_t volume = 1 << 28;
+	constexpr float db = -3.0F;
+	setupValue(patched, volume);
+	addNode(patched->params[0], volume * 2);
+	patched->shiftParamVolumeByDB(0, db);
+	CHECK_EQUAL(shiftVolumeByDB(volume * 2, db), firstNodeValue(patched->params[0]));
+	patched->params[0].deleteAutomationBasicForSetup();
+	CHECK_EQUAL(shiftVolumeByDB(volume, db), patched->params[0].getCurrentValue());
 }
 
 // The collection source links QuickSorter. Exercise its host pointer arithmetic

@@ -87,7 +87,10 @@ validated separately in delugemu; these unit tests do not emulate those UIs.
 
 Preset-save tests also verify that the scoped snapshot retains the actual
 serialized value while automation advances and does not alter the baseline
-itself. Bound-data tests round-trip relative data through the production cloning
+itself. The production patch-cable writer records a route's strength as rendering plays it, and
+a depth route of a route without strength at zero; `param.cpp` supplies parameter names, and
+`mocks/firmware.cpp` a placeholder source name, as source names are in `util/functions.cpp`,
+which needs the firmware's file system and display. Bound-data tests round-trip relative data through the production cloning
 algorithm with independently bound scalars. MIDI tests exercise real entry/vector
 loading and relocation, and the control tests also check a real PatchCable.
 The production JSON writer writes MIDI CCs, keeping its bytes instead of a file, and the

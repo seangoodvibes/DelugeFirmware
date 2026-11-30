@@ -6,6 +6,8 @@
 #include "modulation/midi/midi_param_collection.h"
 #include "modulation/params/param_manager.h"
 #include "modulation/params/param_set.h"
+#include "modulation/patch/patch_cable_set.h"
+#include "storage/preset_save_values.h"
 #include "storage/storage_manager.h"
 #include <cstring>
 #include <functional>
@@ -92,6 +94,15 @@ public:
 	void write(char const* output) override { bytes += output; }
 };
 
+// Adds a route to a clip's cables with a strength, returning its ID.
+int32_t addRoute(PatchCableSet& cables, PatchSource source, ParamDescriptor destination, int32_t strength) {
+	uint8_t c = cables.getPatchCableIndex(source, destination, nullptr, true);
+	CHECK(c != 255);
+	int32_t id = PatchCableSet::getParamId(destination, source);
+	cables.getClipValueStorage(id)->setValue(strength);
+	return id;
+}
+
 size_t occurrences(std::string const& text, std::string const& part) {
 	size_t count = 0;
 	for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) {
@@ -105,6 +116,45 @@ size_t occurrences(std::string const& text, std::string const& part) {
 // branches. These diagnostics describe framework expansion rather than test logic.
 // NOLINTBEGIN(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
 TEST_GROUP(ParameterSaveTests){};
+
+// A route's layered strength can exceed what rendering plays, e.g. after a shared baseline change. A preset saves,
+// and records as its baseline, the strength heard.
+TEST(ParameterSaveTests, APresetSavesARoutesStrengthAsHeard) {
+	ParamManager manager;
+	CHECK(manager.setupWithPatching() == Error::NONE);
+	PatchCableSet& cables = *manager.getPatchCableSet();
+	ParamDescriptor destination;
+	destination.setToHaveParamOnly(deluge::modulation::params::LOCAL_LPF_FREQ);
+	int32_t id = addRoute(cables, PatchSource::LFO_GLOBAL_2, destination, 0x60000000);
+
+	PresetSaveValues saved;
+	ScriptedSerializer writer;
+	cables.writePatchCablesToFile(writer, false);
+	CHECK(saved.find(&cables, id).has_value());
+	CHECK_EQUAL(PatchCable::kMaxStrength, saved.find(&cables, id).value_or(0));
+	CHECK(writer.bytes.contains("0x40000000"));
+	CHECK_FALSE(writer.bytes.contains("0x60000000"));
+}
+
+// A preset loads a route controlling the depth of a route without strength as nothing, so the save records it at
+// zero, as reloading the preset would give.
+TEST(ParameterSaveTests, APresetRecordsADepthRouteOfARouteWithoutStrengthAtZero) {
+	ParamManager manager;
+	CHECK(manager.setupWithPatching() == Error::NONE);
+	PatchCableSet& cables = *manager.getPatchCableSet();
+	ParamDescriptor destination;
+	destination.setToHaveParamOnly(deluge::modulation::params::LOCAL_LPF_FREQ);
+	addRoute(cables, PatchSource::LFO_GLOBAL_2, destination, 0);
+	ParamDescriptor depth_destination = destination;
+	depth_destination.addSource(PatchSource::LFO_GLOBAL_2);
+	int32_t depth = addRoute(cables, PatchSource::ENVELOPE_1, depth_destination, 1 << 28);
+
+	PresetSaveValues saved;
+	ScriptedSerializer writer;
+	cables.writePatchCablesToFile(writer, false);
+	CHECK(saved.find(&cables, depth).has_value());
+	CHECK_EQUAL(0, saved.find(&cables, depth).value_or(-1));
+}
 
 TEST(ParameterSaveTests, MidiCurveEditedDuringSaveIsWrittenFromOneCopy) {
 	ParamManager manager;

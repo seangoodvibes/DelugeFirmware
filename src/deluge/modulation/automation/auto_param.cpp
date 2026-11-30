@@ -2060,6 +2060,10 @@ void AutoParam::shiftValues(int32_t offset) {
 		ParamNode* node = nodes.getElement(i);
 		setNodeValue(node, ClipParamValue::resolve(int64_t{getNodeValue(node)} + offset));
 	}
+	// Removing the automation leaves the clip value, so it converts too, the nodes keeping their values.
+	if (isAutomated() && hasClipValueBinding()) {
+		setClipValueKeepingCurve(ClipParamValue::resolve(int64_t{getClipValue()} + offset));
+	}
 }
 
 void AutoParam::shiftParamVolumeByDB(float offset) {
@@ -2068,6 +2072,9 @@ void AutoParam::shiftParamVolumeByDB(float offset) {
 	for (int32_t i = 0; i < nodes.getNumElements(); i++) {
 		ParamNode* thisNode = nodes.getElement(i);
 		setNodeValue(thisNode, shiftVolumeByDB(getNodeValue(thisNode), offset));
+	}
+	if (isAutomated() && hasClipValueBinding()) {
+		setClipValueKeepingCurve(shiftVolumeByDB(getClipValue(), offset));
 	}
 }
 

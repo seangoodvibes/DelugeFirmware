@@ -1431,8 +1431,11 @@ bool ModControllableAudio::offerReceivedCCToLearnedParamsForClip(MIDICable& cabl
 				newKnobPos =
 				    MidiTakeover::calculateKnobPos(cable, knobPos, value, &knob, false, CC_NUMBER_NONE, isStepEditing);
 
-				// is the cc being received for the same value as the current knob pos? If so, do nothing
-				if (newKnobPos == knobPos) {
+				// is the cc being received for the same value as the current knob pos? If so, do nothing, unless the
+				// controller is at the shared value of a route this clip lacks: setting it creates the route.
+				bool recalls_route =
+				    modelStackWithParam->autoParam == nullptr && newKnobPos == MidiTakeover::knobPosFromCC(value);
+				if (newKnobPos == knobPos && !recalls_route) {
 					continue;
 				}
 

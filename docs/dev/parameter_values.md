@@ -20,7 +20,8 @@ allocated in SDRAM on first use; each
 parameter baselines and a baseline table keyed by patch-cable route, also
 allocated in SDRAM on first use, out of the object; each `PatchCable` owns its
 clip scalar. Baselines are only read when a value changes outside playback.
-Routes absent from the preset have a zero baseline. Both collections expose
+Routes absent from the preset have a zero baseline. A route a clip creates follows its baseline, so drawing the
+automation overview reads a shortcut's route without creating it. Both collections expose
 `getClipValueStorage(id)`, so clip and preset values can be read without AutoParam.
 
 Offsets use signed 64-bit arithmetic because the difference between INT32_MIN
@@ -40,6 +41,9 @@ allocates them. Binding preserves the clip value; it
 recalculates its offset against the new owner's baseline. Parameter-set cloning
 rebinds automation to the destination scalar array after the existing memcpy.
 Clones without automation retain the source's effective value as their clip value.
+Converting an old file's values, such as an arpeggiator rate or a volume compensated for
+resonance, converts an automated parameter's clip value with its nodes, so removing the
+automation leaves the converted value.
 
 With Track Link off, normal front-panel gold-knob and parameter-menu edits change
 the clip value outside live automation recording, even when the parameter already
@@ -254,6 +258,9 @@ automation are also zero; otherwise it keeps its offset. Backed-up managers drop
 route too. A save checks that every manager has room for the routes it adds, counting the
 slots of the routes it clears there, and clears those before adding any. It allocates every
 MIDI CC a clip lacks before changing any baseline, so running out of memory changes none.
+A preset holds, and records as the baseline, the strength rendering plays, so a layered
+value beyond the playable range is saved at the limit. A route controlling the depth of a
+route saved without strength loads as nothing, so the save records it at zero.
 Song saving does not change the song baseline. Preset saving temporarily records
 the exact values serialized (12 bytes per entry on ARM plus array capacity), then
 releases that snapshot. This prevents automation advancing during SD IO from
@@ -395,7 +402,8 @@ automation, which holds absolute tempos; changing the tempo scalar never moves i
 Song parameters are saved as strings like any clip's; historical song baselines
 are not saved. Leaving
 arrangement playback clears the current automation offset and reveals the
-song scalar, including edits or resets made during playback. A tempo edit
+song scalar, including edits or resets made during playback. Loading a song clears it too,
+as the song loads into session playback; the tempo then follows the clock the file saved. A tempo edit
 sets the scalar of unautomated tempo; like any live input, it overrides automated
 tempo until the next node, or records it. Tap tempo and tempo taken from an audio
 clip set the clock exactly; the scalar of unautomated tempo follows.
@@ -440,7 +448,9 @@ control of a patch route a clip doesn't have reads zero, as the route plays noth
 and editing it creates the route from zero. Patch-route
 capacity and allocation failures are reported before changing the shared value. A sound
 template, gold knob or learned MIDI knob leaves a route the edited clip lacks to the linked
-edit, which creates it in every clip once all of them have room. Setting an unchanged shared
+edit, which creates it in every clip once all of them have room. A learned MIDI knob sent the
+route's shared value does so too. A linked MIDI CC edit is recorded for undo only once
+every clip has the CC, so one without memory for it leaves the redo history. Setting an unchanged shared
 value still creates the route or MIDI CC in clips which lack it.
 Setting a route's shared value to zero needs no capacity: clips without the route
 already follow a zero baseline. A zero baseline deletes routes left with no effect from the
@@ -449,10 +459,14 @@ undo record notes, before its first edit, which clips and backups have the route
 polarity there. Undo and redo restore exactly that: they recreate the route only where it
 was, give it its polarity wherever it was, and delete one the edit added unless something
 has given it an offset or automation since. A route whose baseline slot later edits reused
-reclaims a zero slot first. Setting an unchanged shared value which creates missing routes
+reclaims a zero slot first, which routes that kept a local offset follow again. Undoing or
+redoing an action first deletes the routes each of its edits added, so a route it restores
+can use a slot another edit frees. Setting an unchanged shared value which creates missing routes
 is recorded the same way, and a route created or recreated, or given back its polarity,
-without its baseline moving updates the active clip's sound. Without memory for a
-snapshot, undo, and redo after it, create the route wherever it's missing, as the edit does.
+without its baseline moving updates the active clip's sound. An edit without memory for a
+snapshot is undone and redone by creating the route wherever it's missing, as the edit does.
+Undo without memory to note the routes for redo still restores the snapshot; redo then
+creates the route wherever it's missing.
 Zero-strength routes with a local offset are retained through save/load, since
 later shared edits can make them audible again. Reusing a zero baseline slot
 detaches only the routes bound to that slot. When a preset save moves a
