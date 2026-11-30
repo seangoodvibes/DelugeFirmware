@@ -2092,7 +2092,8 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 
 	bool automatedBefore = isAutomated();
 	int32_t effectiveLength = modelStack->getLoopLength();
-	int32_t wrappedEndPos = endPos % effectiveLength;
+	// Nothing is pasted past the end of the loop, so the paste ends there at the latest.
+	int32_t wrappedEndPos = std::min(endPos, effectiveLength) % effectiveLength;
 	bool overwrittingEntireRegion = startPos == 0 && endPos >= effectiveLength;
 
 	// Nothing to paste - and nodes[0] is dereferenced below.
@@ -2131,6 +2132,12 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 	int64_t start_reset_offset = getOffsetAtPos(start_reset_pos, modelStack);
 	int64_t end_reset_offset = getOffsetAtPos(end_reset_pos, modelStack);
 
+	// Whether the automation ramps into the paste's start. A first pasted node which doesn't would change the
+	// ticks before it.
+	int32_t next_i = nodes.search(startPos, GREATER_OR_EQUAL);
+	const ParamNode* next = (next_i < nodes.getNumElements()) ? nodes.getElement(next_i) : nodes.getFirst();
+	bool ramp_into_start = next != nullptr && next->interpolated;
+
 	// Clear out any nodes that already exiset in the region we're pasting in to
 	int32_t iDeleteBegin = nodes.search(startPos, GREATER_OR_EQUAL);
 	int32_t iDeleteEnd = nodes.search(endPos, GREATER_OR_EQUAL);
@@ -2148,7 +2155,8 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 	if (!overwrittingEntireRegion) {
 		// The copied parameter automation always has a node at t=0, if that doesn't match the existing content we need
 		// to insert a node right before it to preserve the automation before the paste.
-		if (start_offset != pasted_offset(copiedParamAutomation->nodes[0])) {
+		if (start_offset != pasted_offset(copiedParamAutomation->nodes[0])
+		    || ramp_into_start != copiedParamAutomation->nodes[0].interpolated) {
 			int32_t resetPos = start_reset_pos;
 			int32_t resetI = nodes.search(resetPos, GREATER_OR_EQUAL);
 			ParamNode* resetNode = nodes.getElement(resetI);

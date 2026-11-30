@@ -80,6 +80,8 @@ public:
 
 	/// Forget the current vector without freeing it - for when this object was memcpy'd from another one.
 	void init() { setVector(nullptr); }
+	/// Read another owner's vector in place, without owning it. Forget it with init() before this is destroyed.
+	void borrow(LazyParamNodeVector const& other) { setVector(other.peek()); }
 	/// Free the vector and all its nodes.
 	void empty();
 	/// Like ResizeableArray::cloneFrom(), this assumes there's currently nothing here to free.

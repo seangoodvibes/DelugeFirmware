@@ -1,5 +1,6 @@
 #include "CppUTest/TestHarness.h"
 #include "mocks/attribute_io.h"
+#include "modulation/automation/auto_param.h"
 #include "modulation/automation/auto_param_data.h"
 #include "modulation/params/param_node.h"
 #include "modulation/params/patch_cable_preset_values.h"
@@ -28,6 +29,34 @@ TEST_GROUP(AutoParamTests) {
 		CHECK(param.setNodeAtPos(16, 155, true) >= 0);
 	}
 };
+
+TEST(AutoParamTests, BorrowedCurveIsWrittenAgainstADetachedClipValue) {
+	int32_t baseline = 100;
+	ClipParamValue live_clip;
+	live_clip.bindPreset(&baseline);
+	live_clip.setValue(120);
+	AutoParam live;
+	live.bindClipValue(&live_clip);
+	CHECK(live.setNodeAtPos(2, 150, false) >= 0);
+	MemorySerializer expected;
+	live.writeToFile(expected, true);
+	live.writeRelativeToFile(expected);
+	ClipParamValue copy = live_clip;
+	copy.bindPreset(nullptr);
+	AutoParam curve;
+	curve.bindClipValue(&copy);
+	curve.borrowCurve(live);
+	// A baseline change during the writes changes neither the absolute nor the relative values written.
+	baseline = 300;
+	parameterBaselinesChanged();
+	MemorySerializer written;
+	curve.writeToFile(written, true);
+	curve.writeRelativeToFile(written);
+	curve.returnCurve();
+	STRCMP_EQUAL(expected.bytes.c_str(), written.bytes.c_str());
+	// The curve stayed the live parameter's.
+	CHECK_EQUAL(1, live.nodeCount());
+}
 
 TEST(AutoParamTests, UnautomatedValueFollowsClipScalar) {
 	CHECK_EQUAL(125, param.getCurrentValue());
