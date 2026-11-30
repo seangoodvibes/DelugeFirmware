@@ -26,6 +26,21 @@ tests. No parameter, manager or collection algorithm is copied into the tests.
   reads, reuse until a value changes, clip-value and baseline edits after the values are resolved,
   automated reads, playback updates which skip a refresh, and a clone resolving from its own layers.
   Every read goes through `ParamRenderValues`, so a stale resolved array fails.
+- `track_link_tests.cpp` runs the production Track Link setter over a real `Song` with three
+  clips of one synth output and the sound's backed-up managers. Edits record into the production
+  action logger, which undoes and redoes them as its undo and redo do, without redrawing or
+  navigating. It checks that a linked edit creates a route in every clip, or in none when a clip
+  has no free slot, while clearing needs no slot; that an unchanged shared value restores a route
+  a clip lacks; that undo leaves no empty routes in backups; that each undo and redo restores the
+  polarities its deletion left; and that a control of a route its clip lacks leaves it to the
+  linked edit. The clips, output, sound, actions and consequences are the production classes.
+  `song.cpp`, `instrument_clip.cpp`, `note_row.cpp`, `kit.cpp` and `sound_drum.cpp` don't build
+  for the 64-bit host, so `mocks/track_link_firmware.cpp` gives the song only its members'
+  defaults, and kit rows and note rows aren't covered. `mocks/firmware_services.cpp` stands in for
+  the UI, playback, MIDI and file services those classes reach: the few the tests reach answer as
+  with no UI shown and nothing playing, and every other one fails if called.
+  `mocks/ui_objects.cpp` gives the UI, session and MIDI follow objects, which the logger compares
+  by address, placeholders nothing reads.
 - `parameter_io_tests.cpp` compiles the production JSON/XML deserializers and shared
   parameter-table reader. It checks full-width IDs, empty tables, unknown fields,
   and preservation of subsequent fields. Only the file byte transport is mocked.

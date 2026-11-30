@@ -5,6 +5,10 @@ add_executable(ParameterTests
   midi_param_tests.cpp
   parameter_io_tests.cpp
   parameter_save_tests.cpp
+  track_link_tests.cpp
+  ../../../src/deluge/model/output_track_link.cpp
+  ../../../src/deluge/model/output_preset.cpp
+  ../../../src/deluge/model/song/clip_iterators.cpp
   parameter_control_value_tests.cpp
   param_render_values_tests.cpp
   ../../32bit_unit_tests/container/lazy_param_node_vector.cpp
@@ -12,6 +16,29 @@ add_executable(ParameterTests
   mocks/firmware.cpp
   mocks/file_reader.cpp
   mocks/file_writer.cpp
+  mocks/firmware_services.cpp
+  mocks/ui_objects.cpp
+  mocks/track_link_firmware.cpp
+  ../../../src/deluge/model/clip/clip_array.cpp
+  ../../../src/deluge/model/clip/clip_instance_vector.cpp
+  ../../../src/deluge/model/timeline_counter.cpp
+  ../../../src/deluge/model/consequence/consequence.cpp
+  ../../../src/deluge/model/action/action.cpp
+  ../../../src/deluge/model/action/action_logger.cpp
+  ../../../src/deluge/model/model_stack.cpp
+  ../../../src/deluge/model/clip/clip.cpp
+  ../../../src/deluge/model/output.cpp
+  ../../../src/deluge/model/action/action_clip_state.cpp
+  ../../../src/deluge/model/consequence/consequence_param_change.cpp
+  ../../../src/deluge/model/consequence/consequence_clip_length.cpp
+  ../../../src/deluge/model/mod_controllable/mod_controllable_audio.cpp
+  ../../../src/deluge/model/scale/musical_key.cpp
+  ../../../src/deluge/model/global_effectable/global_effectable_for_song.cpp
+  ../../../src/deluge/util/container/array/resizeable_pointer_array.cpp
+  ../../../src/deluge/dsp/compressor/rms_feedback.cpp
+  ../../../src/deluge/dsp/delay/delay_buffer.cpp
+  ../../../src/deluge/dsp/delay/delay.cpp
+  ../../../src/deluge/model/mod_controllable/mod_controllable.cpp
   ../../../src/deluge/storage/JsonDeserializer.cpp
   ../../../src/deluge/storage/Deserializer.cpp
   ../../../src/deluge/storage/JSONSerializer.cpp
@@ -45,6 +72,7 @@ target_compile_features(ParameterTests PRIVATE cxx_std_23)
 target_compile_definitions(ParameterTests PRIVATE IN_UNIT_TESTS=1 CPPUTEST_MEM_LEAK_DETECTION_DISABLED)
 target_include_directories(ParameterTests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/mocks/clip_iterators
   ../../32bit_unit_tests/mocks
   ../../../src ../../../src/deluge ../../../src/NE10/inc ../../../src/lib
   ${simde_SOURCE_DIR}/simde)

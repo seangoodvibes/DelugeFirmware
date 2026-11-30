@@ -1,0 +1,401 @@
+#include "CppUTest/TestHarness.h"
+#include "memory/general_memory_allocator.h"
+#include "mocks/memory.h"
+#include "model/action/action.h"
+#include "model/action/action_logger.h"
+#include "model/clip/clip.h"
+#include "model/consequence/consequence.h"
+#include "model/mod_controllable/mod_controllable_audio.h"
+#include "model/model_stack.h"
+#include "model/output.h"
+#include "model/song/song.h"
+#include "modulation/params/param.h"
+#include "modulation/params/param_descriptor.h"
+#include "modulation/params/param_manager.h"
+#include "modulation/patch/patch_cable_set.h"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdlib>
+#include <new>
+#include <span>
+#include <utility>
+
+namespace params = deluge::modulation::params;
+using params::Kind;
+
+namespace {
+[[noreturn]] void unexpected(char const* what) {
+	FAIL(what);
+	std::abort();
+}
+
+// The sound which owns a synth's shared baselines.
+class LinkedSound final : public ModControllableAudio {
+public:
+	ModFXType getModFXType() override { return ModFXType::NONE; }
+};
+
+// A synth output whose sound is the owner, so its clips' parameters share that sound's baselines.
+class LinkedOutput final : public Output {
+public:
+	explicit LinkedOutput(ModControllable* owner) : Output(OutputType::SYNTH), owner_(owner) {}
+	ModControllable* toModControllable() override { return owner_; }
+	bool matchesPreset(OutputType /*otherType*/, int32_t /*channel*/, int32_t /*channelSuffix*/,
+	                   char const* /*otherName*/, char const* /*dirPath*/) override {
+		unexpected("matchesPreset");
+	}
+	void renderOutput(ModelStack* /*modelStack*/, std::span<StereoSample> /*outputBuffer*/, int32_t* /*reverbBuffer*/,
+	                  int32_t /*reverbAmountAdjust*/, int32_t /*sideChainHitPending*/,
+	                  bool /*shouldLimitDelayFeedback*/, bool /*isClipActive*/) override {
+		unexpected("renderOutput");
+	}
+	char const* getXMLTag() override { return "sound"; }
+	ModelStackWithAutoParam* getModelStackWithParam(ModelStackWithTimelineCounter* /*modelStack*/, Clip* /*clip*/,
+	                                                int32_t /*paramID*/, Kind /*paramKind*/, bool /*affectEntire*/,
+	                                                bool /*useMenuStack*/) override {
+		unexpected("getModelStackWithParam");
+	}
+	Clip* createNewClipForArrangementRecording(ModelStack* /*modelStack*/) override {
+		unexpected("createNewClipForArrangementRecording");
+	}
+
+private:
+	ModControllable* owner_;
+};
+
+// A clip of the output. Track Link reads only its output and parameters. It isn't an instrument clip, as the tests
+// don't model note rows.
+class LinkedClip final : public Clip {
+public:
+	explicit LinkedClip(Output* clip_output) : Clip(ClipType::AUDIO) { output = clip_output; }
+	Error clone(ModelStackWithTimelineCounter* /*modelStack*/, bool /*shouldFlattenReversing*/) const override {
+		unexpected("clone");
+	}
+	void expectNoFurtherTicks(Song* /*song*/, bool /*actuallySoundChange*/) override {
+		unexpected("expectNoFurtherTicks");
+	}
+	void resumePlayback(ModelStackWithTimelineCounter* /*modelStack*/, bool /*mayMakeSound*/) override {
+		unexpected("resumePlayback");
+	}
+	void detachFromOutput(ModelStackWithTimelineCounter* /*modelStack*/, bool /*shouldRememberDrumName*/,
+	                      bool /*shouldDeleteEmptyNoteRowsAtEndOfList*/, bool /*shouldRetainLinksToSounds*/,
+	                      bool /*keepNoteRowsWithMIDIInput*/, bool /*shouldGrabMidiCommands*/,
+	                      bool /*shouldBackUpExpressionParamsToo*/) override {
+		unexpected("detachFromOutput");
+	}
+	Error claimOutput(ModelStackWithTimelineCounter* /*modelStack*/) override { unexpected("claimOutput"); }
+	void finishLinearRecording(ModelStackWithTimelineCounter* /*modelStack*/, Clip* /*nextPendingLoop*/,
+	                           int32_t /*buttonLatencyForTempolessRecord*/) override {
+		unexpected("finishLinearRecording");
+	}
+	Error beginLinearRecording(ModelStackWithTimelineCounter* /*modelStack*/, int32_t /*buttonPressLatency*/) override {
+		unexpected("beginLinearRecording");
+	}
+	Clip* cloneAsNewOverdub(ModelStackWithTimelineCounter* /*modelStack*/, OverDubType /*newOverdubNature*/) override {
+		unexpected("cloneAsNewOverdub");
+	}
+	bool getCurrentlyRecordingLinearly() override { return false; }
+	bool currentlyScrollableAndZoomable() override { unexpected("currentlyScrollableAndZoomable"); }
+	char const* getXMLTag() override { return "audioClip"; }
+	Error readFromFile(Deserializer& /*reader*/, Song* /*song*/) override { unexpected("readFromFile"); }
+	bool isAbandonedOverdub() override { return false; }
+	void quantizeLengthForArrangementRecording(ModelStackWithTimelineCounter* /*modelStack*/, int32_t /*lengthSoFar*/,
+	                                           uint32_t /*timeRemainder*/, int32_t /*suggestedLength*/,
+	                                           int32_t /*alternativeLongerLength*/) override {
+		unexpected("quantizeLengthForArrangementRecording");
+	}
+	void abortRecording() override { unexpected("abortRecording"); }
+	bool shiftHorizontally(ModelStackWithTimelineCounter* /*modelStack*/, int32_t /*amount*/, bool /*shiftAutomation*/,
+	                       bool /*shiftSequenceAndMPE*/) override {
+		unexpected("shiftHorizontally");
+	}
+	bool isEmpty(bool /*displayPopup*/) override { unexpected("isEmpty"); }
+	// The production signature takes arrays.
+	// NOLINTBEGIN(cppcoreguidelines-avoid-c-arrays)
+	bool renderSidebar(uint32_t /*whichRows*/, RGB /*image*/[][kDisplayWidth + kSideBarWidth],
+	                   uint8_t /*occupancyMask*/[][kDisplayWidth + kSideBarWidth]) override {
+		unexpected("renderSidebar");
+	}
+	// NOLINTEND(cppcoreguidelines-avoid-c-arrays)
+	bool cloneOutput(ModelStackWithTimelineCounter* /*modelStack*/) override { unexpected("cloneOutput"); }
+};
+
+constexpr int32_t routeId(PatchSource source, int32_t param) {
+	ParamDescriptor route;
+	route.setToHaveParamAndSource(param, source);
+	return static_cast<int32_t>(route.data);
+}
+
+constexpr int32_t kRoute = routeId(PatchSource::LFO_GLOBAL_2, params::LOCAL_LPF_FREQ);
+constexpr int32_t kStrength = 1 << 28;
+
+// The current song, whose three clips play one synth with Track Link on. Linked edits record into the action
+// logger, which undoes and redoes them.
+class LinkedWorld {
+public:
+	Song song;
+	LinkedSound sound;
+	LinkedOutput output{&sound};
+	LinkedClip a{&output};
+	LinkedClip b{&output};
+	LinkedClip c{&output};
+
+	LinkedWorld() {
+		output.trackLink = true;
+		int32_t index = 0;
+		for (LinkedClip* clip : clips()) {
+			CHECK(clip->paramManager.setupWithPatching() == Error::NONE);
+			sound.bindPresetValues(&clip->paramManager);
+			CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
+		}
+		currentSong = &song;
+	}
+	LinkedWorld(const LinkedWorld&) = delete;
+	LinkedWorld& operator=(const LinkedWorld&) = delete;
+	LinkedWorld(LinkedWorld&&) = delete;
+	LinkedWorld& operator=(LinkedWorld&&) = delete;
+	~LinkedWorld() {
+		forgetUndo();
+		currentSong = nullptr;
+		for (int32_t i = 0; i < song.backedUpParamManagers.getNumElements(); ++i) {
+			static_cast<BackedUpParamManager*>(song.backedUpParamManagers.getElementAddress(i))
+			    ->~BackedUpParamManager();
+		}
+	}
+
+	std::array<LinkedClip*, 3> clips() { return {&a, &b, &c}; }
+
+	// A backed-up manager of the sound, as a removed kit row or instrument keeps.
+	ParamManager& addBackup() {
+		int32_t i = song.backedUpParamManagers.getNumElements();
+		CHECK(song.backedUpParamManagers.insertAtIndex(i) == Error::NONE);
+		// The song's array holds the element, which the world's destructor destroys.
+		// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+		auto* backup = new (song.backedUpParamManagers.getElementAddress(i))
+		    BackedUpParamManager{.modControllable = &sound, .clip = nullptr, .paramManager{}};
+		CHECK(backup->paramManager.setupWithPatching() == Error::NONE);
+		sound.bindPresetValues(&backup->paramManager);
+		return backup->paramManager;
+	}
+
+	static PatchCableSet& cables(ParamManager& manager) { return *manager.getPatchCableSet(); }
+	static bool hasRoute(ParamManager& manager, int32_t id) {
+		return cables(manager).getClipValueStorage(id) != nullptr;
+	}
+	static PatchCable& cable(ParamManager& manager, int32_t id) {
+		PatchSource source = PatchSource::NOT_AVAILABLE;
+		ParamDescriptor destination;
+		PatchCableSet::dissectParamId(id, &destination, &source);
+		int32_t c = cables(manager).getPatchCableIndex(source, destination);
+		CHECK(std::cmp_less(c, cables(manager).numPatchCables));
+		return std::span(cables(manager).patchCables).subspan(std::min(c, kMaxNumPatchCables - 1)).front();
+	}
+	static Polarity polarity(ParamManager& manager, int32_t id) { return cable(manager, id).polarity; }
+	static void setPolarity(ParamManager& manager, int32_t id, Polarity value) { cable(manager, id).polarity = value; }
+
+	ModelStackWithParamId* stack(std::array<char, MODEL_STACK_MAX_SIZE>& memory, LinkedClip& clip, int32_t id) {
+		return setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &song, &sound, &clip, &clip.paramManager)
+		    ->addParamCollectionAndId(&cables(clip.paramManager), clip.paramManager.getPatchCableSetSummary(), id);
+	}
+	// A route a clip's own edit creates, with that clip's strength.
+	void addRoute(LinkedClip& clip, int32_t id, int32_t value) {
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		CHECK(cables(clip.paramManager).getAutoParamFromId(stack(memory, clip, id), true)->autoParam != nullptr);
+		cables(clip.paramManager).getClipValueStorage(id)->setValue(value);
+	}
+	void deleteRoute(LinkedClip& clip, int32_t id) {
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		cables(clip.paramManager).deleteRoute(stack(memory, clip, id), id);
+		CHECK_FALSE(hasRoute(clip.paramManager, id));
+	}
+	// Uses every patch cable slot of a clip, with routes other than kRoute.
+	void fill(LinkedClip& clip) {
+		for (int32_t p = params::LOCAL_OSC_A_VOLUME;
+		     static_cast<int32_t>(cables(clip.paramManager).numPatchCables) < kMaxNumPatchCables; ++p) {
+			for (int32_t s = 0; s < kNumPatchSources
+			                    && static_cast<int32_t>(cables(clip.paramManager).numPatchCables) < kMaxNumPatchCables;
+			     ++s) {
+				addRoute(clip, routeId(static_cast<PatchSource>(s), p), kStrength);
+			}
+		}
+	}
+
+	Error setLinked(int32_t id, int32_t value) {
+		return output.setPresetParameter(&song, &sound, Kind::PATCH_CABLE, id, value);
+	}
+	int32_t linkedValue(int32_t id) {
+		const PatchCablePresetValues& values = sound.getPresetPatchCableValues();
+		for (const auto& entry : std::span(values.entries).first(values.count)) {
+			if (std::bit_cast<int32_t>(entry.id) == id) {
+				return entry.value;
+			}
+		}
+		return 0;
+	}
+	[[nodiscard]] static int32_t numUndoRecords() {
+		Action* action = actionLogger.firstAction[BEFORE];
+		int32_t count = 0;
+		for (auto* cons = action != nullptr ? action->firstConsequence : nullptr; cons != nullptr; cons = cons->next) {
+			++count;
+		}
+		return count;
+	}
+	// As undo and redo do, without redrawing or navigating, as no UI is shown.
+	static void undo() { CHECK(actionLogger.revert(BEFORE, false, false)); }
+	static void redo() { CHECK(actionLogger.revert(AFTER, false, false)); }
+	// The next edit starts a new action.
+	static void forgetUndo() { actionLogger.deleteAllLogs(); }
+};
+} // namespace
+
+// CppUTest macros generate owning factories, static registration, and assertion
+// branches. These diagnostics describe framework expansion rather than test logic.
+// NOLINTBEGIN(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
+TEST_GROUP(TrackLinkTests){};
+
+TEST(TrackLinkTests, LinkedEditCreatesTheRouteInEveryClip) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	for (LinkedClip* clip : world.clips()) {
+		CHECK(LinkedWorld::hasRoute(clip->paramManager, kRoute));
+		CHECK_EQUAL(kStrength, LinkedWorld::cables(clip->paramManager).getClipValueStorage(kRoute)->getValue());
+	}
+	CHECK_EQUAL(1, LinkedWorld::numUndoRecords());
+}
+
+TEST(TrackLinkTests, AControlOfAMissingRouteLeavesItToTheLinkedEdit) {
+	LinkedWorld world;
+	world.addRoute(world.a, kRoute, kStrength);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	CHECK_FALSE(Output::linkedEditCreatesRoute(world.stack(memory, world.a, kRoute), false));
+	CHECK(Output::linkedEditCreatesRoute(world.stack(memory, world.b, kRoute), false));
+	// A region edit stays in its clip, and without Track Link the clip's own route is edited.
+	CHECK_FALSE(Output::linkedEditCreatesRoute(world.stack(memory, world.b, kRoute), true));
+	world.output.trackLink = false;
+	CHECK_FALSE(Output::linkedEditCreatesRoute(world.stack(memory, world.b, kRoute), false));
+}
+
+// The knob indicator reads a lookup's collection, so an owner without knob parameters, e.g. a CV instrument, must
+// clear the one a lookup for an earlier clip left on the shared stack.
+TEST(TrackLinkTests, AnOwnerWithoutKnobParametersLeavesNoCollection) {
+	LinkedWorld world;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	ModelStackWithParamId* previous = world.stack(memory, world.a, kRoute);
+	ModelStackWithAutoParam* lookup = world.sound.getParamFromModEncoder(0, previous, true);
+	CHECK(lookup->paramCollection == nullptr);
+	CHECK(lookup->autoParam == nullptr);
+	CHECK_EQUAL(0, lookup->paramId);
+}
+
+TEST(TrackLinkTests, ALinkedEditNeedingAFullClipsSlotChangesNothingButClearingNeedsNone) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	LinkedWorld::forgetUndo();
+	// The clip visited first lacks the route too, so the check must come before creating it anywhere.
+	world.deleteRoute(world.a, kRoute);
+	world.deleteRoute(world.b, kRoute);
+	world.fill(world.b);
+
+	CHECK(world.setLinked(kRoute, kStrength / 2) == Error::INSUFFICIENT_RAM);
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
+	CHECK_EQUAL(0, LinkedWorld::numUndoRecords());
+
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	CHECK_EQUAL(0, world.linkedValue(kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.c.paramManager, kRoute));
+}
+
+TEST(TrackLinkTests, AnUnchangedSharedValueRestoresARouteAClipLacks) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.b, kRoute);
+
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK_EQUAL(kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+	CHECK_EQUAL(1, LinkedWorld::numUndoRecords());
+}
+
+TEST(TrackLinkTests, UndoingLinkedEditsLeavesNoRoutesInBackups) {
+	LinkedWorld world;
+	ParamManager& backup = world.addBackup();
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	CHECK(LinkedWorld::hasRoute(backup, kRoute));
+	LinkedWorld::undo();
+	CHECK_EQUAL(0, world.linkedValue(kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(backup, kRoute));
+	for (LinkedClip* clip : world.clips()) {
+		CHECK_FALSE(LinkedWorld::hasRoute(clip->paramManager, kRoute));
+	}
+	LinkedWorld::redo();
+	CHECK(LinkedWorld::hasRoute(backup, kRoute));
+	LinkedWorld::forgetUndo();
+
+	// Creating and undoing more routes than a manager holds never fills the backup.
+	for (int32_t s = 0; s < kNumPatchSources; ++s) {
+		for (int32_t p : {params::LOCAL_PITCH_ADJUST, params::LOCAL_OSC_A_VOLUME, params::LOCAL_OSC_B_VOLUME}) {
+			int32_t id = routeId(static_cast<PatchSource>(s), p);
+			CHECK(world.setLinked(id, kStrength) == Error::NONE);
+			LinkedWorld::undo();
+			LinkedWorld::forgetUndo();
+		}
+	}
+	CHECK_EQUAL(1, LinkedWorld::cables(backup).numPatchCables);
+}
+
+TEST(TrackLinkTests, EachUndoAndRedoRestoresThePolaritiesItsDeletionLeft) {
+	LinkedWorld world;
+	ParamManager& backup = world.addBackup();
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	Polarity other = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR ? Polarity::UNIPOLAR
+	                                                                                                : Polarity::BIPOLAR;
+	for (LinkedClip* clip : world.clips()) {
+		LinkedWorld::setPolarity(clip->paramManager, kRoute, other);
+	}
+	LinkedWorld::setPolarity(backup, kRoute, other);
+
+	// Undo deletes the routes it created; redo recreates them with the polarity they had.
+	LinkedWorld::undo();
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	LinkedWorld::redo();
+	for (LinkedClip* clip : world.clips()) {
+		CHECK(other == LinkedWorld::polarity(clip->paramManager, kRoute));
+	}
+	CHECK(other == LinkedWorld::polarity(backup, kRoute));
+
+	// Back at the default, the next cycle doesn't bring back the earlier polarity.
+	Polarity standard = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2);
+	for (LinkedClip* clip : world.clips()) {
+		LinkedWorld::setPolarity(clip->paramManager, kRoute, standard);
+	}
+	LinkedWorld::setPolarity(backup, kRoute, standard);
+	LinkedWorld::undo();
+	LinkedWorld::redo();
+	for (LinkedClip* clip : world.clips()) {
+		CHECK(standard == LinkedWorld::polarity(clip->paramManager, kRoute));
+	}
+	CHECK(standard == LinkedWorld::polarity(backup, kRoute));
+}
+
+TEST(TrackLinkTests, UndoingALinkedClearRestoresTheDeletedPolarities) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	LinkedWorld::forgetUndo();
+	Polarity other = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR ? Polarity::UNIPOLAR
+	                                                                                                : Polarity::BIPOLAR;
+	LinkedWorld::setPolarity(world.b.paramManager, kRoute, other);
+
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	LinkedWorld::undo();
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	CHECK(other == LinkedWorld::polarity(world.b.paramManager, kRoute));
+	CHECK(PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2)
+	      == LinkedWorld::polarity(world.a.paramManager, kRoute));
+}
+// NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

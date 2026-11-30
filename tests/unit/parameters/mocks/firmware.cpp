@@ -16,6 +16,7 @@
 #include "processing/sound/sound.h"
 #include "storage/flash_storage.h"
 #include <cstdlib>
+#include <cstring>
 #include <source_location>
 
 namespace {
@@ -31,10 +32,8 @@ namespace {
 // Only static service instances use these constructors; their storage is zero-initialized.
 // Playback/UI methods below fail before reading any service state.
 // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init,bugprone-throwing-static-initialization)
-ActionLogger::ActionLogger() = default;
 PlaybackHandler::PlaybackHandler() = default;
 View::View() = default;
-ActionLogger actionLogger;
 PlaybackHandler playbackHandler;
 namespace deluge::gui {
 View view;
@@ -57,17 +56,11 @@ Polarity defaultPatchCablePolarity = Polarity::BIPOLAR;
 // Matches the production patcher global, including its name and array type.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,readability-identifier-naming)
 int32_t rangeFinalValues[kMaxNumPatchCables]{};
-void copyModelStack(void* /*unused*/, void const* /*unused*/, int32_t /*unused*/) {
-	unexpectedService();
-}
 namespace deluge::gui {
 bool isUIModeActive(uint32_t /*unused*/) {
 	unexpectedService();
 }
 } // namespace deluge::gui
-Action* ActionLogger::getNewAction(ActionType /*unused*/, ActionAddition /*unused*/, ActionOrigin /*unused*/) {
-	unexpectedService();
-}
 bool PlaybackHandler::isCurrentlyRecording() {
 	unexpectedService();
 }
@@ -77,12 +70,10 @@ uint32_t PlaybackHandler::getTimePerInternalTick() {
 uint32_t PlaybackHandler::getTimePerInternalTickInverse(bool /*unused*/) {
 	unexpectedService();
 }
-bool Clip::isActiveOnOutput() {
-	unexpectedService();
-}
+// The tests choose routes a sound accepts.
 PatchCableAcceptance Sound::maySourcePatchToParam(PatchSource /*unused*/, uint8_t /*unused*/,
                                                   ParamManager* /*unused*/) {
-	unexpectedService();
+	return PatchCableAcceptance::ALLOWED;
 }
 void Sound::notifyValueChangeViaLPF(int32_t /*unused*/, bool /*unused*/,
                                     ModelStackWithThreeMainThings const* /*unused*/, int32_t /*unused*/,
@@ -90,24 +81,6 @@ void Sound::notifyValueChangeViaLPF(int32_t /*unused*/, bool /*unused*/,
 	unexpectedService();
 }
 void Sound::recalculatePatchingToParam(uint8_t /*unused*/, ParamManagerForTimeline* /*unused*/) {
-	unexpectedService();
-}
-void Action::recordParamChangeDefinitely(ModelStackWithAutoParam const* /*unused*/, bool /*unused*/) {
-	unexpectedService();
-}
-bool Action::containsConsequenceParamChange(ParamCollection* /*unused*/, int32_t /*unused*/) {
-	unexpectedService();
-}
-void Action::recordParamChangeIfNotAlreadySnapshotted(ModelStackWithAutoParam const* /*unused*/, bool /*unused*/) {
-	unexpectedService();
-}
-int32_t ModelStackWithNoteRow::getLoopLength() const {
-	unexpectedService();
-}
-int32_t ModelStackWithNoteRow::getLastProcessedPos() const {
-	unexpectedService();
-}
-int32_t ModelStackWithNoteRow::getPosAtWhichPlaybackWillCut() const {
 	unexpectedService();
 }
 // Static host service storage only; no MIDI methods are exercised.
