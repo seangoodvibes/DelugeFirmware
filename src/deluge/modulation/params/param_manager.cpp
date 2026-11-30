@@ -799,7 +799,7 @@ PLACE_SDRAM_TEXT Error snapshotResetValue(Action& action, ModelStackWithAutoPara
 		const auto& recorded = change->modelStack;
 		if (recorded.paramCollection == stack->paramCollection && recorded.paramId == stack->paramId) {
 			// Like the reset, its undo and redo don't transmit an inactive MIDI clip's values.
-			change->silentForInactiveMidiClips = true;
+			change->silenceInactiveMidiClips();
 			return change->state.nodes.getNumElements() == stack->autoParam->nodeCount() ? Error::NONE
 			                                                                             : Error::INSUFFICIENT_RAM;
 		}

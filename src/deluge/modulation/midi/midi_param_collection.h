@@ -52,14 +52,14 @@ public:
 	// While one exists with silent set, a change to a clip not active on its output isn't transmitted.
 	class InactiveClipsSilent {
 	public:
-		explicit InactiveClipsSilent(bool silent) : previous_(silent_) { silent_ = previous_ || silent; }
-		~InactiveClipsSilent() { silent_ = previous_; }
+		explicit InactiveClipsSilent(bool silence) : previous_(silent) { silent = previous_ || silence; }
+		~InactiveClipsSilent() { silent = previous_; }
 		InactiveClipsSilent(const InactiveClipsSilent&) = delete;
 		InactiveClipsSilent& operator=(const InactiveClipsSilent&) = delete;
 
 	private:
 		friend class MIDIParamCollection;
-		inline static bool silent_ = false;
+		inline static bool silent = false;
 		bool previous_;
 	};
 	void deleteAllAutomation(Action* action, ModelStackWithParamCollection* modelStack) override;

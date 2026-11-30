@@ -806,7 +806,7 @@ doReadParam:
 
 		for (p = 0; p < kNumExpressionDimensions; p++) {
 			size_t length = strlen(expressionParamNames[p]);
-			if (!strncmp(tagName, expressionParamNames[p], length) && !strcmp(tagName + length, "Relative")) {
+			if (strncmp(tagName, expressionParamNames[p], length) == 0 && strcmp(tagName + length, "Relative") == 0) {
 				params[p].readRelativeFromFile(reader);
 				goto finishedTag;
 			}

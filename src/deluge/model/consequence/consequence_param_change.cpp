@@ -45,7 +45,7 @@ Error ConsequenceParamChange::revert(TimeType time, ModelStack* modelStackWithSo
 		return Error::NONE; // The NoteRow is gone, and these params with it
 	}
 
-	MIDIParamCollection::InactiveClipsSilent silent(silentForInactiveMidiClips);
+	MIDIParamCollection::InactiveClipsSilent silent(silent_for_inactive_midi_clips_);
 	modelStack.paramCollection->remotelySwapParamState(&state, &modelStack);
 
 	return Error::NONE;

@@ -317,7 +317,7 @@ void MIDIParamCollection::notifyParamValueModified(ModelStackWithAutoParam const
 
 	bool clip_active =
 	    !modelStack->timelineCounterIsSet() || static_cast<Clip*>(modelStack->getTimelineCounter())->isActiveOnOutput();
-	if ((clip_active || !InactiveClipsSilent::silent_)
+	if ((clip_active || !InactiveClipsSilent::silent)
 	    && deluge::modulation::params::AutomationTransition{.before = automatedBefore, .after = automatedNow}.sendMidi(
 	        modelStack->song->isOutputActiveInArrangement(static_cast<MIDIInstrument*>(modelStack->modControllable)),
 	        clip_active)) {
