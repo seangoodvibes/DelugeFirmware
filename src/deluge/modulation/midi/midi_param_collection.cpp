@@ -374,18 +374,22 @@ void MIDIParamCollection::writeToFile(Serializer& writer) {
 				writer.reportError(Error::INSUFFICIENT_RAM);
 			}
 
-			writer.writeOpeningTag("param");
+			// Attributes, so the string is quoted in JSON as in XML.
+			writer.writeOpeningTagBeginning("param");
 			if (cc == CC_NUMBER_NONE) { // Why would I have put this in here?
-				writer.writeTag("cc", "none");
+				writer.writeAttribute("cc", "none");
 			}
 			else {
-				writer.writeTag("cc", cc);
+				writer.writeAttribute("cc", cc);
 			}
-
-			writer.writeOpeningTag("valueLayered", false);
+			writer.insertCommaIfNeeded();
+			writer.write("\n");
+			writer.printIndents();
+			writer.writeTagNameAndSeperator("valueLayered");
+			writer.write("\"");
 			copy.param().writeLayeredToFile(writer);
-			writer.writeClosingTag("valueLayered", false);
-			writer.writeClosingTag("param");
+			writer.write("\"");
+			writer.closeTag();
 		}
 
 		writer.writeClosingTag("midiParams");

@@ -140,8 +140,8 @@ TEST(ParameterSaveTests, MidiCCAddedDuringSaveIsCreatedAndEachCCIsWrittenOnce) {
 	midi->writeToFile(written);
 	CHECK(added);
 	CHECK_EQUAL(3, midi->params.getNumElements());
-	CHECK_EQUAL(1, occurrences(written.bytes, "<cc>74"));
-	CHECK_EQUAL(1, occurrences(written.bytes, "<cc>75"));
+	CHECK_EQUAL(1, occurrences(written.bytes, "cc=74"));
+	CHECK_EQUAL(1, occurrences(written.bytes, "cc=75"));
 }
 
 TEST(ParameterSaveTests, ExpressionAutomationStartedDuringSaveIsWrittenFromOneCopy) {
