@@ -1266,7 +1266,7 @@ void AutomationEditorLayoutModControllable::handleAutomationMultiPadPress(
 		// these values will serve as "key frames" for the interpolation to flow through
 		for (int32_t x = firstPadX; x <= secondPadX; x++) {
 
-			int32_t newKnobPos = 0;
+			int32_t new_knob_pos = 0;
 			int32_t square_width = 0;
 
 			// we've already set the value for the very first node corresponding to the first pad above
@@ -1304,8 +1304,8 @@ void AutomationEditorLayoutModControllable::handleAutomationMultiPadPress(
 			                                      * ((secondPadValueFloat - firstPadValueFloat)
 			                                         / ((secondPadXFloat - firstPadXFloat) / kParamNodeWidth))));
 
-			newKnobPos = static_cast<int32_t>(newKnobPosFloat);
-			newKnobPos = newKnobPos - kKnobPosOffset;
+			new_knob_pos = static_cast<int32_t>(newKnobPosFloat);
+			new_knob_pos = new_knob_pos - kKnobPosOffset;
 
 			// if interpolation is off, values for nodes in between first and second pad will not be set
 			// in a staggered/step fashion
@@ -1316,7 +1316,7 @@ void AutomationEditorLayoutModControllable::handleAutomationMultiPadPress(
 
 			// set value for pads in between
 			int32_t newValue =
-			    modelStackWithParam->paramCollection->knobPosToParamValue(newKnobPos, modelStackWithParam);
+			    modelStackWithParam->paramCollection->knobPosToParamValue(new_knob_pos, modelStackWithParam);
 			modelStackWithParam->autoParam->setValueForRegion(squareStart, square_width, newValue, modelStackWithParam);
 			modelStackWithParam->autoParam->setValueForRegion(squareStart, square_width, newValue, modelStackWithParam);
 

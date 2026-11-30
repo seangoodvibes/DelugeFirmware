@@ -170,8 +170,8 @@ namespace {
 // Destination tables of the max size we might need, or none if there isn't memory for both.
 bool allocateDestinations(std::array<Destination*, 2>& tables) {
 	for (auto& table : tables) {
-		table =
-		    (Destination*)GeneralMemoryAllocator::get().allocMaxSpeed(sizeof(Destination) * (kMaxNumPatchCables + 1));
+		table = static_cast<Destination*>(
+		    GeneralMemoryAllocator::get().allocMaxSpeed(sizeof(Destination) * (kMaxNumPatchCables + 1)));
 		if (table == nullptr) {
 			for (auto* allocated : tables) {
 				if (allocated != nullptr) {
@@ -509,7 +509,7 @@ claimPatchCable:
 		patchCables[c].setDefaultPolarity();
 		// Re-setup the patching, to place this cable where it needs to be. The new cable is past the usable ones,
 		// so without memory for that, the patching stays as it was and the cable goes again.
-		if (modelStack && !setupPatching(modelStack, true)) {
+		if (modelStack != nullptr && !setupPatching(modelStack, true)) {
 			numPatchCables--;
 			return 255;
 		}

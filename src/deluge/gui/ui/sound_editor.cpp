@@ -2397,11 +2397,11 @@ ModelStackWithThreeMainThings* SoundEditor::getCurrentModelStack(void* memory) {
 	}
 	else {
 		NoteRow* noteRow = nullptr;
-		int32_t noteRowIndex = 0;
+		int32_t note_row_index = 0;
 		if (isKit) {
 			Drum* selectedDrum = ((Kit*)instrument)->selectedDrum;
 			if (selectedDrum) {
-				noteRow = clip->getNoteRowForDrum(selectedDrum, &noteRowIndex);
+				noteRow = clip->getNoteRowForDrum(selectedDrum, &note_row_index);
 			}
 		}
 
@@ -2411,7 +2411,7 @@ ModelStackWithThreeMainThings* SoundEditor::getCurrentModelStack(void* memory) {
 		if ((owner == nullptr) && (clip != nullptr) && currentParamManager == &clip->paramManager) {
 			owner = clip->output->toModControllable();
 		}
-		return setupModelStackWithThreeMainThingsIncludingNoteRow(memory, currentSong, getCurrentClip(), noteRowIndex,
+		return setupModelStackWithThreeMainThingsIncludingNoteRow(memory, currentSong, getCurrentClip(), note_row_index,
 		                                                          noteRow, owner, currentParamManager);
 	}
 }

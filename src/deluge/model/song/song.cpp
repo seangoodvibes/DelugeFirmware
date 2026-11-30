@@ -2234,7 +2234,7 @@ loadOutput:
 				OutputType output_type =
 				    thisClip->output != nullptr ? thisClip->output->type : instrument_clip->outputTypeWhileLoading;
 				if (output_type == OutputType::SYNTH && instrument_clip->arpSettings.mode != ArpMode::OFF
-				    && !instrument_clip->arpSettings.syncLevel) {
+				    && instrument_clip->arpSettings.syncLevel == SYNC_LEVEL_NONE) {
 					ParamManagerForTimeline* thisParamManager = &thisClip->paramManager;
 					thisParamManager->getPatchedParamSet()->params[params::GLOBAL_ARP_RATE].shiftValues((1 << 30)
 					                                                                                    + (1 << 28));
