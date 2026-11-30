@@ -142,6 +142,8 @@ public:
 	bool shouldParamIndicateMiddleValue(ModelStackWithParamId const* modelStack) override { return true; };
 
 	static void dissectParamId(uint32_t paramId, ParamDescriptor* destinationParamDescriptor, PatchSource* s);
+	// Whether a route ID, e.g. one read from a file, names a source and destination patching can use.
+	static bool isValidParamId(uint32_t paramId);
 
 private:
 	[[gnu::noinline]] void refreshResolved() const;

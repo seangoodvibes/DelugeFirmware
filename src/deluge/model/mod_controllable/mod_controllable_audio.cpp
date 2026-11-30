@@ -1052,7 +1052,8 @@ Error ModControllableAudio::readTagFromFile(Deserializer& reader, char const* ta
 			presets->patchCables.count = 0;
 		}
 		readParameterValueObject(reader, "presetPatchCableValues", [&](uint32_t id, int32_t value) {
-			if (presets != nullptr && presets->patchCables.count < kMaxNumPatchCables) {
+			if (presets != nullptr && presets->patchCables.count < kMaxNumPatchCables
+			    && PatchCableSet::isValidParamId(id)) {
 				presets->patchCables.entries.at(presets->patchCables.count++) = {.id = id, .value = value};
 			}
 		});

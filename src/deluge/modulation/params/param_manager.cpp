@@ -824,8 +824,10 @@ PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCol
                                            Action& action, bool apply) {
 	auto* scalar = collection->getClipValueStorage(id);
 	bool existed = scalar != nullptr;
+	// A route at a zero baseline with no offset is deleted, so only that reset changes an unoffset route.
 	if ((scalar != nullptr && scalar->getOffset() == 0
-	     && collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE)
+	     && (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE
+	         || scalar->getPresetValue() != 0))
 	    || (scalar == nullptr && !create)) {
 		return Error::NONE;
 	}

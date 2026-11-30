@@ -800,9 +800,11 @@ AutoParam* PatchCableSet::getParam(ModelStackWithParamCollection const* modelSta
 ModelStackWithAutoParam* PatchCableSet::getAutoParamFromId(ModelStackWithParamId* modelStack, bool allowCreation) {
 	PatchSource s;
 	ParamDescriptor paramDescriptor;
-	dissectParamId(modelStack->paramId, &paramDescriptor, &s);
+	int32_t param_id = modelStack->paramId;
+	dissectParamId(param_id, &paramDescriptor, &s);
 	AutoParam* autoParam = getParam(modelStack, s, paramDescriptor, allowCreation);
-	return modelStack->addAutoParam(autoParam);
+	// Creating a cable sets up patching, which writes other cables' IDs onto the stack.
+	return modelStack->addParamId(param_id)->addAutoParam(autoParam);
 }
 
 void PatchCableSet::processCurrentPos(ModelStackWithParamCollection* modelStack, int32_t ticksSkipped, bool reversed,
@@ -1181,6 +1183,21 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 int32_t PatchCableSet::getParamId(ParamDescriptor destinationParamDescriptor, PatchSource s) {
 	destinationParamDescriptor.addSource(s);
 	return destinationParamDescriptor.data;
+}
+
+bool PatchCableSet::isValidParamId(uint32_t paramId) {
+	ParamDescriptor destination;
+	PatchSource source = PatchSource::NOT_AVAILABLE;
+	dissectParamId(paramId, &destination, &source);
+	if (util::to_underlying(source) >= kNumPatchSources
+	    || static_cast<uint32_t>(getParamId(destination, source)) != paramId
+	    || destination.getJustTheParam() >= params::kNumParams) {
+		return false;
+	}
+	// A range-adjusting route's destination is itself a route to a parameter.
+	return destination.isJustAParam()
+	       || (util::to_underlying(destination.getBottomLevelSource()) < kNumPatchSources
+	           && destination.getDestination().isJustAParam());
 }
 
 void PatchCableSet::dissectParamId(uint32_t paramId, ParamDescriptor* destinationParamDescriptor, PatchSource* s) {

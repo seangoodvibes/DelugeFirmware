@@ -369,6 +369,24 @@ TEST(ParamManagerTests, CloneWithoutAutomationKeepsValuesButDoesNotShareNodes) {
 	CHECK_EQUAL(22, firstNodeValue(source.getPatchedParamSet()->params[0]));
 }
 
+TEST(ParamManagerTests, CloneKeepsAnUnautomatedParameterSaturatedOffset) {
+	ParamManager source;
+	CHECK(source.setupWithPatching() == Error::NONE);
+	int32_t preset = 0;
+	auto* clip = source.getPatchedParamSet()->getClipValueStorage(0);
+	clip->bindPreset(&preset);
+	clip->setValue(INT32_MAX - 10);
+	// A shared baseline change saturates the clip value, hiding part of its offset.
+	preset = 100;
+	parameterBaselinesChanged();
+	ParamManager destination;
+	CHECK(destination.cloneParamCollectionsFrom(&source, false) == Error::NONE);
+	preset = 0;
+	parameterBaselinesChanged();
+	CHECK_EQUAL(INT32_MAX - 10, source.getPatchedParamSet()->params[0].getCurrentValue());
+	CHECK_EQUAL(INT32_MAX - 10, destination.getPatchedParamSet()->params[0].getCurrentValue());
+}
+
 // The collection source links QuickSorter. Exercise its host pointer arithmetic
 // with records so the test also checks that sorting preserves payloads.
 TEST(ParamManagerTests, ProductionSorterKeepsRecordsTogether) {

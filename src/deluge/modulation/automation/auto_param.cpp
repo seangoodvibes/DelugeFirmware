@@ -1389,18 +1389,19 @@ int32_t AutoParam::homogenizeRegion(ModelStackWithAutoParam const* modelStack, i
 		}
 	}
 
-	int32_t valueAtLateEdge;
+	// Keep the far edge's whole offset, which a clamped value could lose.
+	int64_t late_edge_offset = 0;
 	if (edgeNodes[!reversed]) {
 		if (reversed && !edgeNodes[!reversed]->interpolated) {
 			goto getValueNormalWay; // If reversed, and the node isn't interpolated, we'd actually need the value of the
 			                        // further-left node.
 		}
 
-		valueAtLateEdge = getNodeValue(edgeNodes[!reversed]);
+		late_edge_offset = edgeNodes[!reversed]->offset;
 	}
 	else {
 getValueNormalWay:
-		valueAtLateEdge = getValueAtPos(edgePositions[!reversed], modelStack, reversed);
+		late_edge_offset = getOffsetAtPos(edgePositions[!reversed], modelStack, reversed);
 	}
 
 	// Sort out rightmost node
@@ -1427,7 +1428,12 @@ getValueNormalWay:
 		edgeNodes[REGION_EDGE_RIGHT] = nodes.getElement(edgeIndexes[REGION_EDGE_RIGHT]);
 		edgeNodes[REGION_EDGE_RIGHT]->pos = edgePositions[REGION_EDGE_RIGHT];
 	}
-	setNodeValue(edgeNodes[REGION_EDGE_RIGHT], reversed ? startValue : valueAtLateEdge);
+	if (reversed) {
+		setNodeValue(edgeNodes[REGION_EDGE_RIGHT], startValue);
+	}
+	else {
+		edgeNodes[REGION_EDGE_RIGHT]->offset = late_edge_offset;
+	}
 	edgeNodes[REGION_EDGE_RIGHT]->interpolated = interpolateRightNode;
 
 	// And sort out leftmost node
@@ -1457,7 +1463,12 @@ getValueNormalWay:
 	// insertAtIndex may have relocated the backing store - which would dangle the pointer captured earlier.
 	// edgeIndexes[REGION_EDGE_LEFT] is kept correct through both blocks, so it's safe to re-derive from it.
 	edgeNodes[REGION_EDGE_LEFT] = nodes.getElement(edgeIndexes[REGION_EDGE_LEFT]);
-	setNodeValue(edgeNodes[REGION_EDGE_LEFT], reversed ? valueAtLateEdge : startValue);
+	if (reversed) {
+		edgeNodes[REGION_EDGE_LEFT]->offset = late_edge_offset;
+	}
+	else {
+		setNodeValue(edgeNodes[REGION_EDGE_LEFT], startValue);
+	}
 	edgeNodes[REGION_EDGE_LEFT]->interpolated = interpolateLeftNode;
 
 	// Now delete extra nodes. This first bit will delete all of them if no wrap, or the before-wrap bit if there is a
@@ -1594,6 +1605,9 @@ void AutoParam::setPlayPos(uint32_t pos, ModelStackWithAutoParam const* modelSta
 }
 
 PLACE_SDRAM_TEXT Error AutoParam::beenCloned(bool copyAutomation, int32_t reverseDirectionWithLength) {
+	// A clone which loses its automation keeps the value it had. An unautomated one already has its whole clip
+	// value, including any part hidden by saturation, which writing back the clamped value would lose.
+	bool was_automated = isAutomated();
 	int32_t value_before_clone = getCurrentValue();
 
 	Error error = Error::NONE;
@@ -1658,7 +1672,7 @@ PLACE_SDRAM_TEXT Error AutoParam::beenCloned(bool copyAutomation, int32_t revers
 		nodes.init();
 	}
 
-	if (!isAutomated()) {
+	if (was_automated && !isAutomated()) {
 		setCurrentValueBasicForSetup(value_before_clone);
 	}
 	setOverridingTime(0);

@@ -89,7 +89,10 @@ Action* ActionLogger::getNewAction(ActionType newActionType, ActionAddition addT
 	if (!currentSong) {
 		return nullptr;
 	}
-	deleteLog(AFTER);
+	// A reset clears the redo history only once it has something to change.
+	if (origin != ActionOrigin::RESET_PARAM_VALUES) {
+		deleteLog(AFTER);
+	}
 
 	// If not on a View, not allowed!
 	// Exception for sound editor note editor UI which can edit notes on the grid

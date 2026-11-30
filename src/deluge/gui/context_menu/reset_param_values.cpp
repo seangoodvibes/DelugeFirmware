@@ -82,6 +82,15 @@ bool ResetParamValues::acceptCurrentOption() {
 		display->displayError(error);
 		return false;
 	}
+	// With nothing differing from its baseline, keep the redo history, which the reset hasn't cleared yet.
+	if (action->firstConsequence == nullptr) {
+		if (memory_for_tempo != nullptr) {
+			delugeDealloc(memory_for_tempo);
+		}
+		actionLogger.discardNewestAction();
+		return false;
+	}
+	actionLogger.deleteLog(AFTER);
 	// Failing to recreate a route or CC leaves the values reset so far undoable.
 	error = stack->paramManager->resetValuesToPreset(stack, *action, true);
 	if (song_params) {

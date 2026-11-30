@@ -39,6 +39,8 @@
 #include "storage/preset_save_values.h"
 #include "storage/storage_manager.h"
 #include "util/functions.h"
+#include <array>
+#include <cstring>
 
 namespace params = deluge::modulation::params;
 
@@ -763,6 +765,20 @@ bool ExpressionParamSet::writeToFile(Serializer& writer, bool mustWriteOpeningTa
 			}
 
 			writeParamAsAttribute(writer, expressionParamNames[p], p, true);
+			// The value written is the automated one. Deleting the automation reveals the clip value under it.
+			if (params[p].isAutomated()) {
+				std::array<char, 24> name{};
+				size_t length = strlen(expressionParamNames[p]);
+				memcpy(name.data(), expressionParamNames[p], length);
+				memcpy(name.data() + length, "Relative", sizeof("Relative"));
+				writer.insertCommaIfNeeded();
+				writer.write("\n");
+				writer.printIndents();
+				writer.writeTagNameAndSeperator(name.data());
+				writer.write("\"");
+				params[p].writeRelativeToFile(writer);
+				writer.write("\"");
+			}
 		}
 	}
 
@@ -784,6 +800,14 @@ void ExpressionParamSet::readFromFile(Deserializer& reader, ParamCollectionSumma
 			if (!strcmp(tagName, expressionParamNames[p])) {
 doReadParam:
 				readParam(reader, summary, p, readAutomationUpToPos);
+				goto finishedTag;
+			}
+		}
+
+		for (p = 0; p < kNumExpressionDimensions; p++) {
+			size_t length = strlen(expressionParamNames[p]);
+			if (!strncmp(tagName, expressionParamNames[p], length) && !strcmp(tagName + length, "Relative")) {
+				params[p].readRelativeFromFile(reader);
 				goto finishedTag;
 			}
 		}
