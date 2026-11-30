@@ -50,7 +50,7 @@ public:
 	using AutoParamData::getValueForClip;
 	using AutoParamData::getValueForRender;
 	using AutoParamData::isAutomated;
-	using AutoParamData::writeRelativeToFile;
+	using AutoParamData::writeLayeredToFile;
 	using AutoParamData::writeToFile;
 	int32_t getValueAtPos(uint32_t pos, ModelStackWithAutoParam const* modelStack, bool reversed = false);
 	bool containsSomething(uint32_t neutralValue = 0);
@@ -133,7 +133,7 @@ public:
 	using AutoParamData::deleteAutomationBasicForSetup;
 	using AutoParamData::init;
 	using AutoParamData::readFromFile;
-	using AutoParamData::readRelativeFromFile;
+	using AutoParamData::readLayeredFromFile;
 	using AutoParamData::rebindClipValueAfterMove;
 	using AutoParamData::setClipValueKeepingCurve;
 	using AutoParamData::setCurrentValueBasicForSetup;

@@ -25,6 +25,7 @@
 #include "model/instrument/midi_instrument.h"
 #include "model/model_stack.h"
 #include "model/song/song.h"
+#include "modulation/automation/auto_param_snapshot.h"
 #include "modulation/midi/midi_param.h"
 #include "modulation/params/param_control.h"
 #include "processing/engines/audio_engine.h"
@@ -356,11 +357,22 @@ void MIDIParamCollection::writeToFile(Serializer& writer) {
 	if (params.getNumElements()) {
 
 		writer.writeOpeningTag("midiParams");
-		params.setInsertionAllowed(false);
 
+		// Writing can run playback and MIDI input, which may edit a CC's curve or add a CC, moving the entries.
+		// Write each entry from a copy made before any of its writes, and go on to the next CC number up, which
+		// an entry added meanwhile doesn't change.
+		int32_t last_cc = -1;
 		for (int32_t i = 0; i < params.getNumElements(); i++) {
 			MIDIParam* midiParam = params.getElement(i);
 			int32_t cc = midiParam->cc;
+			if (cc <= last_cc) {
+				continue;
+			}
+			last_cc = cc;
+			AutoParamSnapshot copy;
+			if (!copy.take(midiParam->param, &midiParam->clipValue)) {
+				writer.reportError(Error::INSUFFICIENT_RAM);
+			}
 
 			writer.writeOpeningTag("param");
 			if (cc == CC_NUMBER_NONE) { // Why would I have put this in here?
@@ -370,20 +382,12 @@ void MIDIParamCollection::writeToFile(Serializer& writer) {
 				writer.writeTag("cc", cc);
 			}
 
-			writer.writeOpeningTag("value", false);
-			midiParam->param.writeToFile(writer, true);
-			writer.writeClosingTag("value", false);
-			if (midiParam->param.isAutomated()) {
-				writer.writeTag("clipValue", midiParam->clipValue.getValue());
-			}
-
-			writer.writeOpeningTag("relativeValue", false);
-			midiParam->param.writeRelativeToFile(writer);
-			writer.writeClosingTag("relativeValue", false);
+			writer.writeOpeningTag("valueLayered", false);
+			copy.param().writeLayeredToFile(writer);
+			writer.writeClosingTag("valueLayered", false);
 			writer.writeClosingTag("param");
 		}
 
-		params.setInsertionAllowed(true);
 		writer.writeClosingTag("midiParams");
 	}
 }

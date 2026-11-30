@@ -73,31 +73,51 @@ translate between source and destination references to preserve their sound.
 
 ## Persistence
 
-Existing parameter attributes and automation records retain their format and
-store effective values. Each saved node is `clip value + node offset`; loading
-subtracts the clip value to reconstruct its offset. If the separate clip-value
-tag arrives after the automation, loading rebases the nodes while preserving
-their absolute values. The legacy file format is int32, so values outside the
-parameter range are clamped in those legacy fields. Supplemental
-`relativePatchedValues`, `relativeUnpatchedValues`, MIDI `relativeValue`, and cable
-`relativeAmount` fields retain the unclamped scalar, live offset and node offsets.
-Their hexadecimal payload starts with `0x`, two signed 64-bit values (scalar and
-live offset), then pairs of 32-bit node positions and signed 64-bit offsets.
-They follow the legacy data and restore only nodes retained by its timeline limit. Song output definitions additionally contain
-`presetPatchedValues` and `presetUnpatchedValues` tags. Clip parameter blocks
-contain `clipPatchedValues` and `clipUnpatchedValues` tags for automated parameters,
-whose current value alone cannot recover their underlying clip value. Entries
-are decimal int32 values keyed by `p` followed by the collection's parameter ID.
-`presetMidiValues` stores output CC baselines, and an automated MIDI `param`
-adds a decimal `clipValue`. `presetPatchCableValues` stores output route baselines
-keyed by the unsigned route descriptor; automated cables add `clipAmount`,
-including depth-control cables. MIDI vector relocation and patch-cable sorting
-rebind AutoParams to their moved clip scalars.
-These IDs are part of this format and must be migrated if the enums change.
+Preset files keep the existing format: each parameter attribute holds its effective
+value, and the file itself is the baseline.
 
-Older firmware can skip these tags and read the effective values. New firmware
-loads older files using their saved instrument/default values as the baseline,
-or the first associated clip's values if no instrument defaults were saved.
+Song files hold each parameter's whole state in one versioned string, so a loader
+never combines fields written at different times. Older firmware doesn't read these
+strings, as with newer note data; it loads such a song with default parameter values.
+Version 1 of the string is:
+
+```
+string := "1:" value node*
+value  := 8 hex digits                 (a value that fits in 32 bits)
+        | "w" 16 hex digits            (a wider one)
+node   := 8 hex digits value           (position, with bit 31 set if interpolated; offset)
+```
+
+Values are two's complement. The first value is the unclamped clip value; each node's
+offset is from the clip value, clamped as the parameter's own value is. A curve's current
+value isn't saved: playback sets it from the curve, and a loaded curve starts at its
+value at the loop start. Nodes at or past the timeline limit a loader reads up to are
+dropped.
+
+A clip's fixed parameters are written in `layeredPatchedParams` and
+`layeredUnpatchedParams` tags, with one attribute per parameter keyed by
+`params::paramKeyForFile()`: the name `paramNameForFile()` gives it, and `tempo` for the
+song's tempo. A compile-time check ensures each parameter of a collection has a name of
+its own which maps back to it. The legacy parameter attributes aren't written in songs.
+A patch cable writes its string as `amountLayered`, a MIDI CC entry as `valueLayered`,
+and an expression parameter as its name with a `Layered` suffix, such as
+`pitchBendLayered`. Each string is written from a copy of the parameter taken before
+the parameter's first write, as writing can run playback and MIDI input.
+
+Song output definitions hold the baselines, keyed by name, in decimal:
+`presetPatchedParams` and `presetUnpatchedParams` by parameter key, `presetPatchCables`
+by route, and `presetMidiValues` by CC number (`p` followed by the number). A route is
+named by its destination parameter, then its sources from the nearest to the destination,
+joined by `.`, such as `lpfFrequency.lfo1` or `lpfFrequency.lfo1.envelope2`.
+Every fixed parameter has a baseline. A loaded song names each one; one it doesn't
+name, as in a song saved before baselines, takes the value of the first clip bound to the
+output. A patch route or CC either is in the preset or isn't, so one a saved table
+doesn't name has none, which reads as zero. If a song has no route or CC table, they're
+taken from the first clip as for fixed parameters. MIDI vector relocation and patch-cable
+sorting rebind AutoParams to their moved clip scalars.
+
+New firmware loads older files using their saved instrument/default values as the
+baseline, or the first associated clip's values if no instrument defaults were saved.
 It never rereads a preset file to guess a lost original baseline. Saving a preset
 omits the song's historical baseline, so loading it establishes its saved sound
 as a fresh baseline. After a successful instrument preset save, its saved values
@@ -122,10 +142,8 @@ row as a sound preset rebases that drum the same way. The rebase is all or
 nothing: storage for every parameter is prepared first, and if that fails no
 baseline changes. The file is still saved and the error is reported.
 
-A malformed/incomplete fixed-parameter baseline tag falls back to capture from
-the saved values. Dynamic baseline tags are sparse: absent CCs/routes mean zero.
-Clip metadata is used only for parameters whose automation was successfully
-loaded. Unsupported metadata is skipped.
+A string which isn't version 1, or is cut short before its clip value, leaves the
+parameter as it was. A node whose offset is out of range ends the curve there.
 
 ## Validation and costs
 
@@ -209,8 +227,8 @@ layered value again in each collection layer. Other callers use
 parameter that lost its automation and then reads the new value once.
 
 Nodes stay 12 bytes: `ParamNodeOffset` packs each offset into 56 signed bits
-after the interpolation flag. Differences of int32 values need 33 bits; relative
-metadata beyond 2^52 is rejected on load, and offsets saturate rather than wrap.
+after the interpolation flag. Differences of int32 values need 33 bits; a saved
+value beyond 2^52 is rejected on load, and offsets saturate rather than wrap.
 All parameter storage keeps the allocator's power-of-two size classes, so freed
 blocks can be reused by later allocations rather than fragmenting the heap. The
 collections a `ParamManager` sets up together (unpatched, patched and patch
@@ -248,11 +266,9 @@ The song's `GlobalEffectableForSong` owns its baseline. New songs capture their
 initialized values; loaded songs capture their saved, resolved song scalars after
 loading and migration. Each load therefore establishes a fresh baseline. Song
 value offsets become zero except for hidden scalar overshoot retained by the
-relative metadata. Song automation stays relative to the independent song scalar, except tempo
-automation, which holds absolute tempos as song files do; changing the tempo
-scalar never moves it.
-Song files retain evaluated parameter values and absolute automation values for
-released firmware, plus full-width relative metadata; historical song baselines
+saved string. Song automation stays relative to the independent song scalar, except tempo
+automation, which holds absolute tempos; changing the tempo scalar never moves it.
+Song parameters are saved as strings like any clip's; historical song baselines
 are not saved. Leaving
 arrangement playback clears the current automation offset and reveals the
 song scalar, including edits or resets made during playback. A tempo edit

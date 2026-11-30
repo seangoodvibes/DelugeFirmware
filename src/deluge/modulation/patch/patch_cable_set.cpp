@@ -23,6 +23,7 @@
 #include "model/action/action_logger.h"
 #include "model/clip/instrument_clip.h"
 #include "model/model_stack.h"
+#include "modulation/automation/auto_param_snapshot.h"
 #include "modulation/params/param_control_value.h"
 #include "modulation/params/patch_cable_preset_values.h"
 #include "modulation/patch/patch_cable.h"
@@ -924,9 +925,7 @@ PLACE_SDRAM_TEXT void PatchCableSet::readPatchCablesFromFile(Deserializer& reade
 			ClipParamValue temp_clip;
 			AutoParam tempParam;
 			tempParam.bindClipValue(&temp_clip);
-			int32_t saved_clip_value = 0;
-			bool has_clip_value = false;
-			bool has_relative_value = false;
+			bool has_layered_value = false;
 			Polarity polarity = Polarity::BIPOLAR;
 			bool rangeAdjustable = false;
 			while (*(tagName = reader.readNextTagOrAttributeName())) {
@@ -943,12 +942,8 @@ PLACE_SDRAM_TEXT void PatchCableSet::readPatchCablesFromFile(Deserializer& reade
 				else if (!strcmp(tagName, "amount")) {
 					tempParam.readFromFile(reader, readAutomationUpToPos);
 				}
-				else if (strcmp(tagName, "relativeAmount") == 0) {
-					has_relative_value = tempParam.readRelativeFromFile(reader);
-				}
-				else if (strcmp(tagName, "clipAmount") == 0) {
-					saved_clip_value = reader.readTagOrAttributeValueInt();
-					has_clip_value = true;
+				else if (strcmp(tagName, "amountLayered") == 0) {
+					has_layered_value = tempParam.readLayeredFromFile(reader, readAutomationUpToPos);
 				}
 				else if (!strcmp(tagName, "rangeAdjustable")) { // Files before V3.2 had this
 					rangeAdjustable = reader.readTagOrAttributeValueInt();
@@ -966,9 +961,7 @@ PLACE_SDRAM_TEXT void PatchCableSet::readPatchCablesFromFile(Deserializer& reade
 							ClipParamValue temp_range_clip;
 							AutoParam tempRangeParam;
 							tempRangeParam.bindClipValue(&temp_range_clip);
-							int32_t saved_range_clip = 0;
-							bool has_range_clip = false;
-							bool has_relative_range = false;
+							bool has_layered_range = false;
 							Polarity rangePolarity = Polarity::BIPOLAR;
 							while (*(tagName = reader.readNextTagOrAttributeName())) {
 								if (!strcmp(tagName, "source")) {
@@ -977,12 +970,9 @@ PLACE_SDRAM_TEXT void PatchCableSet::readPatchCablesFromFile(Deserializer& reade
 								else if (!strcmp(tagName, "amount")) {
 									tempRangeParam.readFromFile(reader, readAutomationUpToPos);
 								}
-								else if (strcmp(tagName, "relativeAmount") == 0) {
-									has_relative_range = tempRangeParam.readRelativeFromFile(reader);
-								}
-								else if (strcmp(tagName, "clipAmount") == 0) {
-									saved_range_clip = reader.readTagOrAttributeValueInt();
-									has_range_clip = true;
+								else if (strcmp(tagName, "amountLayered") == 0) {
+									has_layered_range =
+									    tempRangeParam.readLayeredFromFile(reader, readAutomationUpToPos);
 								}
 								else if (!strcmp(tagName, "polarity")) {
 									rangePolarity = stringToPolarity(reader.readTagOrAttributeValue());
@@ -991,11 +981,8 @@ PLACE_SDRAM_TEXT void PatchCableSet::readPatchCablesFromFile(Deserializer& reade
 							}
 							reader.match('}'); // leave value
 							reader.match('}'); // leave box.
-							if (has_range_clip && !has_relative_range && tempRangeParam.isAutomated()) {
-								tempRangeParam.setClipValueKeepingCurve(saved_range_clip);
-							}
 							if (rangeSource != PatchSource::NONE
-							    && (has_range_clip || tempRangeParam.containsSomething(0))) {
+							    && (has_layered_range || tempRangeParam.containsSomething(0))) {
 								// Ensure no previous patch cable matches this combination
 								for (int32_t c = numCablesAtStartOfThing; c < numPatchCables; c++) {
 									if (patchCables[c].from == rangeSource) {
@@ -1018,11 +1005,8 @@ doneWithThisRangeCable:
 				reader.match(']');
 				reader.exitTag();
 			}
-			if (has_clip_value && !has_relative_value && tempParam.isAutomated()) {
-				tempParam.setClipValueKeepingCurve(saved_clip_value);
-			}
 			if (source != PatchSource::NONE && !destinationParamDescriptor.isNull()
-			    && (has_clip_value || tempParam.containsSomething(0))) {
+			    && (has_layered_value || tempParam.containsSomething(0))) {
 				// Just make sure this cable is allowed in some capacity
 				// Deactivated because maySourcePatchToParam() is a Sound function, and this probably isn't really
 				// necessary anyway
@@ -1111,48 +1095,34 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 	}
 
 	auto write_amount = [&](const Route& route) {
+		uint8_t c = writeAutomation ? getPatchCableIndex(route.from, route.destination) : 255;
+		// A song holds the cable's whole state in one string. Write it from a copy made before any write: writing can
+		// run MIDI input, which may move the cable or free its curve, and playback, which moves its value.
+		AutoParamSnapshot copy;
+		if (c != 255 && !copy.take(patchCables[c].param, &patchCables[c].clipValue)) {
+			// Without memory for the copy, write the amount alone, and fail the save.
+			writer.reportError(Error::INSUFFICIENT_RAM);
+			c = 255;
+		}
 		writer.insertCommaIfNeeded();
 		writer.write("\n");
 		writer.printIndents();
-		writer.writeTagNameAndSeperator("amount");
-		writer.write("\"");
-		uint8_t c = writeAutomation ? getPatchCableIndex(route.from, route.destination) : 255;
-		// Write the curve from a copy made before any write: writing can run MIDI input, which may move the cable
-		// or free its curve, and playback, which moves its value. The copy's clip value is detached from the
-		// baseline, so the absolute and relative values are written against the same one.
-		ClipParamValue clip_value;
-		AutoParam curve;
 		if (c != 255) {
-			clip_value = patchCables[c].clipValue;
-			clip_value.bindPreset(nullptr);
-			curve.bindClipValue(&clip_value);
-			curve.cloneFrom(&patchCables[c].param, true);
-			if (curve.nodeCount() != patchCables[c].param.nodeCount()) {
-				// Without memory for the copy, write the amount alone, and fail the save.
-				writer.reportError(Error::INSUFFICIENT_RAM);
-				c = 255;
-			}
-		}
-		if (c == 255) {
-			std::array<char, 11> amount{'0', 'x'};
-			intToHex(route.amount, &amount[2]);
-			writer.write(amount.data());
+			writer.writeTagNameAndSeperator("amountLayered");
 			writer.write("\"");
-			if (!writeAutomation) {
-				PresetSaveValues::record(this, getParamId(route.destination, route.from), route.amount);
-			}
+			copy.param().writeLayeredToFile(writer);
+			writer.write("\"");
 			return;
 		}
-		curve.writeToFile(writer, true);
+		writer.writeTagNameAndSeperator("amount");
 		writer.write("\"");
-		writer.writeAttribute("clipAmount", clip_value.getValue());
-		writer.insertCommaIfNeeded();
-		writer.write("\n");
-		writer.printIndents();
-		writer.writeTagNameAndSeperator("relativeAmount");
+		std::array<char, 11> amount{'0', 'x'};
+		intToHex(route.amount, &amount[2]);
+		writer.write(amount.data());
 		writer.write("\"");
-		curve.writeRelativeToFile(writer);
-		writer.write("\"");
+		if (!writeAutomation) {
+			PresetSaveValues::record(this, getParamId(route.destination, route.from), route.amount);
+		}
 	};
 
 	// Patch cables
@@ -1227,7 +1197,7 @@ bool PatchCableSet::isValidParamId(uint32_t paramId) {
 		canonical.setToHaveParamAndTwoSources(static_cast<int32_t>(p), static_cast<PatchSource>(source),
 		                                      static_cast<PatchSource>(range_source));
 	}
-	return static_cast<uint32_t>(canonical.data) == paramId;
+	return canonical.data == paramId;
 }
 
 void PatchCableSet::dissectParamId(uint32_t paramId, ParamDescriptor* destinationParamDescriptor, PatchSource* s) {

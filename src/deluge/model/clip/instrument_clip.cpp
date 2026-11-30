@@ -3013,9 +3013,6 @@ Error InstrumentClip::readMIDIParamsFromFile(Deserializer& reader, int32_t readA
 			char const* tagName;
 			int32_t paramId = CC_NUMBER_NONE;
 			AutoParam* param = nullptr;
-			int32_t clip_value = 0;
-			bool has_clip_value = false;
-			bool has_relative_value = false;
 			ParamCollectionSummary* summary;
 			ExpressionParamSet* expressionParams = nullptr;
 
@@ -3063,16 +3060,12 @@ expressionParam:
 					}
 					reader.exitTag("cc");
 				}
-				else if (strcmp(tagName, "clipValue") == 0) {
-					clip_value = reader.readTagOrAttributeValueInt();
-					has_clip_value = true;
-					reader.exitTag("clipValue");
-				}
-				else if (strcmp(tagName, "relativeValue") == 0) {
-					if (param != nullptr && expressionParams == nullptr) {
-						has_relative_value = param->readRelativeFromFile(reader);
+				else if (strcmp(tagName, "valueLayered") == 0) {
+					if (param != nullptr && param->readLayeredFromFile(reader, readAutomationUpToPos)
+					    && expressionParams != nullptr && param->isAutomated()) {
+						expressionParams->paramHasAutomationNow(summary, paramId);
 					}
-					reader.exitTag("relativeValue");
+					reader.exitTag("valueLayered");
 				}
 				else if (!strcmp(tagName, "value")) {
 					if (param) {
@@ -3112,9 +3105,6 @@ expressionParam:
 				}
 			}
 
-			if (has_clip_value && !has_relative_value && (param != nullptr) && param->isAutomated()) {
-				param->setClipValueKeepingCurve(clip_value);
-			}
 			reader.exitTag("param");
 		}
 		else {

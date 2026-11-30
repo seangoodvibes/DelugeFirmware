@@ -41,20 +41,18 @@ TEST(AutoParamTests, CopiedCurveIsWrittenAgainstADetachedClipValue) {
 	CHECK(live.setNodeAtPos(16, 170, true) >= 0);
 	CHECK(live.grabValueFromPos(0, 32));
 	MemorySerializer expected;
-	live.writeToFile(expected, true);
-	live.writeRelativeToFile(expected);
+	live.writeLayeredToFile(expected);
 	ClipParamValue copy = live_clip;
 	copy.bindPreset(nullptr);
 	AutoParam curve;
 	curve.bindClipValue(&copy);
 	curve.cloneFrom(&live, true);
-	// Neither a baseline change nor playback during the writes changes the absolute or relative values written.
+	// Neither a baseline change nor playback during the write changes what's written.
 	baseline = 300;
 	parameterBaselinesChanged();
 	CHECK(live.grabValueFromPos(8, 32));
 	MemorySerializer written;
-	curve.writeToFile(written, true);
-	curve.writeRelativeToFile(written);
+	curve.writeLayeredToFile(written);
 	STRCMP_EQUAL(expected.bytes.c_str(), written.bytes.c_str());
 }
 
@@ -587,47 +585,54 @@ TEST(AutoParamTests, UndoPreservesAutomatedScalarOvershootAndRelativeNodes) {
 	CHECK_EQUAL(110, param.getCurrentValue());
 }
 
-TEST(AutoParamTests, RelativeFileMetadataPreservesSaturatedCurveAndScalar) {
+TEST(AutoParamTests, LayeredStringRoundTripsSaturatedCurveAndScalar) {
 	clip.setValue(INT32_MAX - 100);
 	CHECK(param.setNodeAtPos(0, INT32_MAX, false) >= 0);
 	CHECK(param.setNodeAtPos(16, INT32_MAX - 50, true) >= 0);
 	preset += 1000;
-	param.grabValueFromPos(0, 32);
+	param.grabValueFromPos(8, 32);
 	int64_t scalar = param.getUnclampedClipValue();
-	MemorySerializer legacy;
-	MemorySerializer relative;
-	param.writeToFile(legacy, true);
-	param.writeRelativeToFile(relative);
+	MemorySerializer written;
+	param.writeLayeredToFile(written);
+	param.deleteAutomationBasicForSetup();
+	clip.setValue(0);
 	MemoryDeserializer reader;
-	reader.bytes = legacy.bytes;
-	CHECK(param.readFromFile(reader, 32) == Error::NONE);
-	reader.bytes = relative.bytes;
-	reader.position = 0;
-	CHECK(param.readRelativeFromFile(reader));
+	reader.bytes = written.bytes;
+	CHECK(param.readLayeredFromFile(reader, 32));
 	CHECK_EQUAL(scalar, param.getUnclampedClipValue());
+	CHECK_EQUAL(2, param.editNodes().getNumElements());
 	CHECK_EQUAL(100, param.editNodes().getElement(0)->offset);
+	CHECK_FALSE(param.editNodes().getElement(0)->interpolated);
 	CHECK_EQUAL(50, param.editNodes().getElement(1)->offset);
+	CHECK(param.editNodes().getElement(1)->interpolated);
+	// The value before playback is the curve's at the loop start, not at the position saved.
 	CHECK_EQUAL(100, param.getAutomationOffset());
 	preset -= 1000;
 	CHECK_EQUAL(INT32_MAX - 100, param.getClipValue());
 	CHECK_EQUAL(INT32_MAX - 50, param.getValueAtPos(16, 32));
 }
 
-TEST(AutoParamTests, RelativeFileMetadataPreservesNegativeOvershootAndTruncatedTimeline) {
+TEST(AutoParamTests, LayeredStringUsesNarrowValuesUnlessTheyOverflow) {
+	CHECK(param.setNodeAtPos(16, 135, true) >= 0);
+	MemorySerializer narrow;
+	param.writeLayeredToFile(narrow);
+	STRCMP_EQUAL("1:0000007D800000100000000A", narrow.bytes.c_str());
+	clip.setUnclampedValue(int64_t{INT32_MAX} + 1);
+	MemorySerializer wide;
+	param.writeLayeredToFile(wide);
+	STRCMP_EQUAL("1:w0000000080000000800000100000000A", wide.bytes.c_str());
+}
+
+TEST(AutoParamTests, LayeredStringDropsNodesPastTheReadLimit) {
 	clip.setValue(INT32_MIN + 100);
 	CHECK(param.setNodeAtPos(0, INT32_MIN, false) >= 0);
 	CHECK(param.setNodeAtPos(16, INT32_MIN + 50, true) >= 0);
 	preset -= 1000;
-	MemorySerializer legacy;
-	MemorySerializer relative;
-	param.writeToFile(legacy, true);
-	param.writeRelativeToFile(relative);
+	MemorySerializer written;
+	param.writeLayeredToFile(written);
 	MemoryDeserializer reader;
-	reader.bytes = legacy.bytes;
-	CHECK(param.readFromFile(reader, 8) == Error::NONE);
-	reader.bytes = relative.bytes;
-	reader.position = 0;
-	CHECK(param.readRelativeFromFile(reader));
+	reader.bytes = written.bytes;
+	CHECK(param.readLayeredFromFile(reader, 8));
 	CHECK_EQUAL(1, param.editNodes().getNumElements());
 	CHECK_EQUAL(-100, param.editNodes().getElement(0)->offset);
 	preset += 1000;
@@ -703,27 +708,26 @@ TEST(AutoParamTests, TempoUndoAndRedoRestoreCoalescedScalarAndClockWithoutChangi
 	CHECK_EQUAL(3000, param.editNodes().getElement(0)->offset);
 }
 
-TEST(AutoParamTests, RelativeMetadataDoesNotCreateNodesExcludedByLegacyReadLimit) {
+TEST(AutoParamTests, LayeredStringReadsNoNodesWhenAutomationIsNotRead) {
 	addCurve();
-	MemorySerializer legacy;
-	MemorySerializer relative;
-	param.writeToFile(legacy, true);
-	param.writeRelativeToFile(relative);
+	MemorySerializer written;
+	param.writeLayeredToFile(written);
 	MemoryDeserializer reader;
-	reader.bytes = legacy.bytes;
-	CHECK(param.readFromFile(reader, 0) == Error::NONE);
-	reader.bytes = relative.bytes;
-	reader.position = 0;
-	CHECK(param.readRelativeFromFile(reader));
+	reader.bytes = written.bytes;
+	CHECK(param.readLayeredFromFile(reader, 0));
 	CHECK_EQUAL(125, param.getClipValue());
 	CHECK_FALSE(param.isAutomated());
 }
 
-TEST(AutoParamTests, TruncatedRelativeHeaderDoesNotChangeLoadedValue) {
-	MemoryDeserializer reader;
-	reader.bytes = "0x000000000000007D00000000";
-	CHECK_FALSE(param.readRelativeFromFile(reader));
-	CHECK_EQUAL(125, param.getClipValue());
+TEST(AutoParamTests, MalformedLayeredStringDoesNotChangeLoadedValue) {
+	addCurve();
+	for (char const* bytes : {"1:0000", "2:0000007D", "0x0000007D", "1:w00000000"}) {
+		MemoryDeserializer reader;
+		reader.bytes = bytes;
+		CHECK_FALSE(param.readLayeredFromFile(reader, 32));
+		CHECK_EQUAL(125, param.getClipValue());
+		CHECK_EQUAL(2, param.editNodes().getNumElements());
+	}
 }
 
 TEST(AutoParamTests, PresetSaveRetainsSerializedValueWhileAutomationAdvances) {
@@ -752,22 +756,17 @@ TEST(AutoParamTests, SavingSongDoesNotCaptureOrChangePresetBaseline) {
 	CHECK_EQUAL(100, preset);
 }
 
-TEST(BoundParamDataTests, RelativeMetadataSurvivesCableLoadAndClone) {
+TEST(BoundParamDataTests, LayeredStringSurvivesCableLoadAndClone) {
 	original.clipValue.setUnclampedValue(int64_t{INT32_MAX} + 1000);
 	CHECK(original.param.setNodeAtPos(0, INT32_MAX - 30, false) >= 0);
-	MemorySerializer legacy;
-	MemorySerializer relative;
-	original.param.writeToFile(legacy, true);
-	original.param.writeRelativeToFile(relative);
+	MemorySerializer written;
+	original.param.writeLayeredToFile(written);
 	ClipParamValue temporary_scalar;
 	AutoParamData temporary;
 	temporary.bindClipValue(&temporary_scalar);
 	MemoryDeserializer reader;
-	reader.bytes = legacy.bytes;
-	CHECK(temporary.readFromFile(reader, 32) == Error::NONE);
-	reader.bytes = relative.bytes;
-	reader.position = 0;
-	CHECK(temporary.readRelativeFromFile(reader));
+	reader.bytes = written.bytes;
+	CHECK(temporary.readLayeredFromFile(reader, 32));
 	copy.param.cloneFrom(&temporary, true);
 	temporary.deleteAutomationBasicForSetup();
 	CHECK_EQUAL(int64_t{INT32_MAX} + 1000, copy.clipValue.getUnclampedValue());
@@ -798,21 +797,18 @@ TEST(AutoParamTests, PresetSaveSnapshotIndexesMultipleParametersAndKeepsLastWrit
 	CHECK_FALSE(saved.find(first, 64).has_value());
 }
 
-TEST(AutoParamTests, RelativeMetadataRetainsValuesBeyondEndpointDifferences) {
+TEST(AutoParamTests, LayeredStringRetainsValuesBeyondEndpointDifferences) {
 	constexpr int64_t wide = int64_t{1} << 40;
 	clip.setUnclampedValue(wide);
 	CHECK(param.setNodeAtPos(0, 100, false) >= 0);
 	param.editNodes().getElement(0)->offset = -wide;
-	MemorySerializer legacy;
-	MemorySerializer relative;
-	param.writeToFile(legacy, true);
-	param.writeRelativeToFile(relative);
+	MemorySerializer written;
+	param.writeLayeredToFile(written);
+	param.deleteAutomationBasicForSetup();
+	clip.setValue(0);
 	MemoryDeserializer reader;
-	reader.bytes = legacy.bytes;
-	CHECK(param.readFromFile(reader, 32) == Error::NONE);
-	reader.bytes = relative.bytes;
-	reader.position = 0;
-	CHECK(param.readRelativeFromFile(reader));
+	reader.bytes = written.bytes;
+	CHECK(param.readLayeredFromFile(reader, 32));
 	CHECK_EQUAL(wide, param.getUnclampedClipValue());
 	CHECK_EQUAL(-wide, param.editNodes().getElement(0)->offset);
 }
@@ -833,17 +829,17 @@ TEST(AutoParamTests, PackedNodeOffsetsRoundTripAndSaturate) {
 	CHECK_EQUAL(ParamNodeOffset::kMax, static_cast<int64_t>(node.offset));
 }
 
-TEST(AutoParamTests, RelativeMetadataRejectsOffsetsBeyondNodeStorage) {
+TEST(AutoParamTests, LayeredStringStopsAtOffsetsBeyondNodeStorage) {
 	CHECK(param.setNodeAtPos(0, 100, false) >= 0);
-	MemorySerializer relative;
-	param.writeRelativeToFile(relative);
-	// Replace the node's 16-digit offset with a value node storage cannot hold.
-	relative.bytes.replace(relative.bytes.size() - 16, 16, "0100000000000000");
-	param.editNodes().getElement(0)->offset = 7;
+	MemorySerializer written;
+	param.writeLayeredToFile(written);
+	// Replace the node's 8-digit offset with a value node storage cannot hold.
+	written.bytes.replace(written.bytes.size() - 8, 8, "w0100000000000000");
 	MemoryDeserializer reader;
-	reader.bytes = relative.bytes;
-	CHECK(param.readRelativeFromFile(reader));
-	CHECK_EQUAL(7, static_cast<int64_t>(param.editNodes().getElement(0)->offset));
+	reader.bytes = written.bytes;
+	CHECK(param.readLayeredFromFile(reader, 32));
+	CHECK_EQUAL(125, param.getClipValue());
+	CHECK_FALSE(param.isAutomated());
 }
 
 TEST(AutoParamTests, ReconcilingLoadedTempoDoesNotShiftSavedScalarOrNodes) {

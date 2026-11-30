@@ -815,6 +815,10 @@ void GlobalEffectable::writeTagsToFile(Serializer& writer, ParamManager* paramMa
 
 void GlobalEffectable::writeParamAttributesToFile(Serializer& writer, ParamManager* paramManager, bool writeAutomation,
                                                   int32_t* valuesForOverride) {
+	// A song holds the parameters in the tags writeParamTagsToFile() writes.
+	if (writeAutomation) {
+		return;
+	}
 
 	UnpatchedParamSet* unpatchedParams = paramManager->getUnpatchedParamSet();
 
@@ -859,6 +863,10 @@ void GlobalEffectable::writeParamAttributesToFile(Serializer& writer, ParamManag
 
 void GlobalEffectable::writeParamTagsToFile(Serializer& writer, ParamManager* paramManager, bool writeAutomation,
                                             int32_t* valuesForOverride) {
+	if (writeAutomation) {
+		ModControllableAudio::writeParamTagsToFile(writer, paramManager, true);
+		return;
+	}
 
 	UnpatchedParamSet* unpatchedParams = paramManager->getUnpatchedParamSet();
 

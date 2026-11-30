@@ -121,21 +121,18 @@ TEST(MIDIParamVectorTests, SaturatedBackupSurvivesOwnerDestructionAndRebinding) 
 	}
 }
 
-TEST(MIDIParamVectorTests, RelativeMetadataSurvivesLoadAndVectorRelocation) {
+TEST(MIDIParamVectorTests, LayeredStringSurvivesLoadAndVectorRelocation) {
 	auto* entry = params.getOrCreateParamFromCC(74);
 	CHECK(entry);
 	entry->clipValue.setUnclampedValue(int64_t{INT32_MAX} + 1000);
 	CHECK(entry->param.setNodeAtPos(0, INT32_MAX - 30, false) >= 0);
-	MemorySerializer legacy;
-	MemorySerializer relative;
-	entry->param.writeToFile(legacy, true);
-	entry->param.writeRelativeToFile(relative);
+	MemorySerializer written;
+	entry->param.writeLayeredToFile(written);
+	entry->clearAutomation();
+	entry->clipValue.setValue(0);
 	MemoryDeserializer reader;
-	reader.bytes = legacy.bytes;
-	CHECK(entry->readFromFile(reader, 32) == Error::NONE);
-	reader.bytes = relative.bytes;
-	reader.position = 0;
-	CHECK(entry->readRelativeFromFile(reader));
+	reader.bytes = written.bytes;
+	CHECK(entry->param.readLayeredFromFile(reader, 32));
 	for (int cc = 255; cc >= 0; --cc) {
 		CHECK(params.getOrCreateParamFromCC(cc));
 	}

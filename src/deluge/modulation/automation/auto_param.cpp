@@ -2142,9 +2142,9 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 				resetNode = nodes.getElement(resetI);
 				resetNode->pos = resetPos;
 				resetNode->interpolated = previousNodeInterpolated;
+				resetNode->offset = start_offset;
 			}
-
-			resetNode->offset = start_offset;
+			// A node already there is outside the paste, so it keeps its own value.
 		}
 
 		// If the final node does not match the value at the end position, we need to insert a node.
@@ -2173,9 +2173,9 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 				resetNode = nodes.getElement(resetI);
 				resetNode->pos = resetPos;
 				resetNode->interpolated = finalNode.interpolated;
+				resetNode->offset = end_offset;
 			}
-
-			resetNode->offset = end_offset;
+			// A node already there is outside the paste, so it keeps its own value.
 		}
 	}
 

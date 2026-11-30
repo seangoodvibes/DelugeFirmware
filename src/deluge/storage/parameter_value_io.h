@@ -29,3 +29,15 @@ void readParameterValueObject(Deserializer& reader, const char* tag, Store store
 	readParameterObject(reader, tag,
 	                    [&](uint32_t id, Deserializer& value) { store(id, value.readTagOrAttributeValueInt()); });
 }
+
+// A table of parameters keyed by name. The callback gets each name, which it must use before reading the value.
+template <typename Store>
+void readNamedParameterObject(Deserializer& reader, const char* tag, Store store) {
+	reader.match('{');
+	const char* name = nullptr;
+	while (*(name = reader.readNextTagOrAttributeName()) != 0) {
+		store(name, reader);
+		reader.exitTag(name);
+	}
+	reader.exitTag(tag, true);
+}

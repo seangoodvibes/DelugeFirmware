@@ -1,0 +1,188 @@
+#include "CppUTest/TestHarness.h"
+#include "modulation/automation/auto_param_snapshot.h"
+#include "modulation/midi/midi_param.h"
+#include "modulation/midi/midi_param_collection.h"
+#include "modulation/params/param_manager.h"
+#include "modulation/params/param_set.h"
+#include "storage/storage_manager.h"
+#include <cstring>
+#include <functional>
+#include <string>
+
+namespace {
+// Records what's written, and lets a test change parameters at a chosen point during the write, as playback and MIDI
+// input may when writing services the SD card.
+class ScriptedSerializer final : public Serializer {
+public:
+	std::string bytes;
+	std::function<void(char const*)> on_name;
+	std::function<void()> on_write;
+	Error reported = Error::NONE;
+
+	void writeAttribute(char const* name, int32_t number, bool /*onNewLine*/) override {
+		named(name);
+		bytes += std::string(" ") + name + "=" + std::to_string(number);
+	}
+	void writeAttribute(char const* name, char const* value, bool /*onNewLine*/) override {
+		named(name);
+		bytes += std::string(" ") + name + "=" + value;
+	}
+	void writeAttributeHex(char const* name, int32_t number, int32_t /*numChars*/, bool /*onNewLine*/) override {
+		writeAttribute(name, number, false);
+	}
+	void writeAttributeHexBytes(char const* name, uint8_t* /*data*/, int32_t numBytes, bool /*onNewLine*/) override {
+		writeAttribute(name, numBytes, false);
+	}
+	void writeTagNameAndSeperator(char const* tag) override {
+		named(tag);
+		bytes += std::string(" ") + tag + ":";
+	}
+	void writeTag(char const* tag, int32_t number, bool /*box*/) override {
+		named(tag);
+		bytes += std::string(" <") + tag + ">" + std::to_string(number);
+	}
+	void writeTag(char const* tag, char const* contents, bool /*box*/, bool /*quote*/) override {
+		named(tag);
+		bytes += std::string(" <") + tag + ">" + contents;
+	}
+	void writeOpeningTag(char const* tag, bool /*startNewLineAfter*/, bool /*box*/) override {
+		named(tag);
+		bytes += std::string(" <") + tag + ">";
+	}
+	void writeOpeningTagBeginning(char const* tag, bool /*box*/, bool /*newLineBefore*/) override {
+		named(tag);
+		bytes += std::string(" <") + tag;
+	}
+	void writeOpeningTagEnd(bool /*startNewLineAfter*/) override { bytes += ">"; }
+	void closeTag(bool /*box*/) override { bytes += "/>"; }
+	void writeClosingTag(char const* tag, bool /*shouldPrintIndents*/, bool /*box*/) override {
+		bytes += std::string(" </") + tag + ">";
+	}
+	void writeArrayStart(char const* tag, bool /*startNewLineAfter*/, bool /*box*/) override { named(tag); }
+	void writeArrayEnding(char const* /*tag*/, bool /*shouldPrintIndents*/, bool /*box*/) override {}
+	void printIndents() override {}
+	void insertCommaIfNeeded() override {}
+	void write(char const* output) override {
+		bytes += output;
+		if (on_write) {
+			on_write();
+		}
+	}
+	Error closeFileAfterWriting(char const* /*path*/, char const* /*beginningString*/,
+	                            char const* /*endString*/) override {
+		return Error::NONE;
+	}
+	void reset() override {}
+	void reportError(Error error) override { reported = error; }
+
+private:
+	void named(char const* name) {
+		if (on_name) {
+			on_name(name);
+		}
+	}
+};
+
+size_t occurrences(std::string const& text, std::string const& part) {
+	size_t count = 0;
+	for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) {
+		++count;
+	}
+	return count;
+}
+} // namespace
+
+// CppUTest macros generate owning factories, static registration, and assertion
+// branches. These diagnostics describe framework expansion rather than test logic.
+// NOLINTBEGIN(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
+TEST_GROUP(ParameterSaveTests){};
+
+TEST(ParameterSaveTests, MidiCurveEditedDuringSaveIsWrittenFromOneCopy) {
+	ParamManager manager;
+	CHECK(manager.setupMIDI() == Error::NONE);
+	auto* midi = manager.getMIDIParamCollection();
+	auto* entry = midi->params.getOrCreateParamFromCC(74);
+	CHECK(entry != nullptr);
+	CHECK(entry->param.setNodeAtPos(0, 40, false) >= 0);
+	CHECK(entry->param.setNodeAtPos(16, 80, true) >= 0);
+	ScriptedSerializer expected;
+	midi->writeToFile(expected);
+
+	// Change the ramp to a step once the entry's write has begun.
+	ScriptedSerializer written;
+	written.on_name = [&](char const* name) {
+		if (strcmp(name, "valueLayered") == 0) {
+			CHECK(midi->params.getParamFromCC(74)->param.setNodeAtPos(16, 64, false) >= 0);
+		}
+	};
+	midi->writeToFile(written);
+	STRCMP_EQUAL(expected.bytes.c_str(), written.bytes.c_str());
+	CHECK(written.reported == Error::NONE);
+}
+
+TEST(ParameterSaveTests, MidiCCAddedDuringSaveIsCreatedAndEachCCIsWrittenOnce) {
+	ParamManager manager;
+	CHECK(manager.setupMIDI() == Error::NONE);
+	auto* midi = manager.getMIDIParamCollection();
+	CHECK(midi->params.getOrCreateParamFromCC(74) != nullptr);
+	ScriptedSerializer written;
+	bool added = false;
+	written.on_name = [&](char const* name) {
+		if (!added && strcmp(name, "valueLayered") == 0) {
+			added = true;
+			// One CC below and one above the entry being written; the first moves it.
+			CHECK(midi->params.getOrCreateParamFromCC(10) != nullptr);
+			CHECK(midi->params.getOrCreateParamFromCC(75) != nullptr);
+		}
+	};
+	midi->writeToFile(written);
+	CHECK(added);
+	CHECK_EQUAL(3, midi->params.getNumElements());
+	CHECK_EQUAL(1, occurrences(written.bytes, "<cc>74"));
+	CHECK_EQUAL(1, occurrences(written.bytes, "<cc>75"));
+}
+
+TEST(ParameterSaveTests, ExpressionAutomationStartedDuringSaveIsWrittenFromOneCopy) {
+	ParamManager manager;
+	CHECK(manager.setupWithPatching() == Error::NONE);
+	CHECK(manager.ensureExpressionParamSetExists());
+	auto* expression = manager.getExpressionParamSet();
+	expression->getClipValueStorage(0)->setValue(10);
+	ScriptedSerializer expected;
+	CHECK(expression->writeToFile(expected, false));
+
+	// Automation starts once the pitch bend has been chosen to write.
+	ScriptedSerializer written;
+	written.on_name = [&](char const* name) {
+		if (strcmp(name, "pitchBendLayered") == 0) {
+			CHECK(expression->params[0].setNodeAtPos(0, 80, false) >= 0);
+		}
+	};
+	CHECK(expression->writeToFile(written, false));
+	STRCMP_EQUAL(expected.bytes.c_str(), written.bytes.c_str());
+	CHECK(expression->params[0].isAutomated());
+}
+
+TEST(ParameterSaveTests, LayeredStringIsWrittenFromOneCopyWhileTheParameterChanges) {
+	ParamManager manager;
+	CHECK(manager.setupWithPatching() == Error::NONE);
+	auto* unpatched = manager.getUnpatchedParamSet();
+	unpatched->getClipValueStorage(0)->setValue(10);
+	CHECK(unpatched->params[0].setNodeAtPos(0, 40, false) >= 0);
+	CHECK(unpatched->params[0].setNodeAtPos(16, 80, true) >= 0);
+	ScriptedSerializer expected;
+	unpatched->params[0].writeLayeredToFile(expected);
+
+	AutoParamSnapshot copy;
+	CHECK(copy.take(unpatched->params[0], unpatched->getClipValueStorage(0)));
+	ScriptedSerializer written;
+	written.on_write = [&] {
+		// Each write can run playback and MIDI input.
+		CHECK(unpatched->params[0].setNodeAtPos(16, 64, false) >= 0);
+		CHECK(unpatched->params[0].setNodeAtPos(24, 20, true) >= 0);
+		unpatched->getClipValueStorage(0)->setValue(20);
+	};
+	copy.param().writeLayeredToFile(written);
+	STRCMP_EQUAL(expected.bytes.c_str(), written.bytes.c_str());
+}
+// NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

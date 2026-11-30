@@ -4376,6 +4376,13 @@ bool Sound::readParamTagFromFile(Deserializer& reader, char const* tagName, Para
 }
 
 PLACE_SDRAM_TEXT void Sound::writeParamsToFile(Serializer& writer, ParamManager* paramManager, bool writeAutomation) {
+	// A song holds the parameters in the tags ModControllableAudio::writeParamTagsToFile() writes.
+	if (writeAutomation) {
+		writer.writeOpeningTagEnd();
+		paramManager->getPatchCableSet()->writePatchCablesToFile(writer, true);
+		ModControllableAudio::writeParamTagsToFile(writer, paramManager, true);
+		return;
+	}
 
 	PatchedParamSet* patchedParams = paramManager->getPatchedParamSet();
 	UnpatchedParamSet* unpatchedParams = paramManager->getUnpatchedParamSet();

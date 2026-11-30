@@ -120,6 +120,8 @@ protected:
 	int32_t fileTotalBytesWritten;
 	bool fileAccessFailedDuringWrite;
 	// An error reported while writing, which closing the file returns once the file is closed.
+	// Kept with the other writer state its serializers use.
+	// NOLINTNEXTLINE(cppcoreguidelines-non-private-member-variables-in-classes)
 	Error reportedError = Error::NONE;
 };
 

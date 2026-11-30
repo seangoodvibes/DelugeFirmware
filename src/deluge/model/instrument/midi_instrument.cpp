@@ -761,9 +761,6 @@ Error MIDIInstrument::readMIDIParamFromFile(Deserializer& reader, int32_t readAu
 
 	char const* tagName;
 	int32_t cc = CC_NUMBER_NONE;
-	int32_t clip_value = 0;
-	bool has_clip_value = false;
-	bool has_relative_value = false;
 	while (*(tagName = reader.readNextTagOrAttributeName())) {
 		if (!strcmp(tagName, "cc")) {
 			char const* contents = reader.readTagOrAttributeValue();
@@ -786,20 +783,6 @@ Error MIDIInstrument::readMIDIParamFromFile(Deserializer& reader, int32_t readAu
 
 			reader.exitTag("cc");
 		}
-		else if (strcmp(tagName, "clipValue") == 0) {
-			clip_value = reader.readTagOrAttributeValueInt();
-			has_clip_value = true;
-			reader.exitTag("clipValue");
-		}
-		else if (strcmp(tagName, "relativeValue") == 0) {
-			if (midiParamCollection != nullptr) {
-				auto* entry = midiParamCollection->params.getParamFromCC(cc);
-				if (entry != nullptr) {
-					has_relative_value = entry->readRelativeFromFile(reader);
-				}
-			}
-			reader.exitTag("relativeValue");
-		}
 		else if (!strcmp(tagName, "value")) {
 			if (cc != CC_NUMBER_NONE && midiParamCollection) {
 
@@ -820,12 +803,6 @@ Error MIDIInstrument::readMIDIParamFromFile(Deserializer& reader, int32_t readAu
 		}
 	}
 
-	if (has_clip_value && !has_relative_value && (midiParamCollection != nullptr)) {
-		auto* entry = midiParamCollection->params.getParamFromCC(cc);
-		if ((entry != nullptr) && entry->param.isAutomated()) {
-			entry->param.setClipValueKeepingCurve(clip_value);
-		}
-	}
 	if (getCC) {
 		*getCC = cc;
 	}

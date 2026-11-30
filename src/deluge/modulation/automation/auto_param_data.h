@@ -169,8 +169,10 @@ public:
 	int32_t getNodeValue(const ParamNode* node) const;
 	void setNodeValue(ParamNode* node, int32_t value);
 	void setClipValueKeepingCurve(int32_t value);
-	void writeRelativeToFile(Serializer& writer) const;
-	bool readRelativeFromFile(Deserializer& reader);
+	// A song's parameter string, which holds all of the parameter's saved state. Reading returns false if the
+	// string isn't one, leaving the parameter as it was.
+	void writeLayeredToFile(Serializer& writer) const;
+	bool readLayeredFromFile(Deserializer& reader, int32_t readAutomationUpToPos);
 	void clearAutomationOffset() {
 		if (nodes.get() != nullptr) {
 			nodes.get()->value.setOffsetForBase(0, getNodeBase());

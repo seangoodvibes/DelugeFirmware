@@ -38,6 +38,7 @@
 #include "model/note/note_row.h"
 #include "model/song/clip_iterators.h"
 #include "model/song/song.h"
+#include "modulation/automation/auto_param_snapshot.h"
 #include "modulation/knob.h"
 #include "modulation/params/param_set.h"
 #include "modulation/patch/patch_cable_set.h"
@@ -131,33 +132,97 @@ PLACE_SDRAM_TEXT void detachPresetValues(ParamManager* manager) {
 	}
 }
 
-// Baselines are independent of the legacy effective-value attributes. Older
-// firmware can skip these tags and still load the same audible parameter values.
-PLACE_SDRAM_TEXT void writePresetValues(Serializer& writer, const char* tag, const int32_t* values, int32_t count) {
+// A song writes an output's baselines keyed by name, in decimal. Each fixed parameter has one.
+template <size_t N>
+PLACE_SDRAM_TEXT void writePresetParams(Serializer& writer, const char* tag, params::Kind kind,
+                                        const std::array<int32_t, N>& values, const std::bitset<N>& known) {
+	if (known.none()) {
+		return;
+	}
+	params::ParamType first = kind == params::Kind::PATCHED ? 0 : params::UNPATCHED_START;
 	writer.writeOpeningTagBeginning(tag);
-	for (int32_t i = 0; i < count; ++i) {
-		std::array<char, 16> name_storage{};
-		char* name = name_storage.data();
-		name[0] = 'p';
-		std::to_chars(name + 1, name + name_storage.size() - 1, i);
-		writer.writeAttribute(name, values[i]);
+	for (size_t p = 0; p < N; ++p) {
+		char const* name = params::paramKeyForFile(kind, first + p);
+		if (known[p] && strcmp(name, "none") != 0) {
+			writer.writeAttribute(name, values[p]);
+		}
 	}
 	writer.closeTag();
 }
 
-PLACE_SDRAM_TEXT bool readPresetValues(Deserializer& reader, const char* tag, int32_t* values, int32_t count) {
-	int32_t entries = 0;
-	std::array<bool, params::kNumParams + params::kMaxNumUnpatchedParams> seen{};
-	readParameterValueObject(reader, tag, [&](uint32_t id, int32_t value) {
-		if (std::cmp_less(id, count)) {
-			values[id] = value;
-			if (!seen[id]) {
-				seen[id] = true;
-				++entries;
-			}
+template <size_t N>
+PLACE_SDRAM_TEXT void readPresetParams(Deserializer& reader, const char* tag, params::Kind kind,
+                                       std::array<int32_t, N>* values, std::bitset<N>* known) {
+	params::ParamType first = kind == params::Kind::PATCHED ? 0 : params::UNPATCHED_START;
+	if (known != nullptr) {
+		known->reset();
+	}
+	readNamedParameterObject(reader, tag, [&](char const* name, Deserializer& value) {
+		params::ParamType id = params::fileKeyToParam(kind, name);
+		auto p = static_cast<size_t>(id - first);
+		if (known != nullptr && id != util::to_underlying(params::GLOBAL_NONE) && id >= first && p < N) {
+			(*values)[p] = value.readTagOrAttributeValueInt();
+			known->set(p);
 		}
 	});
-	return entries == count;
+}
+
+// A patch route's baseline name: its destination, then its sources from the nearest to the destination. A route has a
+// baseline only if the preset has it.
+std::array<char, 80> patchRouteKey(uint32_t id) {
+	std::array<char, 80> key{};
+	ParamDescriptor route(static_cast<int32_t>(id));
+	std::array<char const*, 3> parts{
+	    params::paramNameForFile(params::Kind::UNPATCHED_SOUND, route.getJustTheParam()),
+	    sourceToString(route.getTopLevelSource()),
+	    route.hasSecondSource() ? sourceToString(route.getSecondSourceFromTop()) : nullptr,
+	};
+	size_t length = 0;
+	for (char const* part : parts) {
+		size_t part_length = (part != nullptr) ? strlen(part) : 0;
+		if (part_length == 0 || length + part_length + 2 > key.size()) {
+			break;
+		}
+		if (length != 0) {
+			key[length++] = '.';
+		}
+		memcpy(&key[length], part, part_length);
+		length += part_length;
+	}
+	return key;
+}
+
+// The route a name from patchRouteKey() names, or 0, which names none.
+uint32_t patchRouteFromKey(char const* name) {
+	std::array<char, 80> key{};
+	size_t length = strlen(name);
+	if (length >= key.size()) {
+		return 0;
+	}
+	memcpy(key.data(), name, length);
+	std::array<char*, 3> parts{key.data(), nullptr, nullptr};
+	size_t num_parts = 1;
+	for (size_t i = 0; i < length; ++i) {
+		if (key[i] == '.') {
+			if (num_parts == parts.size()) {
+				return 0;
+			}
+			key[i] = 0;
+			parts[num_parts++] = &key[i + 1];
+		}
+	}
+	if (num_parts < 2) {
+		return 0;
+	}
+	params::ParamType param = params::fileStringToParam(params::Kind::UNPATCHED_SOUND, parts[0], true);
+	ParamDescriptor route{};
+	if (num_parts == 2) {
+		route.setToHaveParamAndSource(param, stringToSource(parts[1]));
+	}
+	else {
+		route.setToHaveParamAndTwoSources(param, stringToSource(parts[1]), stringToSource(parts[2]));
+	}
+	return PatchCableSet::isValidParamId(route.data) ? route.data : 0;
 }
 } // namespace
 
@@ -173,7 +238,10 @@ bool ModControllableAudio::isBoundToPresetValues(ParamManager* manager) {
 		bool patched = kind == params::Kind::PATCHED;
 		if (patched || kind == params::Kind::UNPATCHED_SOUND || kind == params::Kind::UNPATCHED_GLOBAL) {
 			const int32_t* baseline = patched ? presets_->patched.data() : presets_->unpatched.data();
-			bool initialized = patched ? presets_->hasPatched : presets_->hasUnpatched;
+			size_t count = summary->paramCollection != nullptr
+			                   ? static_cast<size_t>(static_cast<ParamSet*>(summary->paramCollection)->getNumParams())
+			                   : 0;
+			bool initialized = (patched ? presets_->patchedKnown.count() : presets_->unpatchedKnown.count()) >= count;
 			auto* scalar = summary->paramCollection->getClipValueStorage(0);
 			return initialized && scalar != nullptr && scalar->isBoundTo(baseline);
 		}
@@ -215,12 +283,22 @@ PLACE_SDRAM_TEXT void ModControllableAudio::bindPresetValues(ParamManager* manag
 		}
 		auto* set = static_cast<ParamSet*>(summary->paramCollection);
 		int32_t* baseline = patched ? presets->patched.data() : presets->unpatched.data();
-		bool& initialized = patched ? presets->hasPatched : presets->hasUnpatched;
-		if (!initialized) {
-			for (int32_t p = 0; p < set->getNumParams(); ++p) {
+		// A parameter without a saved baseline, as in a song saved before baselines were, takes its value here.
+		bool captured = false;
+		for (int32_t p = 0; p < set->getNumParams(); ++p) {
+			bool known = patched ? presets->patchedKnown.test(p) : presets->unpatchedKnown.test(p);
+			if (!known) {
 				baseline[p] = set->getClipValue(p);
+				if (patched) {
+					presets->patchedKnown.set(p);
+				}
+				else {
+					presets->unpatchedKnown.set(p);
+				}
+				captured = true;
 			}
-			initialized = true;
+		}
+		if (captured) {
 			// Clips may already be bound to the baselines just filled. Otherwise rebinding changes a value
 			// only where its binding changes, which records the change itself, so a clip launch does not
 			// invalidate every resolved value.
@@ -629,25 +707,22 @@ void ModControllableAudio::writeAttributesToFile(Serializer& writer) {
 }
 
 PLACE_SDRAM_TEXT void ModControllableAudio::writeTagsToFile(Serializer& writer, bool savingSong) {
-	if (savingSong && presets_ != nullptr && presets_->hasPatchCables) {
-		writer.writeOpeningTagBeginning("presetPatchCableValues");
-		for (int32_t c = 0; c < presets_->patchCables.count; ++c) {
-			std::array<char, 16> name_storage{};
-			char* name = name_storage.data();
-			name[0] = 'p';
-			std::to_chars(name + 1, name + name_storage.size() - 1, presets_->patchCables.entries[c].id);
-			writer.writeAttribute(name, presets_->patchCables.entries[c].value);
+	if (savingSong && presets_ != nullptr) {
+		if (presets_->hasPatchCables) {
+			writer.writeOpeningTagBeginning("presetPatchCables");
+			for (int32_t c = 0; c < presets_->patchCables.count; ++c) {
+				const auto& entry = presets_->patchCables.entries[c];
+				std::array<char, 80> key = patchRouteKey(entry.id);
+				if (key[0] != 0) {
+					writer.writeAttribute(key.data(), entry.value);
+				}
+			}
+			writer.closeTag();
 		}
-		writer.closeTag();
-	}
-
-	if (savingSong && presets_ != nullptr && presets_->hasPatched) {
-		writePresetValues(writer, "presetPatchedValues", presets_->patched.data(),
-		                  static_cast<int32_t>(presets_->patched.size()));
-	}
-	if (savingSong && presets_ != nullptr && presets_->hasUnpatched) {
-		writePresetValues(writer, "presetUnpatchedValues", presets_->unpatched.data(),
-		                  static_cast<int32_t>(presets_->unpatched.size()));
+		writePresetParams(writer, "presetPatchedParams", params::Kind::PATCHED, presets_->patched,
+		                  presets_->patchedKnown);
+		writePresetParams(writer, "presetUnpatchedParams", unpatchedParamKind_, presets_->unpatched,
+		                  presets_->unpatchedKnown);
 	}
 	// Delay
 	writer.writeOpeningTagBeginning("delay");
@@ -722,6 +797,10 @@ PLACE_SDRAM_TEXT void ModControllableAudio::writeTagsToFile(Serializer& writer, 
 
 void ModControllableAudio::writeParamAttributesToFile(Serializer& writer, ParamManager* paramManager,
                                                       bool writeAutomation, int32_t* valuesForOverride) {
+	// A song holds the parameters in the tags writeParamTagsToFile() writes.
+	if (writeAutomation) {
+		return;
+	}
 	UnpatchedParamSet* unpatchedParams = paramManager->getUnpatchedParamSet();
 
 	unpatchedParams->writeParamAsAttribute(writer, "stutterRate", params::UNPATCHED_STUTTER_RATE, writeAutomation,
@@ -767,92 +846,88 @@ void ModControllableAudio::writeParamAttributesToFile(Serializer& writer, ParamM
 	                                       writeAutomation);
 }
 
-// Writes the clip values of automated parameters, which their current values can't recover, and
-// relative values wherever the legacy absolute attributes can't represent them.
+// A song holds a fixed collection's parameters in one tag, keyed by name. Each one's string holds its whole state.
 PLACE_SDRAM_TEXT void ModControllableAudio::writeLayeredParamTags(Serializer& writer, ParamManager* paramManager) {
 	for (auto* summary = paramManager->summaries; summary->paramCollection != nullptr; ++summary) {
 		auto kind = summary->paramCollection->getParamKind();
-		if (kind != params::Kind::PATCHED && kind != params::Kind::UNPATCHED_SOUND
-		    && kind != params::Kind::UNPATCHED_GLOBAL) {
+		bool patched = kind == params::Kind::PATCHED;
+		if (!patched && kind != params::Kind::UNPATCHED_SOUND && kind != params::Kind::UNPATCHED_GLOBAL) {
 			continue;
 		}
 		auto* set = static_cast<ParamSet*>(summary->paramCollection);
-		writer.writeOpeningTagBeginning(kind == params::Kind::PATCHED ? "clipPatchedValues" : "clipUnpatchedValues");
+		params::ParamType first = patched ? 0 : params::UNPATCHED_START;
+		writer.writeOpeningTagBeginning(patched ? "layeredPatchedParams" : "layeredUnpatchedParams");
 		for (int32_t p = 0; p < set->getNumParams(); ++p) {
-			if (set->params[p].isAutomated()) {
-				std::array<char, 16> name_storage{};
-				char* name = name_storage.data();
-				name[0] = 'p';
-				std::to_chars(name + 1, name + name_storage.size() - 1, p);
-				writer.writeAttribute(name, set->getClipValue(p));
-			}
-		}
-		writer.closeTag();
-		writer.writeOpeningTagBeginning(kind == params::Kind::PATCHED ? "relativePatchedValues"
-		                                                              : "relativeUnpatchedValues");
-		for (int32_t p = 0; p < set->getNumParams(); ++p) {
-			auto& param = set->params[p];
-			if (!param.isAutomated() && param.getUnclampedClipValue() == set->getClipValue(p)) {
+			char const* name = params::paramKeyForFile(kind, first + p);
+			if (strcmp(name, "none") == 0) {
 				continue;
 			}
-			std::array<char, 16> name{};
-			name.front() = 'p';
-			std::to_chars(name.data() + 1, name.data() + name.size() - 1, p);
+			// Copy each parameter just before writing it: writing can run playback and MIDI input, which may change
+			// it.
+			AutoParamSnapshot copy;
+			if (!copy.take(set->params[p], set->getClipValueStorage(p))) {
+				// The copy then has no curve. Fail the save.
+				writer.reportError(Error::INSUFFICIENT_RAM);
+			}
 			writer.insertCommaIfNeeded();
 			writer.write("\n");
 			writer.printIndents();
-			writer.writeTagNameAndSeperator(name.data());
+			writer.writeTagNameAndSeperator(name);
 			writer.write("\"");
-			param.writeRelativeToFile(writer);
+			copy.param().writeLayeredToFile(writer);
 			writer.write("\"");
 		}
 		writer.closeTag();
 	}
 }
 
-// Read the tags written by writeLayeredParamTags(). Each returns whether tagName was its tag.
-PLACE_SDRAM_TEXT bool ModControllableAudio::readRelativeParamTag(Deserializer& reader, char const* tagName,
-                                                                 ParamManagerForTimeline* paramManager) {
-	ParamSet* unpatched_params = paramManager->getUnpatchedParamSet();
-	if (strcmp(tagName, "relativePatchedValues") == 0 || strcmp(tagName, "relativeUnpatchedValues") == 0) {
-		bool patched = strcmp(tagName, "relativePatchedValues") == 0;
-		ParamSet* set = unpatched_params;
-		if (patched) {
-			set = paramManager->getExpressionParamSetOffset() >= 3 ? paramManager->getPatchedParamSet() : nullptr;
-		}
-		readParameterObject(reader, patched ? "relativePatchedValues" : "relativeUnpatchedValues",
-		                    [&](uint32_t id, Deserializer& value) {
-			                    if (set != nullptr && std::cmp_less(id, set->getNumParams())) {
-				                    set->params[id].readRelativeFromFile(value);
-			                    }
-		                    });
-		return true;
+// Reads a tag written by writeLayeredParamTags(). Returns whether tagName was one.
+PLACE_SDRAM_TEXT bool ModControllableAudio::readLayeredParamTag(Deserializer& reader, char const* tagName,
+                                                                ParamManagerForTimeline* paramManager,
+                                                                int32_t readAutomationUpToPos) {
+	bool patched = strcmp(tagName, "layeredPatchedParams") == 0;
+	if (!patched && strcmp(tagName, "layeredUnpatchedParams") != 0) {
+		return false;
 	}
-	return false;
-}
-
-PLACE_SDRAM_TEXT bool ModControllableAudio::readClipParamTag(Deserializer& reader, char const* tagName,
-                                                             ParamManagerForTimeline* paramManager) {
-	ParamSet* unpatched_params = paramManager->getUnpatchedParamSet();
-	if ((strcmp(tagName, "clipPatchedValues") == 0) || (strcmp(tagName, "clipUnpatchedValues") == 0)) {
-		bool patched = strcmp(tagName, "clipPatchedValues") == 0;
-		ParamSet* set = unpatched_params;
-		if (patched) {
-			set = paramManager->getExpressionParamSetOffset() >= 3 ? paramManager->getPatchedParamSet() : nullptr;
-		}
-		readParameterValueObject(
-		    reader, patched ? "clipPatchedValues" : "clipUnpatchedValues", [&](uint32_t id, int32_t value) {
-			    if (set != nullptr && std::cmp_less(id, set->getNumParams()) && set->params[id].isAutomated()) {
-				    set->params[id].setClipValueKeepingCurve(value);
-			    }
-		    });
-		return true;
+	ParamCollectionSummary* summary = paramManager->getUnpatchedParamSetSummary();
+	if (patched) {
+		summary =
+		    paramManager->getExpressionParamSetOffset() >= 3 ? paramManager->getPatchedParamSetSummary() : nullptr;
 	}
-	return false;
+	auto* set = (summary != nullptr) ? static_cast<ParamSet*>(summary->paramCollection) : nullptr;
+	readNamedParameterObject(reader, patched ? "layeredPatchedParams" : "layeredUnpatchedParams",
+	                         [&](char const* name, Deserializer& value) {
+		                         if (set == nullptr) {
+			                         return;
+		                         }
+		                         auto kind = set->getParamKind();
+		                         params::ParamType id = util::to_underlying(params::GLOBAL_NONE);
+		                         if (kind == params::Kind::PATCHED || kind == params::Kind::UNPATCHED_SOUND
+		                             || kind == params::Kind::UNPATCHED_GLOBAL) {
+			                         id = params::fileKeyToParam(kind, name);
+		                         }
+		                         else {
+			                         // A set whose owner hasn't named its kind yet. A name belongs to one kind only.
+			                         id = params::fileKeyToParam(params::Kind::UNPATCHED_SOUND, name);
+			                         if (id == util::to_underlying(params::GLOBAL_NONE)) {
+				                         id = params::fileKeyToParam(params::Kind::UNPATCHED_GLOBAL, name);
+			                         }
+		                         }
+		                         int32_t p = patched ? id : id - params::UNPATCHED_START;
+		                         if (id != util::to_underlying(params::GLOBAL_NONE) && p >= 0
+		                             && p < set->getNumParams()) {
+			                         set->readLayeredParam(value, summary, p, readAutomationUpToPos);
+		                         }
+	                         });
+	return true;
 }
 
 PLACE_SDRAM_TEXT void ModControllableAudio::writeParamTagsToFile(Serializer& writer, ParamManager* paramManager,
                                                                  bool writeAutomation, int32_t* valuesForOverride) {
+	if (writeAutomation) {
+		writeLayeredParamTags(writer, paramManager);
+		return;
+	}
 	UnpatchedParamSet* unpatchedParams = paramManager->getUnpatchedParamSet();
 
 	writer.writeOpeningTagBeginning("equalizer");
@@ -865,9 +940,6 @@ PLACE_SDRAM_TEXT void ModControllableAudio::writeParamTagsToFile(Serializer& wri
 	unpatchedParams->writeParamAsAttribute(writer, "trebleFrequency", params::UNPATCHED_TREBLE_FREQ, writeAutomation,
 	                                       false, valuesForOverride);
 	writer.closeTag();
-	if (writeAutomation) {
-		writeLayeredParamTags(writer, paramManager);
-	}
 }
 
 PLACE_SDRAM_TEXT bool ModControllableAudio::readParamTagFromFile(Deserializer& reader, char const* tagName,
@@ -876,7 +948,7 @@ PLACE_SDRAM_TEXT bool ModControllableAudio::readParamTagFromFile(Deserializer& r
 	ParamCollectionSummary* unpatchedParamsSummary = paramManager->getUnpatchedParamSetSummary();
 	UnpatchedParamSet* unpatchedParams = (UnpatchedParamSet*)unpatchedParamsSummary->paramCollection;
 
-	if (readRelativeParamTag(reader, tagName, paramManager) || readClipParamTag(reader, tagName, paramManager)) {
+	if (readLayeredParamTag(reader, tagName, paramManager, readAutomationUpToPos)) {
 		return true;
 	}
 
@@ -1046,15 +1118,17 @@ Error ModControllableAudio::readTagFromFile(Deserializer& reader, char const* ta
 
 	int32_t p;
 
-	if (strcmp(tagName, "presetPatchCableValues") == 0) {
+	if (strcmp(tagName, "presetPatchCables") == 0) {
 		PresetValues* presets = ensurePresets();
 		if (presets != nullptr) {
 			presets->patchCables.count = 0;
 		}
-		readParameterValueObject(reader, "presetPatchCableValues", [&](uint32_t id, int32_t value) {
-			if (presets != nullptr && presets->patchCables.count < kMaxNumPatchCables
-			    && PatchCableSet::isValidParamId(id)) {
-				presets->patchCables.entries.at(presets->patchCables.count++) = {.id = id, .value = value};
+		// A route the preset doesn't have has no baseline, which reads as zero.
+		readNamedParameterObject(reader, "presetPatchCables", [&](char const* name, Deserializer& value) {
+			uint32_t id = patchRouteFromKey(name);
+			if (presets != nullptr && id != 0 && presets->patchCables.count < kMaxNumPatchCables) {
+				presets->patchCables.entries.at(presets->patchCables.count++) = {
+				    .id = id, .value = value.readTagOrAttributeValueInt()};
 			}
 		});
 		if (presets != nullptr) {
@@ -1063,26 +1137,18 @@ Error ModControllableAudio::readTagFromFile(Deserializer& reader, char const* ta
 		parameterBaselinesChanged();
 		return Error::NONE;
 	}
-	if (strcmp(tagName, "presetPatchedValues") == 0) {
+	if (strcmp(tagName, "presetPatchedParams") == 0 || strcmp(tagName, "presetUnpatchedParams") == 0) {
+		bool patched = strcmp(tagName, "presetPatchedParams") == 0;
 		PresetValues* presets = ensurePresets();
-		std::array<int32_t, params::kNumParams> discard{};
-		bool complete = readPresetValues(reader, "presetPatchedValues",
-		                                 presets != nullptr ? presets->patched.data() : discard.data(),
-		                                 static_cast<int32_t>(discard.size()));
-		if (presets != nullptr) {
-			presets->hasPatched = complete;
+		if (patched) {
+			readPresetParams(reader, "presetPatchedParams", params::Kind::PATCHED,
+			                 presets != nullptr ? &presets->patched : nullptr,
+			                 presets != nullptr ? &presets->patchedKnown : nullptr);
 		}
-		parameterBaselinesChanged();
-		return Error::NONE;
-	}
-	if (strcmp(tagName, "presetUnpatchedValues") == 0) {
-		PresetValues* presets = ensurePresets();
-		std::array<int32_t, params::kMaxNumUnpatchedParams> discard{};
-		bool complete = readPresetValues(reader, "presetUnpatchedValues",
-		                                 presets != nullptr ? presets->unpatched.data() : discard.data(),
-		                                 static_cast<int32_t>(discard.size()));
-		if (presets != nullptr) {
-			presets->hasUnpatched = complete;
+		else {
+			readPresetParams(reader, "presetUnpatchedParams", unpatchedParamKind_,
+			                 presets != nullptr ? &presets->unpatched : nullptr,
+			                 presets != nullptr ? &presets->unpatchedKnown : nullptr);
 		}
 		parameterBaselinesChanged();
 		return Error::NONE;

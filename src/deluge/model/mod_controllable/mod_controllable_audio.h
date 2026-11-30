@@ -34,6 +34,7 @@
 #include "modulation/params/param_descriptor.h"
 #include "modulation/params/param_set.h"
 #include "modulation/sidechain/sidechain.h"
+#include <bitset>
 
 class Clip;
 class Knob;
@@ -65,15 +66,16 @@ private:
 		PatchCablePresetValues patchCables;
 		std::array<int32_t, deluge::modulation::params::kNumParams> patched{};
 		std::array<int32_t, deluge::modulation::params::kMaxNumUnpatchedParams> unpatched{};
+		// Which fixed baselines are known: read from a song, or captured from the first clip bound to them.
+		std::bitset<deluge::modulation::params::kNumParams> patchedKnown;
+		std::bitset<deluge::modulation::params::kMaxNumUnpatchedParams> unpatchedKnown;
 		bool hasPatchCables = false;
-		bool hasPatched = false;
-		bool hasUnpatched = false;
 	};
 	PresetValues* presets_ = nullptr;
 	PresetValues* ensurePresets();
 	static void writeLayeredParamTags(Serializer& writer, ParamManager* paramManager);
-	static bool readRelativeParamTag(Deserializer& reader, char const* tagName, ParamManagerForTimeline* paramManager);
-	static bool readClipParamTag(Deserializer& reader, char const* tagName, ParamManagerForTimeline* paramManager);
+	static bool readLayeredParamTag(Deserializer& reader, char const* tagName, ParamManagerForTimeline* paramManager,
+	                                int32_t readAutomationUpToPos);
 
 public:
 	void processStutter(std::span<StereoSample> buffer, ParamManager* paramManager);

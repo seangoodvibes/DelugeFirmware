@@ -21,7 +21,10 @@
 #include "storage/preset_save_values.h"
 #include "storage/storage_manager.h"
 #include "util/d_stringbuf.h"
+#include <algorithm>
 #include <array>
+#include <bit>
+#include <utility>
 
 PLACE_SDRAM_TEXT int32_t AutoParamData::writeToFile(Serializer& writer, bool writeAutomation,
                                                     const int32_t* valueForOverride) {
@@ -190,70 +193,118 @@ Error AutoParamData::readLegacyAutomationEndpoint(int32_t value, bool interpolat
 	return Error::NONE;
 }
 
-// Supplemental metadata follows the legacy absolute values. It needs no new
-// allocations: the legacy stream has already created the retained nodes.
-PLACE_SDRAM_TEXT void AutoParamData::writeRelativeToFile(Serializer& writer) const {
-	auto write_wide = [&](int64_t value) {
-		std::array<char, 9> buffer{};
-		auto bits = static_cast<uint64_t>(value);
-		intToHex(static_cast<int32_t>(bits >> 32), buffer.data());
+namespace {
+// A value in a parameter string: 8 hex digits when it fits in 32 bits, else 'w' and 16, as two's complement.
+void writeLayeredValue(Serializer& writer, int64_t value) {
+	std::array<char, 9> buffer{};
+	if (value == static_cast<int32_t>(value)) {
+		intToHex(static_cast<int32_t>(value), buffer.data());
 		writer.write(buffer.data());
-		intToHex(static_cast<int32_t>(bits), buffer.data());
-		writer.write(buffer.data());
-	};
-	writer.write("0x");
-	write_wide(getUnclampedClipValue());
-	write_wide(getAutomationOffset());
-	for (int32_t i = 0; i < nodes.getNumElements(); ++i) {
-		auto* node = nodes.getElement(i);
-		std::array<char, 9> position{};
-		intToHex(node->pos, position.data());
-		writer.write(position.data());
-		write_wide(node->offset);
+		return;
 	}
+	auto bits = static_cast<uint64_t>(value);
+	writer.write("w");
+	intToHex(static_cast<int32_t>(bits >> 32), buffer.data());
+	writer.write(buffer.data());
+	intToHex(static_cast<int32_t>(bits), buffer.data());
+	writer.write(buffer.data());
 }
 
-PLACE_SDRAM_TEXT bool AutoParamData::readRelativeFromFile(Deserializer& reader) {
-	if (clipValue() == nullptr || !reader.prepareToReadTagOrAttributeValueOneCharAtATime()) {
+bool readLayeredValue(Deserializer& reader, int64_t& value) {
+	const char* first = reader.readNextCharsOfTagOrAttributeValue(1);
+	if (first == nullptr) {
 		return false;
 	}
-	const auto* prefix = reader.readNextCharsOfTagOrAttributeValue(2);
-	if (prefix == nullptr || prefix[0] != '0' || prefix[1] != 'x') {
-		return false;
-	}
-	auto read_wide = [&](int64_t& value) {
-		const auto* chars = reader.readNextCharsOfTagOrAttributeValue(16);
+	if (*first == 'w') {
+		const char* chars = reader.readNextCharsOfTagOrAttributeValue(16);
 		if (chars == nullptr) {
 			return false;
 		}
 		uint64_t high = hexToIntFixedLength(chars, 8);
 		uint64_t low = hexToIntFixedLength(chars + 8, 8);
 		value = std::bit_cast<int64_t>((high << 32) | low);
-		// Valid layer differences fit comfortably here. Reject corrupt values
-		// which could overflow node storage, interpolation or baseline arithmetic.
-		constexpr int64_t limit = ParamNodeOffset::kMax / 8;
-		return value >= -limit && value <= limit;
-	};
-	int64_t scalar = 0;
-	int64_t curve = 0;
-	if (!read_wide(scalar) || !read_wide(curve)) {
+	}
+	else {
+		std::array<char, 8> digits{};
+		digits[0] = *first;
+		const char* rest = reader.readNextCharsOfTagOrAttributeValue(7);
+		if (rest == nullptr) {
+			return false;
+		}
+		std::copy_n(rest, 7, digits.begin() + 1);
+		value = static_cast<int32_t>(hexToIntFixedLength(digits.data(), 8));
+	}
+	// Valid layer values fit comfortably here. Reject corrupt values which could overflow node storage,
+	// interpolation or baseline arithmetic.
+	constexpr int64_t limit = ParamNodeOffset::kMax / 8;
+	return value >= -limit && value <= limit;
+}
+} // namespace
+
+// A song's parameter string, version 1: "1:", the clip value, then each node's position, with bit 31 set if it's
+// interpolated, as 8 hex digits, and its offset from the clip value. It holds all of the parameter's saved state.
+PLACE_SDRAM_TEXT void AutoParamData::writeLayeredToFile(Serializer& writer) const {
+	writer.write("1:");
+	writeLayeredValue(writer, getUnclampedClipValue());
+	for (int32_t i = 0; i < nodes.getNumElements(); ++i) {
+		const ParamNode* node = nodes.getElement(i);
+		std::array<char, 9> position{};
+		uint32_t pos = node->pos;
+		if (node->interpolated) {
+			pos |= uint32_t{1} << 31;
+		}
+		intToHex(static_cast<int32_t>(pos), position.data());
+		writer.write(position.data());
+		writeLayeredValue(writer, node->offset);
+	}
+}
+
+PLACE_SDRAM_TEXT bool AutoParamData::readLayeredFromFile(Deserializer& reader, int32_t readAutomationUpToPos) {
+	if (!reader.prepareToReadTagOrAttributeValueOneCharAtATime()) {
 		return false;
 	}
-	clipValue()->setUnclampedValue(scalar);
-	setCurveValue(curve);
-	int32_t index = 0;
-	while (const auto* position = reader.readNextCharsOfTagOrAttributeValue(8)) {
-		auto pos = static_cast<int32_t>(hexToIntFixedLength(position, 8));
+	const char* version = reader.readNextCharsOfTagOrAttributeValue(2);
+	int64_t clip_value = 0;
+	if (version == nullptr || version[0] != '1' || version[1] != ':' || !readLayeredValue(reader, clip_value)) {
+		return false;
+	}
+	deleteAutomationBasicForSetup();
+	if (clipValue() != nullptr) {
+		clipValue()->setUnclampedValue(clip_value);
+	}
+	else {
+		setStandaloneValue(ClipParamValue::resolve(clip_value));
+	}
+	if (readAutomationUpToPos == 0) {
+		return true;
+	}
+	int32_t prev_pos = -1;
+	while (const char* position = reader.readNextCharsOfTagOrAttributeValue(8)) {
+		uint32_t pos = hexToIntFixedLength(position, 8);
+		bool interpolated = (pos & (uint32_t{1} << 31)) != 0;
+		pos &= ~(uint32_t{1} << 31);
 		int64_t offset = 0;
-		if (!read_wide(offset)) {
+		if (!readLayeredValue(reader, offset)) {
 			break;
 		}
-		while (index < nodes.getNumElements() && nodes.getElement(index)->pos < pos) {
-			++index;
+		if (std::cmp_less_equal(pos, prev_pos)) {
+			continue;
 		}
-		if (index < nodes.getNumElements() && nodes.getElement(index)->pos == pos) {
-			nodes.getElement(index)->offset = offset;
+		if (std::cmp_greater_equal(pos, readAutomationUpToPos)) {
+			break;
 		}
+		prev_pos = static_cast<int32_t>(pos);
+		int32_t node_i = nodes.insertAtKey(prev_pos, true);
+		if (node_i == -1) {
+			break;
+		}
+		ParamNode* node = nodes.getElement(node_i);
+		node->offset = offset;
+		node->interpolated = interpolated;
+	}
+	// Playback sets the value from the curve wherever it starts; until then, use the loop's start.
+	if (isAutomated()) {
+		setCurveValue(getOffsetAtPos(0, readAutomationUpToPos));
 	}
 	return true;
 }

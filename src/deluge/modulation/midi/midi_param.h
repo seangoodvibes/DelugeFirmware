@@ -25,7 +25,6 @@ public:
 	bool grabValueFromPos(uint32_t pos, int32_t loopLength) { return param.grabValueFromPos(pos, loopLength); }
 	void clearAutomation() { param.deleteAutomationBasicForSetup(); }
 	Error readFromFile(Deserializer& reader, int32_t limit) { return param.readFromFile(reader, limit); }
-	bool readRelativeFromFile(Deserializer& reader) { return param.readRelativeFromFile(reader); }
 
 	// The ordered array uses signed keys; retain positive values for internal CCs 128–255.
 	uint32_t cc;

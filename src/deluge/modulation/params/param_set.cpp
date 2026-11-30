@@ -27,6 +27,7 @@
 #include "model/model_stack.h"
 #include "model/note/note_row.h"
 #include "model/song/song.h"
+#include "modulation/automation/auto_param_snapshot.h"
 #include "modulation/params/param.h"
 #include "modulation/params/param_control.h"
 #include "modulation/params/param_control_value.h"
@@ -277,6 +278,13 @@ void ParamSet::readParam(Deserializer& reader, ParamCollectionSummary* summary, 
                          int32_t readAutomationUpToPos) {
 	params[p].readFromFile(reader, readAutomationUpToPos);
 	if (params[p].isAutomated()) {
+		paramHasAutomationNow(summary, p);
+	}
+}
+
+void ParamSet::readLayeredParam(Deserializer& reader, ParamCollectionSummary* summary, int32_t p,
+                                int32_t readAutomationUpToPos) {
+	if (params[p].readLayeredFromFile(reader, readAutomationUpToPos) && params[p].isAutomated()) {
 		paramHasAutomationNow(summary, p);
 	}
 }
@@ -749,63 +757,53 @@ int32_t ExpressionParamSet::paramValueToKnobPos(int32_t paramValue, ModelStackWi
 
 char const* expressionParamNames[] = {"pitchBend", "yExpression", "pressure"};
 
+namespace {
+// A song holds each expression parameter's whole state in one string under its name with this suffix.
+constexpr char const* kLayeredSuffix = "Layered";
+
+std::array<char, 24> layeredName(char const* name) {
+	std::array<char, 24> layered{};
+	size_t length = strlen(name);
+	memcpy(layered.data(), name, length);
+	memcpy(layered.data() + length, kLayeredSuffix, strlen(kLayeredSuffix) + 1);
+	return layered;
+}
+} // namespace
+
 bool ExpressionParamSet::writeToFile(Serializer& writer, bool mustWriteOpeningTagEndFirst) {
 
 	bool writtenAnyYet = false;
 
 	for (int32_t p = 0; p < kNumExpressionDimensions; p++) {
-		if (params[p].containsSomething()) {
-			if (!writtenAnyYet) {
-				writtenAnyYet = true;
-				if (mustWriteOpeningTagEndFirst) {
-					writer.writeOpeningTagEnd();
-				}
-
-				writer.writeOpeningTagBeginning("expressionData");
-			}
-
-			if (!params[p].isAutomated()) {
-				writeParamAsAttribute(writer, expressionParamNames[p], p, true);
-				continue;
-			}
-			// The value written is the automated one, so also write the clip value under it, which deleting the
-			// automation reveals. Write both from one copy made first: writing can run MIDI input and playback,
-			// which may change the curve. The copy's clip value is detached from any baseline.
-			ClipParamValue* clip = getClipValueStorage(p);
-			ClipParamValue clip_value = (clip != nullptr) ? *clip : ClipParamValue{};
-			clip_value.bindPreset(nullptr);
-			AutoParam copy;
-			if (clip != nullptr) {
-				copy.bindClipValue(&clip_value);
-			}
-			copy.cloneFrom(&params[p], true);
-			if (copy.nodeCount() != params[p].nodeCount()) {
-				// Without memory for the copy, write the value as older firmware does, and fail the save.
-				writer.reportError(Error::INSUFFICIENT_RAM);
-				writeParamAsAttribute(writer, expressionParamNames[p], p, true);
-				continue;
-			}
-			writer.insertCommaIfNeeded();
-			writer.write("\n");
-			writer.printIndents();
-			writer.writeTagNameAndSeperator(expressionParamNames[p]);
-			writer.write("\"");
-			copy.writeToFile(writer, true);
-			writer.write("\"");
-			{
-				std::array<char, 24> name{};
-				size_t length = strlen(expressionParamNames[p]);
-				memcpy(name.data(), expressionParamNames[p], length);
-				memcpy(name.data() + length, "Relative", sizeof("Relative"));
-				writer.insertCommaIfNeeded();
-				writer.write("\n");
-				writer.printIndents();
-				writer.writeTagNameAndSeperator(name.data());
-				writer.write("\"");
-				copy.writeRelativeToFile(writer);
-				writer.write("\"");
-			}
+		// Take the parameter first: writing can run MIDI input and playback, which may change it or start its
+		// automation.
+		AutoParamSnapshot copy;
+		bool copied = copy.take(params[p], getClipValueStorage(p));
+		if (!(copied ? copy.param() : params[p]).containsSomething()) {
+			continue;
 		}
+		if (!writtenAnyYet) {
+			writtenAnyYet = true;
+			if (mustWriteOpeningTagEndFirst) {
+				writer.writeOpeningTagEnd();
+			}
+
+			writer.writeOpeningTagBeginning("expressionData");
+		}
+
+		if (!copied) {
+			// Without memory for the copy, write the value as older firmware does, and fail the save.
+			writer.reportError(Error::INSUFFICIENT_RAM);
+			writeParamAsAttribute(writer, expressionParamNames[p], p, true);
+			continue;
+		}
+		writer.insertCommaIfNeeded();
+		writer.write("\n");
+		writer.printIndents();
+		writer.writeTagNameAndSeperator(layeredName(expressionParamNames[p]).data());
+		writer.write("\"");
+		copy.param().writeLayeredToFile(writer);
+		writer.write("\"");
 	}
 
 	if (writtenAnyYet) {
@@ -833,9 +831,8 @@ doReadParam:
 		}
 
 		for (p = 0; p < kNumExpressionDimensions; p++) {
-			size_t length = strlen(expressionParamNames[p]);
-			if (strncmp(tagName, expressionParamNames[p], length) == 0 && strcmp(tagName + length, "Relative") == 0) {
-				params[p].readRelativeFromFile(reader);
+			if (strcmp(tagName, layeredName(expressionParamNames[p]).data()) == 0) {
+				readLayeredParam(reader, summary, p, readAutomationUpToPos);
 				goto finishedTag;
 			}
 		}

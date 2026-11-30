@@ -2147,8 +2147,8 @@ loadOutput:
 				reader.exitTag();
 			}
 
-			else if ((strcmp(tagName, "presetPatchedValues") == 0) || (strcmp(tagName, "presetUnpatchedValues") == 0)
-			         || (strcmp(tagName, "presetPatchCableValues") == 0)) {
+			else if ((strcmp(tagName, "presetPatchedParams") == 0) || (strcmp(tagName, "presetUnpatchedParams") == 0)
+			         || (strcmp(tagName, "presetPatchCables") == 0)) {
 				// Song baselines always come from this load, never historical metadata.
 				reader.exitTag(tagName);
 			}
