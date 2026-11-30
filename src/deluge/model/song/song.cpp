@@ -1202,7 +1202,8 @@ void Song::writeToFile() {
 	writer.writeOpeningTagBeginning("song", true, false);
 
 	writer.writeFirmwareVersion();
-	writer.writeEarliestCompatibleFirmwareVersion("4.1.0-alpha");
+	// Songs hold their parameters in strings which earlier firmware doesn't read.
+	writer.writeEarliestCompatibleFirmwareVersion("c1.4.0");
 
 	writer.writeAttribute("previewNumPads", 144);
 	writer.insertCommaIfNeeded();
@@ -6227,8 +6228,15 @@ void Song::followClockWithTempoScalar() {
 	if (!tempo_param->autoParam->isAutomated()) {
 		paramManager.getUnpatchedParamSet()->getClipValueStorage(params::UNPATCHED_TEMPO)->setValue(tempo);
 	}
-	// The clock already plays this tempo, so automation playback need not set it again.
-	intBPM = tempo;
+	clockTempoSetDirectly();
+}
+
+// After the clock was set other than by automation playback. Unautomated tempo already plays the clock's tempo.
+// Automated tempo leaves the clock until the automation's value next changes, rather than at the next tick.
+void Song::clockTempoSetDirectly() {
+	bool automated = paramManager.getUnpatchedParamSet()->params[params::UNPATCHED_TEMPO].isAutomated();
+	intBPM = automated ? deluge::tempo::clockValue(paramManager.getUnpatchedValueForRender(params::UNPATCHED_TEMPO))
+	                   : clockTempo();
 }
 
 int64_t Song::setClockTempo(uint64_t newTimeBig) {
@@ -6247,7 +6255,7 @@ int64_t Song::setClockTempoFromNumSamples(double newTempoSamples) {
 
 void Song::restoreClockTempo(uint64_t timePerTimerTick) {
 	setTimePerTimerTick(timePerTimerTick, false);
-	intBPM = clockTempo();
+	clockTempoSetDirectly();
 }
 
 void Song::updateBPMFromAutomation(bool force) {

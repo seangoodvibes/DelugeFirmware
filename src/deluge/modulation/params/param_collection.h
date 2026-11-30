@@ -120,10 +120,16 @@ protected:
 	}
 	[[nodiscard]] int32_t* renderValues() const { return renderValues_; }
 	[[nodiscard]] uint32_t* renderVersionStorage() const { return &renderVersion_; }
-	// The step array, allocated on first use; null if that failed.
-	int32_t* rampSteps(int32_t count) { return (rampSteps_ != nullptr) ? rampSteps_ : allocateRampSteps(count); }
+	// The step array, allocated on first use. Null if that failed, which isn't retried, so playback doesn't search
+	// for memory on every tick.
+	int32_t* rampSteps(int32_t count) {
+		return (rampSteps_ != nullptr || rampStepsFailed_) ? rampSteps_ : allocateRampSteps(count);
+	}
 	// For a clone, whose copied pointer is its source's.
-	void forgetRampSteps() { rampSteps_ = nullptr; }
+	void forgetRampSteps() {
+		rampSteps_ = nullptr;
+		rampStepsFailed_ = false;
+	}
 
 private:
 	friend class ParamRenderValues;
@@ -135,5 +141,6 @@ private:
 	// Steps of ramps held for parameters with interpolating automation, indexed like
 	// renderValues_. Allocated by the first tick that can hold one; a clone allocates its own.
 	int32_t* rampSteps_ = nullptr;
+	bool rampStepsFailed_ = false;
 	[[gnu::noinline]] int32_t* allocateRampSteps(int32_t count);
 };

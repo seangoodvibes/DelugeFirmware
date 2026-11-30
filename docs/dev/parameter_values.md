@@ -78,8 +78,8 @@ value, and the file itself is the baseline.
 
 Song files hold each parameter's whole state in one versioned string, so a loader
 never combines fields written at different times. Older firmware doesn't read these
-strings, as with newer note data; it loads such a song with default parameter values.
-Version 1 of the string is:
+strings, as with newer note data, so songs give community firmware 1.4.0 as the earliest
+compatible firmware, and earlier firmware refuses to load them. Version 1 of the string is:
 
 ```
 string := "1:" value node*
@@ -393,7 +393,9 @@ song scalar, including edits or resets made during playback. A tempo edit
 sets the scalar of unautomated tempo; like any live input, it overrides automated
 tempo until the next node, or records it. Tap tempo and tempo taken from an audio
 clip set the clock exactly; the scalar of unautomated tempo follows.
-Tempo undo/redo restores the scalar together with the timer period. Clock-facing
+Tempo undo/redo restores the scalar together with the timer period. A clock set any of
+these ways keeps playing over automated tempo until the automation's value next changes.
+Clock-facing
 reads clamp a nonpositive tempo, which only a damaged file could hold, to 0.01 BPM
 without altering stored curves. A reset which changes the tempo scalar leaves tempo automation's absolute tempos
 unchanged and forces a clock refresh; otherwise an exact
@@ -427,7 +429,9 @@ now-current shared baseline.
 Linked edits update the active clip even when made from a different clip, and
 materialize missing MIDI parameters or patch routes in other clips and in the owner's
 backed-up managers. A missing
-dynamic parameter inherits the baseline with zero local offset. Patch-route
+dynamic parameter inherits the baseline with zero local offset. Without Track Link, a
+control of a patch route a clip doesn't have reads zero, as the route plays nothing there,
+and editing it creates the route from zero. Patch-route
 capacity and allocation failures are reported before changing the shared value.
 Setting a route's shared value to zero needs no capacity: clips without the route
 already follow a zero baseline. Undoing a linked edit which deleted routes restores

@@ -503,6 +503,7 @@ private:
 	// The tempo, in hundredths of a BPM, which the clock currently plays.
 	int32_t clockTempo();
 	void followClockWithTempoScalar();
+	void clockTempoSetDirectly();
 	ScaleMapper scaleMapper;
 	NoteSet userScaleNotes;
 	bool fillModeActive;

@@ -56,6 +56,9 @@ int32_t* ParamCollection::allocateRampSteps(int32_t count) {
 		std::memset(memory, 0, count * sizeof(int32_t));
 		rampSteps_ = static_cast<int32_t*>(memory);
 	}
+	else {
+		rampStepsFailed_ = true;
+	}
 	return rampSteps_;
 }
 

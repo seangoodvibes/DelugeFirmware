@@ -646,10 +646,14 @@ void PatchCableSet::tickSamples(int32_t numSamples, ModelStackWithParamCollectio
 	// Ramps held in parameters were started against the baselines of the last tick.
 	uint32_t baseline_epoch = parameter_baseline_epoch;
 	bool baselines_unchanged = tickedBaselineEpoch_ == baseline_epoch;
-	int32_t* ramps = rampSteps(kMaxNumPatchCables);
+	// Only a collection with an interpolating parameter needs the step array.
+	int32_t* ramps = nullptr;
 
 	FOR_EACH_FLAGGED_PARAM(modelStack->summary->whichParamsAreInterpolating)
 
+	if (ramps == nullptr) {
+		ramps = rampSteps(kMaxNumPatchCables);
+	}
 	AutoParam* param = &patchCables[c].param;
 	int32_t paramId = getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from);
 
@@ -1414,7 +1418,8 @@ int32_t PatchCableSet::getValueForControl(int32_t paramId, ModelStackWithThreeMa
 	using namespace deluge::modulation::params;
 	auto layer = controlLayer(Kind::PATCH_CABLE, true, controlsEditClipValue(modelStack),
 	                          getLinkedOutput(modelStack) != nullptr);
-	int32_t baseline = presetValues_ != nullptr ? *presetValues_->find(paramId) : 0;
+	// A route this clip doesn't have plays nothing, unless the control edits the shared baseline.
+	int32_t baseline = (layer == ControlLayer::PRESET && presetValues_ != nullptr) ? *presetValues_->find(paramId) : 0;
 	auto* automation = layer == ControlLayer::LIVE ? getParam(paramId) : nullptr;
 	// A layered value can exceed the editable range, e.g. after a shared baseline change. Controls read the
 	// strength rendering uses; the stored layers keep any overshoot.
