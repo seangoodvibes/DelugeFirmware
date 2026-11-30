@@ -75,7 +75,8 @@ itself. Bound-data tests round-trip relative data through the production cloning
 algorithm with independently bound scalars. MIDI tests exercise real entry/vector
 loading and relocation, and the control tests also check a real PatchCable.
 The production JSON writer writes MIDI CCs, keeping its bytes instead of a file, and the
-production JSON reader then reads each CC's layered string back.
+production JSON reader then reads each CC's layered string back. Song loading's JSON reading
+of `midiParams` is not covered; it doesn't enter the JSON objects, which predates this format.
 
 `parameter_control_value_tests.cpp` compiles the production control-value reader
 and scalar-edit operation. It verifies distinct preset/clip/live reads, scalar

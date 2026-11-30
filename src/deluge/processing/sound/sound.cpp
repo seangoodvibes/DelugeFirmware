@@ -3196,9 +3196,7 @@ void Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThr
 		cable.setToHaveParamAndSource(p, s);
 		int32_t amount = getParamFromUserValue(params::PATCH_CABLE, static_cast<int8_t>(userAmount));
 		ModelStackWithParamId* model_stack_with_id = cablesModelStack()->addParamId(static_cast<int32_t>(cable.data));
-		// A linked edit creates the route in every clip sharing the output, once they all have room for it, so don't
-		// create it here first.
-		if (ParamCollection::getLinkedOutput(model_stack_with_id) != nullptr) {
+		if (Output::linkedEditCreatesRoute(model_stack_with_id, false)) {
 			patchCableSet->setValueFromControl(amount, model_stack_with_id);
 			return;
 		}
@@ -5278,7 +5276,7 @@ ModelStackWithAutoParam* Sound::getParamFromMIDIKnob(MIDIKnob& knob, ModelStackW
 	    view.modLength != 0 && modelStack->timelineCounterIsSet()
 	    && modelStack->getTimelineCounter() == view.activeModControllableModelStack.getTimelineCounterAllowNull();
 	// Allow patch cable creation. TODO: think this through better...
-	bool allow_creation = Output::controlMayCreateRoute(modelStackWithParamId, region);
+	bool allow_creation = !Output::linkedEditCreatesRoute(modelStackWithParamId, region);
 	return summary->paramCollection->getAutoParamFromId(modelStackWithParamId, allow_creation);
 }
 

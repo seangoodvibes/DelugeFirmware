@@ -836,11 +836,15 @@ void View::modEncoderAction(int32_t whichModEncoder, int32_t offset) {
 
 	if (activeModControllableModelStack.modControllable) {
 
-		bool noteTailsAllowedBefore;
+		bool noteTailsAllowedBefore = false;
 		ModelStackWithAutoParam* modelStackWithParam = getModelStackWithParam(whichModEncoder, noteTailsAllowedBefore);
 
-		// If non-existent param, still let the ModControllable know
-		if (!modelStackWithParam || !modelStackWithParam->autoParam) {
+		// If non-existent param, still let the ModControllable know. A linked edit of a route this clip lacks goes to
+		// the shared baseline, which creates the route where needed.
+		if (modelStackWithParam == nullptr
+		    || (modelStackWithParam->autoParam == nullptr
+		        && !Output::linkedEditCreatesRoute(modelStackWithParam,
+		                                           (modLength != 0u) && modelStackWithParam->timelineCounterIsSet()))) {
 			modEncoderAction_nonExistentParam(whichModEncoder, offset, modelStackWithParam);
 		}
 
@@ -1051,10 +1055,9 @@ ModelStackWithAutoParam* View::getModelStackWithParam(int32_t whichModEncoder, b
 
 		modelStackWithParam = activeModControllableModelStack.modControllable->getParamFromModEncoder(
 		    whichModEncoder, &activeModControllableModelStack, false);
-		// A linked edit creates a missing route in every clip sharing the output.
-		bool region = (modLength != 0u) && activeModControllableModelStack.timelineCounterIsSet();
 		if (modelStackWithParam != nullptr && modelStackWithParam->autoParam == nullptr
-		    && Output::controlMayCreateRoute(modelStackWithParam, region)) {
+		    && !Output::linkedEditCreatesRoute(modelStackWithParam,
+		                                       (modLength != 0u) && modelStackWithParam->timelineCounterIsSet())) {
 			modelStackWithParam = activeModControllableModelStack.modControllable->getParamFromModEncoder(
 			    whichModEncoder, &activeModControllableModelStack);
 		}
@@ -1070,7 +1073,10 @@ void View::getParameterNameFromModEncoder(int32_t whichModEncoder, char* paramet
 	parameterName[29] = '\0'; // strncpy(..., 29) below doesn't terminate a 29-char name
 	bool noteTailsAllowedBefore;
 	ModelStackWithAutoParam* modelStackWithParam = getModelStackWithParam(whichModEncoder, noteTailsAllowedBefore);
-	if (modelStackWithParam && modelStackWithParam->autoParam) {
+	if (modelStackWithParam != nullptr
+	    && (modelStackWithParam->autoParam != nullptr
+	        || Output::linkedEditCreatesRoute(modelStackWithParam,
+	                                          (modLength != 0u) && modelStackWithParam->timelineCounterIsSet()))) {
 		params::Kind kind = modelStackWithParam->paramCollection->getParamKind();
 
 		if (kind == params::Kind::PATCH_CABLE) {

@@ -1526,7 +1526,11 @@ bool ModControllableAudio::offerReceivedCCToLearnedParamsForClip(MIDICable& cabl
 
 			ModelStackWithAutoParam* modelStackWithParam = getParamFromMIDIKnob(knob, modelStackWithThreeMainThings);
 
-			if (modelStackWithParam && modelStackWithParam->autoParam) {
+			// A linked edit of a route this clip lacks goes to the shared baseline, which creates the route where
+			// needed.
+			if (modelStackWithParam != nullptr
+			    && (modelStackWithParam->autoParam != nullptr
+			        || Output::linkedEditCreatesRoute(modelStackWithParam, isStepEditing))) {
 				int32_t newKnobPos;
 				int32_t currentValue;
 
@@ -1740,7 +1744,8 @@ bool ModControllableAudio::offerReceivedPitchBendToLearnedParams(MIDICable& cabl
 
 			ModelStackWithAutoParam* modelStackWithParam = getParamFromMIDIKnob(knob, modelStackWithThreeMainThings);
 
-			if (modelStackWithParam->autoParam) {
+			if (modelStackWithParam->autoParam != nullptr
+			    || Output::linkedEditCreatesRoute(modelStackWithParam, modLength != 0)) {
 
 				uint32_t value14 = (uint32_t)data1 | ((uint32_t)data2 << 7);
 

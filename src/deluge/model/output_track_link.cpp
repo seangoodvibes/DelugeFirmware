@@ -58,13 +58,14 @@ public:
 			deleted_polarities = next;
 		}
 	}
-	// Before a zero baseline deletes the clip routes with no offset or automation, keep their polarities.
+	// Before a zero baseline deletes the clip and backup routes with no offset or automation, keep their polarities.
 	void recordDeletedPolarities(Song* song) {
 		PatchSource source = PatchSource::NOT_AVAILABLE;
 		ParamDescriptor destination;
 		PatchCableSet::dissectParamId(id, &destination, &source);
-		static_cast<void>(
-		    visitOutputParameters(output, song, owner, kind, id, [&](ModelStackWithParamId* stack, Clip*) {
+		static_cast<void>(visitOutputParameters(
+		    output, song, owner, kind, id,
+		    [&](ModelStackWithParamId* stack, Clip*) {
 			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
 			    auto* scalar = cables->getClipValueStorage(id);
 			    auto* param = cables->getAutoParamFromId(stack, false)->autoParam;
@@ -88,15 +89,17 @@ public:
 				        DeletedRoutePolarity{.cables = cables, .polarity = cable.polarity, .next = deleted_polarities};
 			    }
 			    return Error::NONE;
-		    }));
+		    },
+		    true));
 	}
-	// Only routes in live clips are restored; a recorded collection is compared, never dereferenced.
+	// Only routes in live clips and backups are restored; a recorded collection is compared, never dereferenced.
 	void restoreDeletedPolarities(Song* song) const {
 		PatchSource source = PatchSource::NOT_AVAILABLE;
 		ParamDescriptor destination;
 		PatchCableSet::dissectParamId(id, &destination, &source);
-		static_cast<void>(
-		    visitOutputParameters(output, song, owner, kind, id, [&](ModelStackWithParamId* stack, Clip*) {
+		static_cast<void>(visitOutputParameters(
+		    output, song, owner, kind, id,
+		    [&](ModelStackWithParamId* stack, Clip*) {
 			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
 			    for (const auto* entry = deleted_polarities; entry != nullptr; entry = entry->next) {
 				    uint8_t c = entry->cables == cables ? cables->getPatchCableIndex(source, destination) : 255;
@@ -106,7 +109,8 @@ public:
 				    }
 			    }
 			    return Error::NONE;
-		    }));
+		    },
+		    true));
 	}
 	PLACE_SDRAM_TEXT Error revert(TimeType /*time*/, ModelStack* stack) override {
 		auto* preset = owner->getPresetValueStorage(kind, id);
@@ -168,17 +172,62 @@ PLACE_SDRAM_TEXT bool cablesHaveRoomFor(Output* output, Song* song, ModControlla
 	    true);
 	return error == Error::NONE;
 }
+// Visit both session and arrangement clips, including the matching drum row when the baseline belongs to a sound
+// within a kit, and the owner's backed-up managers, which a restored kit row or instrument uses. Materialize missing
+// dynamic parameters there before the shared value changes. New entries inherit the old baseline with no local
+// adjustment.
+PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, ModControllable* owner, Kind kind,
+                                                  int32_t id, int32_t baseline, bool materialize) {
+	return visitOutputParameters(
+	    output, song, owner, kind, id,
+	    [&](ModelStackWithParamId* stack, Clip*) -> Error {
+		    owner->bindPresetValues(stack->paramManager);
+		    auto* collection = stack->paramCollection;
+		    bool existed = collection->getClipValueStorage(id) != nullptr;
+		    if (!existed && !materialize) {
+			    return Error::NONE;
+		    }
+		    auto* param = collection->getAutoParamFromId(stack, true)->autoParam;
+		    if (param == nullptr) {
+			    return Error::INSUFFICIENT_RAM;
+		    }
+		    if (!existed) {
+			    collection->getClipValueStorage(id)->setValue(baseline);
+		    }
+		    return Error::NONE;
+	    },
+	    true);
+}
+// A live clip deletes a route left with no clip offset, automation or baseline when it's notified of the change.
+// Backed-up managers aren't notified, so delete theirs here, or creating routes and undoing could fill one.
+PLACE_SDRAM_TEXT void deleteBackedUpRoutesWithNoEffect(Song* song, ModControllable* owner, int32_t id) {
+	PatchSource source = PatchSource::NOT_AVAILABLE;
+	ParamDescriptor destination;
+	PatchCableSet::dissectParamId(id, &destination, &source);
+	static_cast<void>(
+	    visitBackedUpParameters(song, owner, Kind::PATCH_CABLE, id, [&](ModelStackWithParamId* stack, Clip*) {
+		    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+		    auto* scalar = cables->getClipValueStorage(id);
+		    uint8_t c = cables->getPatchCableIndex(source, destination);
+		    if (scalar == nullptr || c == 255 || scalar->getOffset() != 0
+		        || cables->patchCables[c].param.isAutomated()) {
+			    return Error::NONE;
+		    }
+		    // Patching writes further fields onto the stack it's given, so give it a full-sized copy.
+		    std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		    copyModelStack(memory.data(), stack, sizeof(ModelStackWithParamCollection));
+		    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+		    cables->deletePatchCable(reinterpret_cast<ModelStackWithParamCollection*>(memory.data()), c);
+		    return Error::NONE;
+	    }));
+}
 } // namespace
 
-PLACE_SDRAM_TEXT bool Output::controlMayCreateRoute(ModelStackWithParamId const* modelStack, bool region) {
+PLACE_SDRAM_TEXT bool Output::linkedEditCreatesRoute(ModelStackWithParamId const* modelStack, bool region) {
 	auto* collection = modelStack->paramCollection;
-	if (region || collection == nullptr || collection->getParamKind() != Kind::PATCH_CABLE
-	    || collection->getClipValueStorage(modelStack->paramId) != nullptr) {
-		return true;
-	}
-	Output* output = ParamCollection::getLinkedOutput(modelStack);
-	return output == nullptr
-	       || cablesHaveRoomFor(output, modelStack->song, modelStack->modControllable, modelStack->paramId);
+	return !region && collection != nullptr && collection->getParamKind() == Kind::PATCH_CABLE
+	       && collection->getClipValueStorage(modelStack->paramId) == nullptr
+	       && ParamCollection::getLinkedOutput(modelStack) != nullptr;
 }
 
 PLACE_SDRAM_TEXT void Output::rebasePresetHistory(ModControllable* owner, Kind kind, int32_t id, int64_t difference) {
@@ -218,36 +267,15 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 		return Error::INSUFFICIENT_RAM;
 	}
 	int32_t previous = *preset;
-	if (previous == value && offset_shift == 0) {
+	bool unchanged = previous == value && offset_shift == 0;
+	// A clip can lack a MIDI CC or route whose baseline is unchanged, e.g. a sound template removed it, so those are
+	// still created below.
+	if (unchanged && kind != Kind::MIDI && kind != Kind::PATCH_CABLE) {
 		return Error::NONE;
 	}
 
-	// Visit both session and arrangement clips, including the matching drum row
-	// when the edited baseline belongs to a sound within a kit.
-
-	// Materialize missing dynamic parameters before changing the shared value, also in the owner's
-	// backed-up managers, which a restored kit row or instrument uses.
-	// New entries inherit the old baseline with no local adjustment.
-	Error error = visitOutputParameters(
-	    this, song, owner, kind, id,
-	    [&](ModelStackWithParamId* stack, Clip*) -> Error {
-		    owner->bindPresetValues(stack->paramManager);
-		    auto* collection = stack->paramCollection;
-		    bool existed = collection->getClipValueStorage(id) != nullptr;
-		    if (!existed && !materialize) {
-			    return Error::NONE;
-		    }
-		    auto* param = collection->getAutoParamFromId(stack, true)->autoParam;
-		    if (!param) {
-			    return Error::INSUFFICIENT_RAM;
-		    }
-		    if (!existed) {
-			    collection->getClipValueStorage(id)->setValue(previous);
-		    }
-		    return Error::NONE;
-	    },
-	    true);
-	if (error != Error::NONE) {
+	Error error = materializeOutputParameter(this, song, owner, kind, id, previous, materialize);
+	if (error != Error::NONE || unchanged) {
 		return error;
 	}
 
@@ -262,5 +290,9 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 	}
 	*preset = value;
 	parameterBaselinesChanged();
-	return announcePresetParameterChange(song, owner, kind, id, previous, nullptr, offset_shift);
+	error = announcePresetParameterChange(song, owner, kind, id, previous, nullptr, offset_shift);
+	if (kind == Kind::PATCH_CABLE && value == 0) {
+		deleteBackedUpRoutesWithNoEffect(song, owner, id);
+	}
+	return error;
 }
