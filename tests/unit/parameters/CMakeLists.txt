@@ -11,8 +11,10 @@ add_executable(ParameterTests
   mocks/memory.cpp
   mocks/firmware.cpp
   mocks/file_reader.cpp
+  mocks/file_writer.cpp
   ../../../src/deluge/storage/JsonDeserializer.cpp
   ../../../src/deluge/storage/Deserializer.cpp
+  ../../../src/deluge/storage/JSONSerializer.cpp
   ../../../src/deluge/util/format_integer.c
   ../../../src/deluge/util/d_string.cpp
   ../../../src/deluge/util/firmware_version.cpp

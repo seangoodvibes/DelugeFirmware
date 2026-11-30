@@ -39,6 +39,7 @@ class GlobalEffectableForClip;
 class ModelStack;
 class ModelStackWithTimelineCounter;
 class ModelStackWithAutoParam;
+class ModelStackWithParamId;
 class MIDICable;
 class LearnedMIDI;
 class ParamManager;
@@ -132,6 +133,9 @@ public:
 	// could not hold the whole of a rebase's difference.
 	Error setPresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
 	                         int32_t value, bool recordUndo = true, int64_t offset_shift = 0);
+	// Whether a control may create the missing route it addresses. A linked edit creates it in every clip sharing the
+	// output, so a clip takes no slot for it unless all of them have room; an edit of a region stays in its clip.
+	static bool controlMayCreateRoute(ModelStackWithParamId const* modelStack, bool region);
 	// A preset save moved this baseline by difference. Undo records hold absolute baselines, so shift
 	// those for this parameter by the same amount: undoing a linked edit then still moves the baseline
 	// as much as the edit did. A record keeps any part its baseline can't hold as an offset shift.

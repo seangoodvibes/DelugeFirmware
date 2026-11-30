@@ -238,11 +238,11 @@ void PatchCableStrength::writeCurrentValue() {
 	char modelStackMemory[MODEL_STACK_MAX_SIZE];
 	// A linked edit creates the route in every clip sharing the output, once they all have room for it, so don't
 	// create it here first.
-	ModelStackWithAutoParam* modelStackWithParam = getModelStack(modelStackMemory, false);
-	bool linked = ParamCollection::getLinkedOutput(modelStackWithParam) != nullptr;
+	ModelStackWithAutoParam* model_stack_with_param = getModelStack(modelStackMemory, false);
+	bool linked = ParamCollection::getLinkedOutput(model_stack_with_param) != nullptr;
 	if (!linked) {
-		modelStackWithParam = getModelStack(modelStackMemory, true);
-		if (!modelStackWithParam->autoParam) {
+		model_stack_with_param = getModelStack(modelStackMemory, true);
+		if (model_stack_with_param->autoParam == nullptr) {
 			return;
 		}
 	}
@@ -250,19 +250,19 @@ void PatchCableStrength::writeCurrentValue() {
 	// rescale from 5000 to 2^30. The magic constant is ((2^30)/5000), shifted 32 bits for precision ((1<<(30+32))/5000)
 	int64_t magicConstant = (922337203685477 * 5000) / kMaxMenuPatchCableValue;
 	int32_t finalValue = (magicConstant * this->getValue()) >> 32;
-	modelStackWithParam->paramCollection->setValueFromControl(finalValue, modelStackWithParam);
+	model_stack_with_param->paramCollection->setValueFromControl(finalValue, model_stack_with_param);
 	if (linked && !patch_cable_exists_) {
 		// Give a route the edit created here the polarity the menu shows.
-		modelStackWithParam = getModelStack(modelStackMemory, false);
-		if (modelStackWithParam->autoParam != nullptr && !isInHorizontalMenu()) {
+		model_stack_with_param = getModelStack(modelStackMemory, false);
+		if (model_stack_with_param->autoParam != nullptr && !isInHorizontalMenu()) {
 			setPatchCablePolarity(polarity_in_the_ui_);
 			patch_cable_exists_ = true;
 		}
 	}
 
 	if (getRootUI() == &automationView) {
-		int32_t p = modelStackWithParam->paramId;
-		modulation::params::Kind kind = modelStackWithParam->paramCollection->getParamKind();
+		int32_t p = model_stack_with_param->paramId;
+		modulation::params::Kind kind = model_stack_with_param->paramCollection->getParamKind();
 		automationView.possiblyRefreshAutomationEditorGrid(getCurrentClip(), kind, p);
 	}
 }

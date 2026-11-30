@@ -3194,11 +3194,17 @@ void Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThr
 		}
 		ParamDescriptor cable;
 		cable.setToHaveParamAndSource(p, s);
-		ModelStackWithAutoParam* modelStackWithParam =
-		    patchCableSet->getAutoParamFromId(cablesModelStack()->addParamId(cable.data), true);
-		if (modelStackWithParam->autoParam != nullptr) {
-			patchCableSet->setValueFromControl(getParamFromUserValue(params::PATCH_CABLE, userAmount),
-			                                   modelStackWithParam);
+		int32_t amount = getParamFromUserValue(params::PATCH_CABLE, static_cast<int8_t>(userAmount));
+		ModelStackWithParamId* model_stack_with_id = cablesModelStack()->addParamId(static_cast<int32_t>(cable.data));
+		// A linked edit creates the route in every clip sharing the output, once they all have room for it, so don't
+		// create it here first.
+		if (ParamCollection::getLinkedOutput(model_stack_with_id) != nullptr) {
+			patchCableSet->setValueFromControl(amount, model_stack_with_id);
+			return;
+		}
+		ModelStackWithAutoParam* model_stack_with_param = patchCableSet->getAutoParamFromId(model_stack_with_id, true);
+		if (model_stack_with_param->autoParam != nullptr) {
+			patchCableSet->setValueFromControl(amount, model_stack_with_param);
 		}
 	};
 	auto addExpressionCables = [&] {
@@ -5267,10 +5273,13 @@ ModelStackWithAutoParam* Sound::getParamFromMIDIKnob(MIDIKnob& knob, ModelStackW
 	ModelStackWithParamId* modelStackWithParamId =
 	    modelStack->addParamCollectionAndId(summary->paramCollection, summary, paramId);
 
-	ModelStackWithAutoParam* modelStackWithAutoParam = summary->paramCollection->getAutoParamFromId(
-	    modelStackWithParamId, true); // Allow patch cable creation. TODO: think this through better...
-
-	return modelStackWithAutoParam;
+	// Step editing sets a region only in the clip the view edits.
+	bool region =
+	    view.modLength != 0 && modelStack->timelineCounterIsSet()
+	    && modelStack->getTimelineCounter() == view.activeModControllableModelStack.getTimelineCounterAllowNull();
+	// Allow patch cable creation. TODO: think this through better...
+	bool allow_creation = Output::controlMayCreateRoute(modelStackWithParamId, region);
+	return summary->paramCollection->getAutoParamFromId(modelStackWithParamId, allow_creation);
 }
 
 const Sound::ActiveVoice& Sound::acquireVoice() noexcept(false) {

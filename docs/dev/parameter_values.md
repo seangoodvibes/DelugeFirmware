@@ -434,10 +434,13 @@ backed-up managers. A missing
 dynamic parameter inherits the baseline with zero local offset. Without Track Link, a
 control of a patch route a clip doesn't have reads zero, as the route plays nothing there,
 and editing it creates the route from zero. Patch-route
-capacity and allocation failures are reported before changing the shared value.
+capacity and allocation failures are reported before changing the shared value. A sound
+template, gold knob or learned MIDI knob doesn't create a missing route in the edited clip
+for a linked edit unless every clip has room for it.
 Setting a route's shared value to zero needs no capacity: clips without the route
 already follow a zero baseline. Undoing a linked edit which deleted routes restores
-their polarities along with their strength.
+their polarities along with their strength, and each undo or redo which deletes them
+keeps the polarities they have then.
 Zero-strength routes with a local offset are retained through save/load, since
 later shared edits can make them audible again. Reusing a zero baseline slot
 detaches only the routes bound to that slot. When a preset save moves a

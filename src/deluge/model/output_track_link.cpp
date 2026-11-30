@@ -50,7 +50,8 @@ public:
 	PresetParamChange& operator=(const PresetParamChange&) = delete;
 	PresetParamChange(PresetParamChange&&) = delete;
 	PresetParamChange& operator=(PresetParamChange&&) = delete;
-	~PresetParamChange() override {
+	~PresetParamChange() override { clearDeletedPolarities(); }
+	void clearDeletedPolarities() {
 		while (deleted_polarities != nullptr) {
 			DeletedRoutePolarity* next = deleted_polarities->next;
 			delugeDealloc(deleted_polarities);
@@ -113,8 +114,10 @@ public:
 			return Error::INSUFFICIENT_RAM;
 		}
 		int32_t previous = preset != nullptr ? *preset : 0;
-		// Reverting to a zero baseline deletes routes too, e.g. undoing an edit which created them.
+		// Reverting to a zero baseline deletes routes too, e.g. undoing an edit which created them. Their
+		// polarities now replace any an earlier undo or redo kept, including a return to the default.
 		if (kind == Kind::PATCH_CABLE && value == 0) {
+			clearDeletedPolarities();
 			recordDeletedPolarities(stack->song);
 		}
 		Error error = output->setPresetParameter(stack->song, owner, kind, id, value, false, offset_shift);
@@ -166,6 +169,17 @@ PLACE_SDRAM_TEXT bool cablesHaveRoomFor(Output* output, Song* song, ModControlla
 	return error == Error::NONE;
 }
 } // namespace
+
+PLACE_SDRAM_TEXT bool Output::controlMayCreateRoute(ModelStackWithParamId const* modelStack, bool region) {
+	auto* collection = modelStack->paramCollection;
+	if (region || collection == nullptr || collection->getParamKind() != Kind::PATCH_CABLE
+	    || collection->getClipValueStorage(modelStack->paramId) != nullptr) {
+		return true;
+	}
+	Output* output = ParamCollection::getLinkedOutput(modelStack);
+	return output == nullptr
+	       || cablesHaveRoomFor(output, modelStack->song, modelStack->modControllable, modelStack->paramId);
+}
 
 PLACE_SDRAM_TEXT void Output::rebasePresetHistory(ModControllable* owner, Kind kind, int32_t id, int64_t difference) {
 	// Both undo and redo records restore an absolute baseline.

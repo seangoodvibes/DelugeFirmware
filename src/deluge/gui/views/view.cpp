@@ -1050,7 +1050,14 @@ ModelStackWithAutoParam* View::getModelStackWithParam(int32_t whichModEncoder, b
 		}
 
 		modelStackWithParam = activeModControllableModelStack.modControllable->getParamFromModEncoder(
-		    whichModEncoder, &activeModControllableModelStack);
+		    whichModEncoder, &activeModControllableModelStack, false);
+		// A linked edit creates a missing route in every clip sharing the output.
+		bool region = (modLength != 0u) && activeModControllableModelStack.timelineCounterIsSet();
+		if (modelStackWithParam != nullptr && modelStackWithParam->autoParam == nullptr
+		    && Output::controlMayCreateRoute(modelStackWithParam, region)) {
+			modelStackWithParam = activeModControllableModelStack.modControllable->getParamFromModEncoder(
+			    whichModEncoder, &activeModControllableModelStack);
+		}
 	}
 
 	return modelStackWithParam;

@@ -85,6 +85,13 @@ private:
 	}
 };
 
+// The production JSON writer, keeping what it writes instead of writing a file.
+class CapturedJsonSerializer final : public JsonSerializer {
+public:
+	std::string bytes;
+	void write(char const* output) override { bytes += output; }
+};
+
 size_t occurrences(std::string const& text, std::string const& part) {
 	size_t count = 0;
 	for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) {
@@ -142,6 +149,45 @@ TEST(ParameterSaveTests, MidiCCAddedDuringSaveIsCreatedAndEachCCIsWrittenOnce) {
 	CHECK_EQUAL(3, midi->params.getNumElements());
 	CHECK_EQUAL(1, occurrences(written.bytes, "cc=74"));
 	CHECK_EQUAL(1, occurrences(written.bytes, "cc=75"));
+}
+
+TEST(ParameterSaveTests, JsonMidiCCsAreWrittenAsReadableStrings) {
+	ParamManager manager;
+	CHECK(manager.setupMIDI() == Error::NONE);
+	auto* midi = manager.getMIDIParamCollection();
+	auto* entry = midi->params.getOrCreateParamFromCC(74);
+	CHECK(entry != nullptr);
+	CHECK(entry->param.setNodeAtPos(0, 40, false) >= 0);
+	CHECK(entry->param.setNodeAtPos(16, 80, true) >= 0);
+	CHECK(midi->params.getOrCreateParamFromCC(10) != nullptr);
+	CapturedJsonSerializer written;
+	midi->writeToFile(written);
+
+	std::string json = "{" + written.bytes + "}";
+	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+	CHECK(reader.match('{'));
+	STRCMP_EQUAL("midiParams", reader.readNextTagOrAttributeName());
+	CHECK(reader.match('{'));
+	for (int32_t cc : {10, 74}) {
+		STRCMP_EQUAL("param", reader.readNextTagOrAttributeName());
+		CHECK(reader.match('{'));
+		STRCMP_EQUAL("cc", reader.readNextTagOrAttributeName());
+		CHECK_EQUAL(cc, reader.readTagOrAttributeValueInt());
+		STRCMP_EQUAL("valueLayered", reader.readNextTagOrAttributeName());
+		ClipParamValue loaded_clip;
+		AutoParam loaded;
+		loaded.bindClipValue(&loaded_clip);
+		CHECK(loaded.readLayeredFromFile(reader, 32) == Error::NONE);
+		ScriptedSerializer expected;
+		midi->params.getParamFromCC(cc)->param.writeLayeredToFile(expected);
+		ScriptedSerializer read_back;
+		loaded.writeLayeredToFile(read_back);
+		STRCMP_EQUAL(expected.bytes.c_str(), read_back.bytes.c_str());
+		loaded.deleteAutomationBasicForSetup();
+		CHECK(reader.match('}'));
+	}
+	CHECK(reader.match('}'));
+	CHECK(reader.match('}'));
 }
 
 TEST(ParameterSaveTests, ExpressionAutomationStartedDuringSaveIsWrittenFromOneCopy) {
