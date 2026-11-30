@@ -54,6 +54,22 @@ TEST(ParameterIOTests, UnknownJsonFieldsAreSkippedWithoutLosingNextParameter) {
 	STRCMP_EQUAL("next", reader.readNextTagOrAttributeName());
 }
 
+TEST(ParameterIOTests, UnknownJsonValuesIgnoreBracesAndQuotesInStrings) {
+	std::string json = R"({"values":{"future":{"nested":"}","escaped":"\"{"},"note":"a\"}b","p2":4},"next":17})";
+	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+	CHECK(reader.match('{'));
+	STRCMP_EQUAL("values", reader.readNextTagOrAttributeName());
+	int count = 0;
+	readParameterValueObject(reader, "values", [&](uint32_t id, int32_t value) {
+		CHECK_EQUAL(2, id);
+		CHECK_EQUAL(4, value);
+		++count;
+	});
+	CHECK_EQUAL(1, count);
+	STRCMP_EQUAL("next", reader.readNextTagOrAttributeName());
+	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
+}
+
 TEST(ParameterIOTests, UnknownJsonLiteralsDoNotConsumeFollowingParameters) {
 	std::string json = R"({"values":{"enabled":true,"disabled":false,"optional":null,"p2":4},"next":17})";
 	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());

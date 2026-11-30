@@ -531,9 +531,12 @@ void JsonDeserializer::exitTag(char const* exitTagName, bool closeObject) {
 	skipWhiteSpace();
 	char leadingChar, trailingChar, currentChar, balanceCtr = 1;
 	readChar(&leadingChar);
-	// Strings are easy.
+	// A string ends at its first unescaped quote.
 	if (leadingChar == '"') {
-		skipUntilChar('"');
+		bool escaped = false;
+		while (readChar(&currentChar) && (escaped || currentChar != '"')) {
+			escaped = !escaped && currentChar == '\\';
+		}
 		return;
 	}
 	if (leadingChar == '[')
@@ -555,8 +558,17 @@ void JsonDeserializer::exitTag(char const* exitTagName, bool closeObject) {
 		return;
 	}
 
+	// Braces and brackets inside strings don't count.
+	bool in_string = false;
+	bool escaped = false;
 	while ((balanceCtr > 0) && readChar(&currentChar)) {
-		if (currentChar == leadingChar)
+		if (in_string) {
+			in_string = escaped || currentChar != '"';
+			escaped = !escaped && currentChar == '\\';
+		}
+		else if (currentChar == '"')
+			in_string = true;
+		else if (currentChar == leadingChar)
 			balanceCtr++;
 		else if (currentChar == trailingChar)
 			balanceCtr--;

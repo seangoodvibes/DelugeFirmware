@@ -195,7 +195,7 @@ void ParamCollection::setPlayPos(uint32_t pos, ModelStackWithParamCollection* mo
 	ticksTilNextEvent = 0;
 }
 
-void ParamCollection::clipValueChanged(ModelStackWithAutoParam const* modelStack) {
+void ParamCollection::clipValueChanged(ModelStackWithAutoParam const* /*modelStack*/) {
 	parameterBaselinesChanged();
 }
 

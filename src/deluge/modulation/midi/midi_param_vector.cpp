@@ -63,6 +63,9 @@ doesntExistYet:
 }
 
 MIDIParam* MIDIParamVector::insertParam(int32_t i) {
+	if (!insertionAllowed_) {
+		return NULL;
+	}
 	Error error = insertAtIndex(i);
 	if (error != Error::NONE) {
 		return NULL;

@@ -86,8 +86,10 @@ Error Stutterer::beginStutter(void* source, ParamManagerForTimeline* paramManage
 		else {
 			knob_pos = 16; // 64ths
 		}
-		// Save current values for later recovering them
-		valueBeforeStuttering = param_value;
+		// Save the clip value, including any part hidden by saturation, to restore afterwards. The render
+		// value only chooses the division.
+		ClipParamValue* clip = unpatchedParams->getClipValueStorage(params::UNPATCHED_STUTTER_RATE);
+		valueBeforeStuttering = (clip != nullptr) ? clip->getUnclampedValue() : param_value;
 		lastQuantizedKnobDiff = knob_pos;
 
 		// When stuttering, we center the value at 0, so the center is the reference for the stutter rate that we
@@ -205,7 +207,14 @@ void Stutterer::endStutter(ParamManagerForTimeline* paramManager) {
 
 		if (stutterConfig.quantized) {
 			// Sset back the value it had just before stuttering so orange LEDs are redrawn.
-			unpatchedParams->params[params::UNPATCHED_STUTTER_RATE].setCurrentValueBasicForSetup(valueBeforeStuttering);
+			ClipParamValue* clip = unpatchedParams->getClipValueStorage(params::UNPATCHED_STUTTER_RATE);
+			if (clip != nullptr) {
+				clip->setUnclampedValue(valueBeforeStuttering);
+			}
+			else {
+				unpatchedParams->params[params::UNPATCHED_STUTTER_RATE].setCurrentValueBasicForSetup(
+				    ClipParamValue::resolve(valueBeforeStuttering));
+			}
 		}
 		else {
 			// Regular Stutter FX (if below middle value, reset it back to middle)

@@ -354,6 +354,7 @@ void MIDIParamCollection::writeToFile(Serializer& writer) {
 	if (params.getNumElements()) {
 
 		writer.writeOpeningTag("midiParams");
+		params.setInsertionAllowed(false);
 
 		for (int32_t i = 0; i < params.getNumElements(); i++) {
 			MIDIParam* midiParam = params.getElement(i);
@@ -380,6 +381,7 @@ void MIDIParamCollection::writeToFile(Serializer& writer) {
 			writer.writeClosingTag("param");
 		}
 
+		params.setInsertionAllowed(true);
 		writer.writeClosingTag("midiParams");
 	}
 }

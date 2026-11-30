@@ -40,6 +40,9 @@ public:
 	int32_t getValueForControl(int32_t cc, deluge::modulation::params::ControlLayer layer);
 	MIDIParam* insertParam(int32_t i);
 	MIDIParam* getOrCreateParamFromCC(int32_t cc, int32_t defaultValue = 0, bool allowCreation = true);
+	// Writing a file can run playback, and with it MIDI input. While the entries are being written, refuse
+	// new ones, since inserting one moves the others.
+	void setInsertionAllowed(bool allowed) { insertionAllowed_ = allowed; }
 
 private:
 	void rebindAfterMove();
@@ -48,4 +51,5 @@ private:
 		return presetValues_ != nullptr && cc < kNumCCNumbersIncludingFake ? &presetValues_[cc] : nullptr;
 	}
 	const int32_t* presetValues_ = nullptr;
+	bool insertionAllowed_ = true;
 };

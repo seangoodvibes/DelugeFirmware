@@ -801,6 +801,18 @@ PLACE_SDRAM_TEXT Error snapshotResetValue(Action& action, ModelStackWithAutoPara
 	return Error::INSUFFICIENT_RAM;
 }
 
+// Restore the clip scalar directly rather than through the recording-sensitive control setter,
+// so reset applies even while recording or playing. Absolute automation keeps its values.
+PLACE_SDRAM_TEXT void restoreClipValueToPreset(ParamCollection* collection, ModelStackWithAutoParam* stack,
+                                               ClipParamValue& scalar, int32_t id, bool automated) {
+	if (automated && deluge::modulation::params::hasAbsoluteAutomation(collection->getParamKind(), id)) {
+		stack->autoParam->setClipValueKeepingCurve(scalar.getPresetValue());
+	}
+	else {
+		scalar.setValue(scalar.getPresetValue());
+	}
+}
+
 PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCollectionSummary* summary,
                                            ModelStackWithThreeMainThings* model_stack, int32_t id, bool create,
                                            Action& action, bool apply) {
@@ -849,14 +861,7 @@ PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCol
 	}
 	int32_t old_value = existed ? stack->autoParam->getCurrentValue() : 0;
 	bool automated = stack->autoParam->isAutomated();
-	// Restore the clip scalar directly rather than through the recording-sensitive control setter,
-	// so reset applies even while recording or playing. Absolute automation keeps its values.
-	if (automated && deluge::modulation::params::hasAbsoluteAutomation(collection->getParamKind(), id)) {
-		stack->autoParam->setClipValueKeepingCurve(scalar->getPresetValue());
-	}
-	else {
-		scalar->setValue(scalar->getPresetValue());
-	}
+	restoreClipValueToPreset(collection, stack, *scalar, id, automated);
 	notifyResetValue(collection, stack, old_value, automated);
 	return Error::NONE;
 }
