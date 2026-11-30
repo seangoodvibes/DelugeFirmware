@@ -116,6 +116,124 @@ doesn't name has none, which reads as zero. If a song has no route or CC table, 
 taken from the first clip as for fixed parameters. MIDI vector relocation and patch-cable
 sorting rebind AutoParams to their moved clip scalars.
 
+### Example: a synth's filter frequency
+
+Each case shows one song as firmware before this change saves it ("before"), and as it's
+saved now ("after"). The synth's preset sets `lpfFrequency` to `0x50000000`
+(1342177280). Only the lines for that parameter are shown. Song files list output
+definitions (`<sound>`) before clips (`<instrumentClip>`).
+
+**1. Preset value only.** The clip leaves the filter where the preset has it.
+
+Before: the clip holds the effective value, and nothing records that it's the preset's.
+
+```xml
+<sound name="SYNTH">
+</sound>
+<instrumentClip>
+	<soundParams
+		lpfFrequency="0x50000000" />
+</instrumentClip>
+```
+
+After: the output holds the baseline, and the clip's value equals it, so the clip's
+offset is zero.
+
+```xml
+<sound name="SYNTH">
+	<presetPatchedParams
+		lpfFrequency="1342177280" />
+</sound>
+<instrumentClip>
+	<soundParams>
+		<layeredPatchedParams
+			lpfFrequency="1:50000000" />
+	</soundParams>
+</instrumentClip>
+```
+
+**2. Preset value and clip offset.** The clip turns the filter up to `0x60000000`.
+
+Before: only the effective value is saved.
+
+```xml
+<instrumentClip>
+	<soundParams
+		lpfFrequency="0x60000000" />
+</instrumentClip>
+```
+
+After: the baseline is unchanged, and the clip value is `0x60000000`. Loading binds it to
+the baseline as an offset of `0x10000000`, so if the preset is saved again with another
+frequency, this clip keeps its offset and moves with it.
+
+```xml
+<sound name="SYNTH">
+	<presetPatchedParams
+		lpfFrequency="1342177280" />
+</sound>
+<instrumentClip>
+	<soundParams>
+		<layeredPatchedParams
+			lpfFrequency="1:60000000" />
+	</soundParams>
+</instrumentClip>
+```
+
+**3. Preset value, clip offset and automation offsets.** The clip also automates the
+filter: at tick 0 it steps to `0x70000000`, and by tick 96 it ramps to `0x50000000`.
+The song is saved with playback at tick 0.
+
+Before: the current value, then each node's absolute value and position (bit 31 set if
+the node is reached by a ramp). The clip value under the automation isn't saved.
+
+```xml
+lpfFrequency="0x7000000070000000000000005000000080000060"
+```
+
+| Part       | Meaning                                         |
+|------------|-------------------------------------------------|
+| `70000000` | current value, wherever playback was            |
+| `70000000` | node value                                      |
+| `00000000` | node position: tick 0, a step                   |
+| `50000000` | node value                                      |
+| `80000060` | node position: tick 96, a ramp                  |
+
+After: the clip value, then each node's position and its offset from the clip value.
+
+```xml
+lpfFrequency="1:60000000000000001000000080000060F0000000"
+```
+
+| Part       | Meaning                                                   |
+|------------|-----------------------------------------------------------|
+| `1:`       | version                                                   |
+| `60000000` | clip value                                                |
+| `00000000` | node position: tick 0, a step                             |
+| `10000000` | node offset: +`0x10000000`, so `0x70000000`               |
+| `80000060` | node position: tick 96, a ramp                            |
+| `F0000000` | node offset: −`0x10000000`, so `0x50000000`               |
+
+The values played are the same. Deleting the automation after loading reveals the clip
+value, `0x60000000`, and the curve moves with the clip value and the preset beneath it.
+A value which doesn't fit in 32 bits, such as a clip offset carried past the
+parameter's maximum, is written as `w` and 16 digits: `1:w0000000080000000`.
+
+A real save shows the same change. `TEMPOTEST.XML`'s song tempo automation, saved before
+and after:
+
+```xml
+tempo="0x0000BB8000002EE0000000000000177000000060"
+tempo="1:00002EE0000000000000000000000060FFFFE890"
+```
+
+Before, the current value `0xBB80` comes first, then the nodes 12000 at tick 0 and 6000
+at tick 96. After, the clip value is 12000, and the nodes are offsets of 0 and −6000.
+
+A few keys differ from the legacy attribute names, because the legacy names depend on
+where the attribute is nested. For example, a sound's legacy `volume` attribute is the
+`volumePostFX` key, and `attack` in `<envelope1>` is `env1Attack`.
+
 New firmware loads older files using their saved instrument/default values as the
 baseline, or the first associated clip's values if no instrument defaults were saved.
 It never rereads a preset file to guess a lost original baseline. Saving a preset
