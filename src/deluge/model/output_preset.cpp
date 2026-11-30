@@ -289,11 +289,14 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 	    true);
 }
 
-// With apply false, only prepares storage, so a failure leaves every baseline unchanged.
+// A preset save checks every manager has room for the routes it creates, then prepares storage, then rebases
+// baselines, so a failure leaves no route behind and every baseline unchanged.
+enum class SavePass { CHECK, PREPARE, APPLY };
+
 PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModControllable* owner, ParamManager* manager,
-                                           PresetSaveValues& saved, bool apply) {
+                                           PresetSaveValues& saved, SavePass pass) {
 	owner->bindPresetValues(manager);
-	if (apply) {
+	if (pass == SavePass::APPLY) {
 		Error error = clearUnsavedPatchCables(output, song, owner, manager, saved);
 		if (error != Error::NONE) {
 			return error;
@@ -315,7 +318,7 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 				const auto& cable = cables->patchCables[c];
 				cable_ids[c] = PatchCableSet::getParamId(cable.destinationParamDescriptor, cable.from);
 			}
-			if (!apply) {
+			if (pass == SavePass::CHECK) {
 				Error error = checkRouteCapacity(output, song, owner, collection,
 				                                 std::span<const int32_t>(cable_ids).first(count), saved);
 				if (error != Error::NONE) {
@@ -329,6 +332,9 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 		else {
 			count = static_cast<ParamSet*>(collection)->getNumParams();
 		}
+		if (pass == SavePass::CHECK) {
+			continue;
+		}
 		for (int32_t i = 0; i < count; ++i) {
 			int32_t id = i;
 			if (kind == Kind::PATCH_CABLE) {
@@ -341,8 +347,9 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 			if (!value.has_value()) {
 				continue;
 			}
-			Error error = apply ? output->rebasePresetParameter(song, owner, kind, id, *value, manager)
-			                    : output->preparePresetParameter(song, owner, kind, id, *value);
+			Error error = pass == SavePass::APPLY
+			                  ? output->rebasePresetParameter(song, owner, kind, id, *value, manager)
+			                  : output->preparePresetParameter(song, owner, kind, id, *value);
 			if (error != Error::NONE) {
 				return error;
 			}
@@ -353,8 +360,8 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 } // namespace
 
 PLACE_SDRAM_TEXT Error Output::captureSavedPreset(Song* song, Clip* clip, PresetSaveValues& saved) {
-	auto capture = [&](bool apply) {
-		Error error = captureSavedManager(this, song, toModControllable(), &clip->paramManager, saved, apply);
+	auto capture = [&](SavePass pass) {
+		Error error = captureSavedManager(this, song, toModControllable(), &clip->paramManager, saved, pass);
 		if (error != Error::NONE || type != OutputType::KIT) {
 			return error;
 		}
@@ -368,8 +375,7 @@ PLACE_SDRAM_TEXT Error Output::captureSavedPreset(Song* song, Clip* clip, Preset
 				row = song->findNoteRowForDrum(kit, drum);
 			}
 			if (row != nullptr) {
-				error =
-				    captureSavedManager(this, song, static_cast<SoundDrum*>(drum), &row->paramManager, saved, apply);
+				error = captureSavedManager(this, song, static_cast<SoundDrum*>(drum), &row->paramManager, saved, pass);
 				if (error != Error::NONE) {
 					return error;
 				}
@@ -377,13 +383,23 @@ PLACE_SDRAM_TEXT Error Output::captureSavedPreset(Song* song, Clip* clip, Preset
 		}
 		return Error::NONE;
 	};
-	// Prepare everything before rebasing anything.
-	Error error = capture(false);
-	return error != Error::NONE ? error : capture(true);
+	// Check every manager, of the clip and of each drum, then prepare everything, before rebasing anything.
+	for (SavePass pass : {SavePass::CHECK, SavePass::PREPARE, SavePass::APPLY}) {
+		Error error = capture(pass);
+		if (error != Error::NONE) {
+			return error;
+		}
+	}
+	return Error::NONE;
 }
 
 PLACE_SDRAM_TEXT Error Output::captureSavedDrumPreset(Song* song, SoundDrum* drum, ParamManager* manager,
                                                       PresetSaveValues& saved) {
-	Error error = captureSavedManager(this, song, drum, manager, saved, false);
-	return error != Error::NONE ? error : captureSavedManager(this, song, drum, manager, saved, true);
+	for (SavePass pass : {SavePass::CHECK, SavePass::PREPARE, SavePass::APPLY}) {
+		Error error = captureSavedManager(this, song, drum, manager, saved, pass);
+		if (error != Error::NONE) {
+			return error;
+		}
+	}
+	return Error::NONE;
 }

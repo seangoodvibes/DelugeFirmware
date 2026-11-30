@@ -2107,8 +2107,6 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 	// Nodes which keep them hold their whole offsets, which clamped values could lose.
 	int64_t start_offset = getOffsetAtPos(startPos, modelStack);
 	int64_t end_offset = getOffsetAtPos(wrappedEndPos, modelStack);
-	int32_t startValue = resolveOffset(start_offset);
-	int32_t endValue = resolveOffset(end_offset);
 
 	// Clear out any nodes that already exiset in the region we're pasting in to
 	int32_t iDeleteBegin = nodes.search(startPos, GREATER_OR_EQUAL);
@@ -2120,10 +2118,14 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 
 	// Make sure that automation data before the paste region starts and after it ends aligns with what we're about to
 	// put there
+	// The offset a pasted node gets, to compare with the whole offset at each edge.
+	auto pasted_offset = [&](const ParamNode& node) {
+		return int64_t{static_cast<int32_t>(isPatchCable ? node.offset >> 1 : node.offset)} - getNodeBase();
+	};
 	if (!overwrittingEntireRegion) {
 		// The copied parameter automation always has a node at t=0, if that doesn't match the existing content we need
 		// to insert a node right before it to preserve the automation before the paste.
-		if (startValue != copiedParamAutomation->nodes[0].offset) {
+		if (start_offset != pasted_offset(copiedParamAutomation->nodes[0])) {
 			int32_t ticksBeforeStart = 1;
 			int32_t resetPos = (ticksBeforeStart > startPos) ? (effectiveLength + startPos) - ticksBeforeStart
 			                                                 : (startPos - ticksBeforeStart);
@@ -2147,7 +2149,7 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 
 		// If the final node does not match the value at the end position, we need to insert a node.
 		ParamNode const& finalNode = copiedParamAutomation->nodes[copiedParamAutomation->numNodes - 1];
-		if (endValue != finalNode.offset) {
+		if (end_offset != pasted_offset(finalNode)) {
 			int32_t resetPos = 0;
 			// The copied automation has a node that will overlap, need to insert 1-past-the-end
 			if (finalNode.pos == endPos - startPos) {

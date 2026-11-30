@@ -398,11 +398,22 @@ TEST(ParamManagerTests, JsonExpressionDataLoadsAutomationAndTheFollowingField) {
 	CHECK(manager.ensureExpressionParamSetExists());
 	auto* summary = manager.getExpressionParamSetSummary();
 	manager.getExpressionParamSet()->readFromFile(reader, summary, 2147483647);
-	// As the clip and note row readers do after reading the expression data.
-	reader.exitTag();
 	CHECK_EQUAL(1, manager.getExpressionParamSet()->params[0].nodeCount());
 	STRCMP_EQUAL("next", reader.readNextTagOrAttributeName());
 	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
+}
+
+TEST(ParamManagerTests, EmptyJsonExpressionDataLeavesTheFollowingField) {
+	std::string json = R"({"expressionData":{},"bendRange":7})";
+	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+	CHECK(reader.match('{'));
+	STRCMP_EQUAL("expressionData", reader.readNextTagOrAttributeName());
+	ParamManager manager;
+	CHECK(manager.ensureExpressionParamSetExists());
+	manager.getExpressionParamSet()->readFromFile(reader, manager.getExpressionParamSetSummary(), 2147483647);
+	CHECK_EQUAL(0, manager.getExpressionParamSet()->params[0].nodeCount());
+	STRCMP_EQUAL("bendRange", reader.readNextTagOrAttributeName());
+	CHECK_EQUAL(7, reader.readTagOrAttributeValueInt());
 }
 
 // The collection source links QuickSorter. Exercise its host pointer arithmetic

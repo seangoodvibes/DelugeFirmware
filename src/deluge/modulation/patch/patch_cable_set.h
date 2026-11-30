@@ -153,8 +153,6 @@ private:
 	mutable uint32_t resolvedVersion_ = 0;
 	uint32_t tickedBaselineEpoch_ = 0;
 	const PatchCablePresetValues* presetValues_ = nullptr;
-	// While the cables are written to a file, none is created or deleted.
-	bool writing_ = false;
 	void swapCables(int32_t c1, int32_t c2);
 	void storeHeldRamps();
 	void freeDestinationMemory(bool destructing);

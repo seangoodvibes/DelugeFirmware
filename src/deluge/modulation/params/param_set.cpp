@@ -824,7 +824,8 @@ doReadParam:
 finishedTag:
 		reader.exitTag();
 	}
-	reader.match('}');
+	// Close the object here: in JSON, the caller's plain exit would skip the next field after an empty one.
+	reader.exitTag("expressionData", true);
 }
 
 void ExpressionParamSet::moveRegionHorizontally(ModelStackWithParamCollection* modelStack, int32_t pos, int32_t length,

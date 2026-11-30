@@ -2852,6 +2852,7 @@ doReadExpressionParam:
 			ExpressionParamSet* expressionParams = (ExpressionParamSet*)summary->paramCollection;
 			if (expressionParams) {
 				expressionParams->readFromFile(reader, summary, readAutomationUpToPos);
+				continue; // It exits the tag itself.
 			}
 		}
 

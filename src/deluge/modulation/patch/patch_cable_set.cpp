@@ -33,6 +33,7 @@
 #include "storage/preset_save_values.h"
 #include "storage/storage_manager.h"
 #include "util/algorithm/quick_sorter.h"
+#include "util/d_stringbuf.h"
 #include "util/misc.h"
 #include <array>
 #include <string.h>
@@ -459,11 +460,6 @@ uint8_t PatchCableSet::getPatchCableIndex(PatchSource from, ParamDescriptor dest
 
 	// If no patch cable exists for this combination yet, try to create one - if we're allowed
 	if (!createIfNotFound) {
-		return 255;
-	}
-
-	// No cable is created while the cables are being written.
-	if (writing_) {
 		return 255;
 	}
 
@@ -1095,53 +1091,85 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 	if (!numPatchCables) {
 		return;
 	}
-	// Writing can run MIDI input. Creating or deleting a cable then would move the ones being written, pairing
-	// one route's amount with another's.
-	writing_ = true;
 
-	// Patch cables
-	writer.writeArrayStart("patchCables");
-	for (int32_t c = 0; c < numPatchCables;
-	     c++) { // I have a feeling this should actually only do up to "numUsablePatchCables"... otherwise we end up
-		        // with like FM-related cables written to file for a subtractive preset... etc.
-		if (!patchCables[c].destinationParamDescriptor.isJustAParam()) {
-			continue; // If it's a depth-controlling cable, we'll deal with that separately, below.
-		}
+	// Writing can run MIDI input, which may create, delete or reorder cables. Take every route, with the amount a
+	// preset save records for it, before writing anything, and find a cable by its route only to write its curve.
+	struct Route {
+		ParamDescriptor destination;
+		PatchSource from;
+		Polarity polarity;
+		int32_t amount;
+	};
+	std::array<Route, kMaxNumPatchCables> routes{};
+	int32_t num_routes = numPatchCables;
+	for (int32_t c = 0; c < num_routes; c++) {
+		const PatchCable& cable = patchCables[c];
+		routes[c] = {.destination = cable.destinationParamDescriptor,
+		             .from = cable.from,
+		             .polarity = cable.polarity,
+		             .amount = cable.param.getCurrentValue()};
+	}
 
-		writer.writeOpeningTagBeginning("patchCable", true);
-		writer.writeAttribute("source", sourceToString(patchCables[c].from));
-		writer.writeAttribute("destination",
-		                      params::paramNameForFile(params::Kind::UNPATCHED_SOUND,
-		                                               patchCables[c].destinationParamDescriptor.getJustTheParam()));
-		writer.writeAttribute("polarity", polarityToString(patchCables[c].polarity).data());
+	auto write_amount = [&](const Route& route) {
 		writer.insertCommaIfNeeded();
 		writer.write("\n");
 		writer.printIndents();
 		writer.writeTagNameAndSeperator("amount");
 		writer.write("\"");
-		int32_t written = patchCables[c].param.writeToFile(writer, writeAutomation);
-		if (!writeAutomation) {
-			PresetSaveValues::record(this, getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from),
-			                         written);
+		uint8_t c = writeAutomation ? getPatchCableIndex(route.from, route.destination) : 255;
+		if (c == 255) {
+			std::array<char, 11> amount{'0', 'x'};
+			intToHex(route.amount, &amount[2]);
+			writer.write(amount.data());
+			writer.write("\"");
+			if (!writeAutomation) {
+				PresetSaveValues::record(this, getParamId(route.destination, route.from), route.amount);
+			}
+			return;
+		}
+		patchCables[c].param.writeToFile(writer, true);
+		writer.write("\"");
+		c = getPatchCableIndex(route.from, route.destination);
+		if (c == 255) {
+			return;
+		}
+		writer.writeAttribute("clipAmount", patchCables[c].clipValue.getValue());
+		writer.insertCommaIfNeeded();
+		writer.write("\n");
+		writer.printIndents();
+		writer.writeTagNameAndSeperator("relativeAmount");
+		writer.write("\"");
+		c = getPatchCableIndex(route.from, route.destination);
+		if (c != 255) {
+			patchCables[c].param.writeRelativeToFile(writer);
 		}
 		writer.write("\"");
-		if (writeAutomation) {
-			writer.writeAttribute("clipAmount", patchCables[c].clipValue.getValue());
-			writer.insertCommaIfNeeded();
-			writer.write("\n");
-			writer.printIndents();
-			writer.writeTagNameAndSeperator("relativeAmount");
-			writer.write("\"");
-			patchCables[c].param.writeRelativeToFile(writer);
-			writer.write("\"");
+	};
+
+	// Patch cables
+	writer.writeArrayStart("patchCables");
+	for (int32_t c = 0; c < num_routes;
+	     c++) { // I have a feeling this should actually only do up to "numUsablePatchCables"... otherwise we end up
+		        // with like FM-related cables written to file for a subtractive preset... etc.
+		const Route& route = routes[c];
+		if (!route.destination.isJustAParam()) {
+			continue; // If it's a depth-controlling cable, we'll deal with that separately, below.
 		}
 
+		writer.writeOpeningTagBeginning("patchCable", true);
+		writer.writeAttribute("source", sourceToString(route.from));
+		writer.writeAttribute("destination", params::paramNameForFile(params::Kind::UNPATCHED_SOUND,
+		                                                              route.destination.getJustTheParam()));
+		writer.writeAttribute("polarity", polarityToString(route.polarity).data());
+		write_amount(route);
+
 		// See if another cable(s) controls the range/depth of this cable
-		ParamDescriptor paramDescriptor = patchCables[c].destinationParamDescriptor;
-		paramDescriptor.addSource(patchCables[c].from);
+		ParamDescriptor paramDescriptor = route.destination;
+		paramDescriptor.addSource(route.from);
 		bool anyDepthControllingCablesFound = false;
-		for (int32_t d = 0; d < numPatchCables; d++) {
-			if (patchCables[d].destinationParamDescriptor == paramDescriptor) {
+		for (int32_t d = 0; d < num_routes; d++) {
+			const Route& depth = routes[d];
+			if (depth.destination == paramDescriptor) {
 				if (!anyDepthControllingCablesFound) {
 					anyDepthControllingCablesFound = true;
 					writer.writeOpeningTagEnd();
@@ -1149,30 +1177,9 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 				}
 
 				writer.writeOpeningTagBeginning("patchCable", true);
-				writer.writeAttribute("source", sourceToString(patchCables[d].from));
-				writer.writeAttribute("polarity", polarityToString(patchCables[d].polarity).data());
-				writer.insertCommaIfNeeded();
-				writer.write("\n");
-				writer.printIndents();
-				writer.writeTagNameAndSeperator("amount");
-				writer.write("\"");
-				int32_t written_depth = patchCables[d].param.writeToFile(writer, writeAutomation);
-				if (!writeAutomation) {
-					PresetSaveValues::record(this,
-					                         getParamId(patchCables[d].destinationParamDescriptor, patchCables[d].from),
-					                         written_depth);
-				}
-				writer.write("\"");
-				if (writeAutomation) {
-					writer.writeAttribute("clipAmount", patchCables[d].clipValue.getValue());
-					writer.insertCommaIfNeeded();
-					writer.write("\n");
-					writer.printIndents();
-					writer.writeTagNameAndSeperator("relativeAmount");
-					writer.write("\"");
-					patchCables[d].param.writeRelativeToFile(writer);
-					writer.write("\"");
-				}
+				writer.writeAttribute("source", sourceToString(depth.from));
+				writer.writeAttribute("polarity", polarityToString(depth.polarity).data());
+				write_amount(depth);
 				writer.closeTag(true);
 			}
 		}
@@ -1185,7 +1192,6 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 			writer.closeTag(true);
 		}
 	}
-	writing_ = false;
 	writer.writeArrayEnding("patchCables");
 }
 
@@ -1241,8 +1247,7 @@ void PatchCableSet::notifyParamValueModified(ModelStackWithAutoParam const* mode
 	// Delete the patch cable if it has no automation, clip offset or baseline, since it then has no effect. Each clip
 	// has its own PatchCableSet, so this deletes only this clip's cable; another clip's offset is on its own cable.
 	// This is a bit "dangerous" - it will probably delete the AutoParam that called us!
-	if (!writing_ && !modelStack->autoParam->containsSomething(0)
-	    && (getClipValueStorage(modelStack->paramId)->getOffset() == 0)
+	if (!modelStack->autoParam->containsSomething(0) && (getClipValueStorage(modelStack->paramId)->getOffset() == 0)
 	    && (getClipValueStorage(modelStack->paramId)->getPresetValue() == 0)) {
 		int32_t c = getPatchCableIndex(s, destination);
 		if (c != 255) {
