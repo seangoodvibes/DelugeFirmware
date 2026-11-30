@@ -210,15 +210,18 @@ void writeLayeredValue(Serializer& writer, int64_t value) {
 	writer.write(buffer.data());
 }
 
-bool readLayeredValue(Deserializer& reader, int64_t& value) {
+enum class ValueRead { OK, END, INVALID };
+
+// END means the string has ended, and its closing quote has been read.
+ValueRead readLayeredValue(Deserializer& reader, int64_t& value) {
 	const char* first = reader.readNextCharsOfTagOrAttributeValue(1);
 	if (first == nullptr) {
-		return false;
+		return ValueRead::END;
 	}
 	if (*first == 'w') {
 		const char* chars = reader.readNextCharsOfTagOrAttributeValue(16);
 		if (chars == nullptr) {
-			return false;
+			return ValueRead::END;
 		}
 		uint64_t high = hexToIntFixedLength(chars, 8);
 		uint64_t low = hexToIntFixedLength(chars + 8, 8);
@@ -229,7 +232,7 @@ bool readLayeredValue(Deserializer& reader, int64_t& value) {
 		digits[0] = *first;
 		const char* rest = reader.readNextCharsOfTagOrAttributeValue(7);
 		if (rest == nullptr) {
-			return false;
+			return ValueRead::END;
 		}
 		std::copy_n(rest, 7, digits.begin() + 1);
 		value = static_cast<int32_t>(hexToIntFixedLength(digits.data(), 8));
@@ -237,7 +240,12 @@ bool readLayeredValue(Deserializer& reader, int64_t& value) {
 	// Valid layer values fit comfortably here. Reject corrupt values which could overflow node storage,
 	// interpolation or baseline arithmetic.
 	constexpr int64_t limit = ParamNodeOffset::kMax / 8;
-	return value >= -limit && value <= limit;
+	return (value >= -limit && value <= limit) ? ValueRead::OK : ValueRead::INVALID;
+}
+
+// Reads the rest of a string which hasn't ended, so the next field can be read.
+void skipRestOfValue(Deserializer& reader) {
+	while (reader.readNextCharsOfTagOrAttributeValue(1) != nullptr) {}
 }
 } // namespace
 
@@ -259,14 +267,23 @@ PLACE_SDRAM_TEXT void AutoParamData::writeLayeredToFile(Serializer& writer) cons
 	}
 }
 
-PLACE_SDRAM_TEXT bool AutoParamData::readLayeredFromFile(Deserializer& reader, int32_t readAutomationUpToPos) {
+PLACE_SDRAM_TEXT Error AutoParamData::readLayeredFromFile(Deserializer& reader, int32_t readAutomationUpToPos) {
 	if (!reader.prepareToReadTagOrAttributeValueOneCharAtATime()) {
-		return false;
+		return Error::FILE_UNSUPPORTED;
 	}
 	const char* version = reader.readNextCharsOfTagOrAttributeValue(2);
+	if (version == nullptr) {
+		return Error::FILE_UNSUPPORTED;
+	}
 	int64_t clip_value = 0;
-	if (version == nullptr || version[0] != '1' || version[1] != ':' || !readLayeredValue(reader, clip_value)) {
-		return false;
+	ValueRead read =
+	    (version[0] == '1' && version[1] == ':') ? readLayeredValue(reader, clip_value) : ValueRead::INVALID;
+	if (read != ValueRead::OK) {
+		// A later version, or a corrupt string, leaves the parameter as it was.
+		if (read == ValueRead::INVALID) {
+			skipRestOfValue(reader);
+		}
+		return Error::FILE_UNSUPPORTED;
 	}
 	deleteAutomationBasicForSetup();
 	if (clipValue() != nullptr) {
@@ -275,16 +292,22 @@ PLACE_SDRAM_TEXT bool AutoParamData::readLayeredFromFile(Deserializer& reader, i
 	else {
 		setStandaloneValue(ClipParamValue::resolve(clip_value));
 	}
-	if (readAutomationUpToPos == 0) {
-		return true;
-	}
+	Error error = Error::NONE;
+	bool ended = false;
 	int32_t prev_pos = -1;
-	while (const char* position = reader.readNextCharsOfTagOrAttributeValue(8)) {
+	while (readAutomationUpToPos != 0) {
+		const char* position = reader.readNextCharsOfTagOrAttributeValue(8);
+		if (position == nullptr) {
+			ended = true;
+			break;
+		}
 		uint32_t pos = hexToIntFixedLength(position, 8);
 		bool interpolated = (pos & (uint32_t{1} << 31)) != 0;
 		pos &= ~(uint32_t{1} << 31);
 		int64_t offset = 0;
-		if (!readLayeredValue(reader, offset)) {
+		read = readLayeredValue(reader, offset);
+		if (read != ValueRead::OK) {
+			ended = read == ValueRead::END;
 			break;
 		}
 		if (std::cmp_less_equal(pos, prev_pos)) {
@@ -296,15 +319,19 @@ PLACE_SDRAM_TEXT bool AutoParamData::readLayeredFromFile(Deserializer& reader, i
 		prev_pos = static_cast<int32_t>(pos);
 		int32_t node_i = nodes.insertAtKey(prev_pos, true);
 		if (node_i == -1) {
+			error = Error::INSUFFICIENT_RAM;
 			break;
 		}
 		ParamNode* node = nodes.getElement(node_i);
 		node->offset = offset;
 		node->interpolated = interpolated;
 	}
+	if (!ended) {
+		skipRestOfValue(reader);
+	}
 	// Playback sets the value from the curve wherever it starts; until then, use the loop's start.
 	if (isAutomated()) {
 		setCurveValue(getOffsetAtPos(0, readAutomationUpToPos));
 	}
-	return true;
+	return error;
 }

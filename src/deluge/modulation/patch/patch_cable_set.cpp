@@ -943,7 +943,8 @@ PLACE_SDRAM_TEXT void PatchCableSet::readPatchCablesFromFile(Deserializer& reade
 					tempParam.readFromFile(reader, readAutomationUpToPos);
 				}
 				else if (strcmp(tagName, "amountLayered") == 0) {
-					has_layered_value = tempParam.readLayeredFromFile(reader, readAutomationUpToPos);
+					has_layered_value =
+					    tempParam.readLayeredFromFile(reader, readAutomationUpToPos) != Error::FILE_UNSUPPORTED;
 				}
 				else if (!strcmp(tagName, "rangeAdjustable")) { // Files before V3.2 had this
 					rangeAdjustable = reader.readTagOrAttributeValueInt();
@@ -972,7 +973,8 @@ PLACE_SDRAM_TEXT void PatchCableSet::readPatchCablesFromFile(Deserializer& reade
 								}
 								else if (strcmp(tagName, "amountLayered") == 0) {
 									has_layered_range =
-									    tempRangeParam.readLayeredFromFile(reader, readAutomationUpToPos);
+									    tempRangeParam.readLayeredFromFile(reader, readAutomationUpToPos)
+									    != Error::FILE_UNSUPPORTED;
 								}
 								else if (!strcmp(tagName, "polarity")) {
 									rangePolarity = stringToPolarity(reader.readTagOrAttributeValue());

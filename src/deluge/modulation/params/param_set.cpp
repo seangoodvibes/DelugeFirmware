@@ -284,7 +284,9 @@ void ParamSet::readParam(Deserializer& reader, ParamCollectionSummary* summary, 
 
 void ParamSet::readLayeredParam(Deserializer& reader, ParamCollectionSummary* summary, int32_t p,
                                 int32_t readAutomationUpToPos) {
-	if (params[p].readLayeredFromFile(reader, readAutomationUpToPos) && params[p].isAutomated()) {
+	// As for readParam(), a lack of memory leaves just the nodes that fitted.
+	params[p].readLayeredFromFile(reader, readAutomationUpToPos);
+	if (params[p].isAutomated()) {
 		paramHasAutomationNow(summary, p);
 	}
 }

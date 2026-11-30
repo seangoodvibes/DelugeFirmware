@@ -132,7 +132,7 @@ TEST(MIDIParamVectorTests, LayeredStringSurvivesLoadAndVectorRelocation) {
 	entry->clipValue.setValue(0);
 	MemoryDeserializer reader;
 	reader.bytes = written.bytes;
-	CHECK(entry->param.readLayeredFromFile(reader, 32));
+	CHECK(entry->param.readLayeredFromFile(reader, 32) == Error::NONE);
 	for (int cc = 255; cc >= 0; --cc) {
 		CHECK(params.getOrCreateParamFromCC(cc));
 	}

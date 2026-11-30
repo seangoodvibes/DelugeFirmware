@@ -598,7 +598,7 @@ TEST(AutoParamTests, LayeredStringRoundTripsSaturatedCurveAndScalar) {
 	clip.setValue(0);
 	MemoryDeserializer reader;
 	reader.bytes = written.bytes;
-	CHECK(param.readLayeredFromFile(reader, 32));
+	CHECK(param.readLayeredFromFile(reader, 32) == Error::NONE);
 	CHECK_EQUAL(scalar, param.getUnclampedClipValue());
 	CHECK_EQUAL(2, param.editNodes().getNumElements());
 	CHECK_EQUAL(100, param.editNodes().getElement(0)->offset);
@@ -632,7 +632,7 @@ TEST(AutoParamTests, LayeredStringDropsNodesPastTheReadLimit) {
 	param.writeLayeredToFile(written);
 	MemoryDeserializer reader;
 	reader.bytes = written.bytes;
-	CHECK(param.readLayeredFromFile(reader, 8));
+	CHECK(param.readLayeredFromFile(reader, 8) == Error::NONE);
 	CHECK_EQUAL(1, param.editNodes().getNumElements());
 	CHECK_EQUAL(-100, param.editNodes().getElement(0)->offset);
 	preset += 1000;
@@ -714,7 +714,7 @@ TEST(AutoParamTests, LayeredStringReadsNoNodesWhenAutomationIsNotRead) {
 	param.writeLayeredToFile(written);
 	MemoryDeserializer reader;
 	reader.bytes = written.bytes;
-	CHECK(param.readLayeredFromFile(reader, 0));
+	CHECK(param.readLayeredFromFile(reader, 0) == Error::NONE);
 	CHECK_EQUAL(125, param.getClipValue());
 	CHECK_FALSE(param.isAutomated());
 }
@@ -724,7 +724,7 @@ TEST(AutoParamTests, MalformedLayeredStringDoesNotChangeLoadedValue) {
 	for (char const* bytes : {"1:0000", "2:0000007D", "0x0000007D", "1:w00000000"}) {
 		MemoryDeserializer reader;
 		reader.bytes = bytes;
-		CHECK_FALSE(param.readLayeredFromFile(reader, 32));
+		CHECK(param.readLayeredFromFile(reader, 32) == Error::FILE_UNSUPPORTED);
 		CHECK_EQUAL(125, param.getClipValue());
 		CHECK_EQUAL(2, param.editNodes().getNumElements());
 	}
@@ -766,7 +766,7 @@ TEST(BoundParamDataTests, LayeredStringSurvivesCableLoadAndClone) {
 	temporary.bindClipValue(&temporary_scalar);
 	MemoryDeserializer reader;
 	reader.bytes = written.bytes;
-	CHECK(temporary.readLayeredFromFile(reader, 32));
+	CHECK(temporary.readLayeredFromFile(reader, 32) == Error::NONE);
 	copy.param.cloneFrom(&temporary, true);
 	temporary.deleteAutomationBasicForSetup();
 	CHECK_EQUAL(int64_t{INT32_MAX} + 1000, copy.clipValue.getUnclampedValue());
@@ -808,7 +808,7 @@ TEST(AutoParamTests, LayeredStringRetainsValuesBeyondEndpointDifferences) {
 	clip.setValue(0);
 	MemoryDeserializer reader;
 	reader.bytes = written.bytes;
-	CHECK(param.readLayeredFromFile(reader, 32));
+	CHECK(param.readLayeredFromFile(reader, 32) == Error::NONE);
 	CHECK_EQUAL(wide, param.getUnclampedClipValue());
 	CHECK_EQUAL(-wide, param.editNodes().getElement(0)->offset);
 }
@@ -837,7 +837,7 @@ TEST(AutoParamTests, LayeredStringStopsAtOffsetsBeyondNodeStorage) {
 	written.bytes.replace(written.bytes.size() - 8, 8, "w0100000000000000");
 	MemoryDeserializer reader;
 	reader.bytes = written.bytes;
-	CHECK(param.readLayeredFromFile(reader, 32));
+	CHECK(param.readLayeredFromFile(reader, 32) == Error::NONE);
 	CHECK_EQUAL(125, param.getClipValue());
 	CHECK_FALSE(param.isAutomated());
 }

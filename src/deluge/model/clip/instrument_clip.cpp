@@ -3061,9 +3061,14 @@ expressionParam:
 					reader.exitTag("cc");
 				}
 				else if (strcmp(tagName, "valueLayered") == 0) {
-					if (param != nullptr && param->readLayeredFromFile(reader, readAutomationUpToPos)
-					    && expressionParams != nullptr && param->isAutomated()) {
-						expressionParams->paramHasAutomationNow(summary, paramId);
+					if (param != nullptr) {
+						Error error = param->readLayeredFromFile(reader, readAutomationUpToPos);
+						if (error == Error::INSUFFICIENT_RAM) {
+							return error;
+						}
+						if (expressionParams != nullptr && param->isAutomated()) {
+							expressionParams->paramHasAutomationNow(summary, paramId);
+						}
 					}
 					reader.exitTag("valueLayered");
 				}
