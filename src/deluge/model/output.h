@@ -104,6 +104,9 @@ public:
 	// A live clip deletes a route left with no offset, automation or baseline when it's notified of the change. The
 	// owner's backed-up managers aren't notified, so this deletes theirs.
 	static void deleteEmptyBackedUpRoutes(Song* song, ModControllable* owner, int32_t id);
+	// A route created without its baseline moving isn't announced, so an active clip's sound recalculates its
+	// patching to the route's destination, as it does when a route is deleted.
+	void recalculateActivePatching(Song* song, ModControllable* owner, int32_t id);
 	// Announces each clip value a baseline change from previous has moved. Values in preserved did not move.
 	// offset_shift is the amount every other bound value's offset was shifted along with the baseline.
 	Error announcePresetParameterChange(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind,

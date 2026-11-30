@@ -1,6 +1,7 @@
 #include "CppUTest/TestHarness.h"
 #include "memory/general_memory_allocator.h"
 #include "mocks/memory.h"
+#include "mocks/sound_services.h"
 #include "model/action/action.h"
 #include "model/action/action_logger.h"
 #include "model/clip/clip.h"
@@ -21,6 +22,7 @@
 #include <new>
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace params = deluge::modulation::params;
 using params::Kind;
@@ -42,6 +44,8 @@ class LinkedOutput final : public Output {
 public:
 	explicit LinkedOutput(ModControllable* owner) : Output(OutputType::SYNTH), owner_(owner) {}
 	ModControllable* toModControllable() override { return owner_; }
+	// As launching a clip does, without playback.
+	void makeActive(Clip* clip) { activeClip = clip; }
 	bool matchesPreset(OutputType /*otherType*/, int32_t /*channel*/, int32_t /*channelSuffix*/,
 	                   char const* /*otherName*/, char const* /*dirPath*/) override {
 		unexpected("matchesPreset");
@@ -204,6 +208,17 @@ public:
 		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 		CHECK(cables(clip.paramManager).getAutoParamFromId(stack(memory, clip, id), true)->autoParam != nullptr);
 		cables(clip.paramManager).getClipValueStorage(id)->setValue(value);
+	}
+	// The routes a clip has, as their IDs.
+	static std::vector<int32_t> routesOf(ParamManager& manager) {
+		std::vector<int32_t> ids;
+		PatchCableSet& set = cables(manager);
+		ids.reserve(set.numPatchCables);
+		for (uint8_t c = 0; c < set.numPatchCables; ++c) {
+			ids.push_back(
+			    PatchCableSet::getParamId(set.patchCables[c].destinationParamDescriptor, set.patchCables[c].from));
+		}
+		return ids;
 	}
 	void deleteRoute(LinkedClip& clip, int32_t id) {
 		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
@@ -488,5 +503,99 @@ TEST(TrackLinkTests, SavingAPresetWhichReplacesARouteFitsAFullClip) {
 	CHECK(LinkedWorld::hasRoute(world.b.paramManager, replacement));
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 	CHECK(LinkedWorld::hasRoute(world.c.paramManager, replacement));
+}
+// Later edits which reuse a cleared route's baseline slot don't stop undoing the clear, which reclaims a slot and
+// recreates the route only where it was.
+TEST(TrackLinkTests, UndoingALinkedClearAfterItsBaselineSlotWasReused) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.b, kRoute);
+	world.fill(world.b);
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	// Linking each of the full clip's routes fills the baseline table, the last one reusing the cleared slot.
+	for (int32_t id : LinkedWorld::routesOf(world.b.paramManager)) {
+		CHECK(world.setLinked(id, kStrength) == Error::NONE);
+	}
+	LinkedWorld::undo();
+
+	LinkedWorld::undo();
+	CHECK(actionLogger.firstAction[AFTER] != nullptr);
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK(LinkedWorld::hasRoute(world.c.paramManager, kRoute));
+}
+
+// A strength turned through zero deletes and recreates the routes in one action; undo restores their polarities.
+TEST(TrackLinkTests, UndoingAStrengthChangeThroughZeroRestoresPolarities) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	Polarity other = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR ? Polarity::UNIPOLAR
+	                                                                                                : Polarity::BIPOLAR;
+	LinkedWorld::setPolarity(world.b.paramManager, kRoute, other);
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	CHECK(world.setLinked(kRoute, -kStrength) == Error::NONE);
+
+	LinkedWorld::undo();
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	CHECK(other == LinkedWorld::polarity(world.b.paramManager, kRoute));
+}
+
+// A route created or recreated without its shared strength moving updates the active clip's sound, as deleting one
+// does, so a held note hears it.
+TEST(TrackLinkTests, RestoringARouteAtAnUnchangedStrengthUpdatesTheActiveClip) {
+	LinkedWorld world;
+	world.output.makeActive(&world.a);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.a, kRoute);
+	LinkedWorld::forgetUndo();
+
+	int32_t before = parameter_test::patching_recalculations;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	CHECK(parameter_test::patching_recalculations > before);
+	LinkedWorld::undo();
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	before = parameter_test::patching_recalculations;
+	LinkedWorld::redo();
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	CHECK(parameter_test::patching_recalculations > before);
+	world.output.makeActive(nullptr);
+}
+
+// A preset which saves a route at zero and adds a replacement needs no extra slot in a full clip.
+TEST(TrackLinkTests, SavingAPresetWhichZeroesARouteAndAddsAnotherFitsAFullClip) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	LinkedWorld::forgetUndo();
+	world.fill(world.b);
+	const int32_t replacement = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	world.addRoute(world.a, replacement, kStrength);
+
+	PresetSaveValues saved;
+	PresetSaveValues::record(&LinkedWorld::cables(world.a.paramManager), kRoute, 0);
+	PresetSaveValues::record(&LinkedWorld::cables(world.a.paramManager), replacement, kStrength);
+	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	CHECK_EQUAL(0, world.linkedValue(kRoute));
+	CHECK_EQUAL(kStrength, world.linkedValue(replacement));
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, replacement));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+}
+
+// A preset saving a route at its unchanged shared strength still gives it to a clip which lacks it.
+TEST(TrackLinkTests, SavingARouteAtItsUnchangedStrengthGivesItToAClipWhichLacksIt) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	LinkedWorld::forgetUndo();
+	world.deleteRoute(world.b, kRoute);
+
+	PresetSaveValues saved;
+	PresetSaveValues::record(&LinkedWorld::cables(world.a.paramManager), kRoute, kStrength);
+	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK_EQUAL(kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
 }
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

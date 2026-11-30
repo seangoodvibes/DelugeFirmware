@@ -247,8 +247,9 @@ new baseline. The saved clip's records are unchanged, as are its values. The own
 backed-up managers, such as removed kit rows, are bound too, and gain any parameter
 the save adds to its clips.
 Clips lacking a saved MIDI CC or patch route gain it with no offset, so it follows
-the baseline. Routes in the baseline table which the preset did not save get a zero
-baseline. As after any edit, a clip's cable is then removed only if its offset and
+the baseline, even if the save doesn't move the baseline; an active clip's sound then
+recalculates its patching to the route, as when one is deleted. Routes in the baseline
+table which the preset did not save, or saved at zero, get a zero baseline. As after any edit, a clip's cable is then removed only if its offset and
 automation are also zero; otherwise it keeps its offset. Backed-up managers drop such a
 route too. A save checks that every manager has room for the routes it adds, counting the
 slots of the routes it clears there, and clears those before adding any.
@@ -445,9 +446,11 @@ already follow a zero baseline. A zero baseline deletes routes left with no effe
 owner's backed-up managers too, as they aren't notified like live clips. Each linked-edit
 undo record notes, before its first edit, which clips and backups have the route, and its
 polarity there. Undo and redo restore exactly that: they recreate the route only where it
-was, with its polarity, and delete one the edit added unless something has given it an
-offset or automation since. Setting an unchanged shared value which creates missing routes
-is recorded the same way.
+was, give it its polarity wherever it was, and delete one the edit added unless something
+has given it an offset or automation since. A route whose baseline slot later edits reused
+reclaims a zero slot first. Setting an unchanged shared value which creates missing routes
+is recorded the same way, and a route created or recreated without its baseline moving
+updates the active clip's sound.
 Zero-strength routes with a local offset are retained through save/load, since
 later shared edits can make them audible again. Reusing a zero baseline slot
 detaches only the routes bound to that slot. When a preset save moves a

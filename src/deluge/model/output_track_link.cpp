@@ -134,6 +134,10 @@ public:
 	PLACE_SDRAM_TEXT Error revert(TimeType /*time*/, ModelStack* stack) override {
 		Song* song = stack->song;
 		auto* preset = owner->getPresetValueStorage(kind, id);
+		if (preset == nullptr && kind == Kind::PATCH_CABLE) {
+			// Later edits can have reused the route's baseline slot. Reclaim a zero one, as the edit would.
+			preset = static_cast<ModControllableAudio*>(owner)->reuseZeroPresetPatchCable(song, id);
+		}
 		if (preset == nullptr && kind != Kind::PATCH_CABLE) {
 			return Error::INSUFFICIENT_RAM;
 		}
@@ -148,12 +152,16 @@ public:
 			}
 			return error;
 		}
-		Error error = recreateRoutes(song, *preset);
+		bool created = false;
+		Error error = restoreRoutes(song, *preset, created);
 		if (error != Error::NONE) {
 			return error;
 		}
 		if (value != previous || offset_shift != 0) {
 			error = output->applyPresetParameter(song, owner, kind, id, preset, value, offset_shift);
+		}
+		else if (created) {
+			output->recalculateActivePatching(song, owner, id);
 		}
 		deleteAddedRoutes(song);
 		routes.swap(now);
@@ -164,8 +172,9 @@ public:
 
 private:
 	// Before the baseline changes, as a linked edit creates routes: recreate each route the snapshot has where it's
-	// missing, with its polarity. Checked first, so a failure creates none.
-	PLACE_SDRAM_TEXT Error recreateRoutes(Song* song, int32_t baseline) const {
+	// missing, and give each route the snapshot has its polarity, which deleting and recreating it within the change
+	// can have reset. Checked first, so a failure creates none.
+	PLACE_SDRAM_TEXT Error restoreRoutes(Song* song, int32_t baseline, bool& created) const {
 		auto missing = [&](PatchCableSet* cables) {
 			const RouteState* state = routes.find(cables);
 			return state != nullptr && state->exists && cables->getClipValueStorage(id) == nullptr ? state : nullptr;
@@ -188,15 +197,18 @@ private:
 		    output, song, owner, kind, id,
 		    [&](ModelStackWithParamId* stack, Clip*) {
 			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
-			    const RouteState* state = missing(cables);
-			    if (state == nullptr) {
+			    const RouteState* state = routes.find(cables);
+			    if (state == nullptr || !state->exists) {
 				    return Error::NONE;
 			    }
-			    owner->bindPresetValues(stack->paramManager);
-			    if (cables->getAutoParamFromId(stack, true)->autoParam == nullptr) {
-				    return Error::INSUFFICIENT_RAM;
+			    if (missing(cables) != nullptr) {
+				    owner->bindPresetValues(stack->paramManager);
+				    if (cables->getAutoParamFromId(stack, true)->autoParam == nullptr) {
+					    return Error::INSUFFICIENT_RAM;
+				    }
+				    cables->getClipValueStorage(id)->setValue(baseline);
+				    created = true;
 			    }
-			    cables->getClipValueStorage(id)->setValue(baseline);
 			    uint8_t c = cables->getPatchCableIndex(source, destination);
 			    if (c != 255) {
 				    // Rendering reads the polarity directly, so no patching setup is needed.
@@ -381,6 +393,9 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 	}
 	Error error = materializeOutputParameter(this, song, owner, kind, id, previous, materialize);
 	if (error != Error::NONE || unchanged) {
+		if (error == Error::NONE && kind == Kind::PATCH_CABLE) {
+			recalculateActivePatching(song, owner, id);
+		}
 		return error;
 	}
 	return applyPresetParameter(song, owner, kind, id, preset, value, offset_shift);

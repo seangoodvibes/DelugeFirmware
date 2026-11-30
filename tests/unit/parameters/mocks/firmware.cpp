@@ -4,6 +4,7 @@
 #include "gui/ui/ui.h"
 #include "gui/views/view.h"
 #include "io/midi/midi_engine.h"
+#include "mocks/sound_services.h"
 #include "model/action/action.h"
 #include "model/action/action_logger.h"
 #include "model/clip/clip.h"
@@ -80,8 +81,12 @@ void Sound::notifyValueChangeViaLPF(int32_t /*unused*/, bool /*unused*/,
                                     int32_t /*unused*/, bool /*unused*/) {
 	unexpectedService();
 }
+namespace parameter_test {
+int32_t patching_recalculations = 0;
+} // namespace parameter_test
+// Rendering isn't run, so a sound only counts its patching recalculations.
 void Sound::recalculatePatchingToParam(uint8_t /*unused*/, ParamManagerForTimeline* /*unused*/) {
-	unexpectedService();
+	++parameter_test::patching_recalculations;
 }
 // Static host service storage only; no MIDI methods are exercised.
 // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init,bugprone-throwing-static-initialization)

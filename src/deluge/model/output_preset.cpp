@@ -25,6 +25,7 @@
 #include "modulation/midi/midi_param.h"
 #include "modulation/midi/midi_param_collection.h"
 #include "modulation/patch/patch_cable_set.h"
+#include "processing/sound/sound.h"
 #include "storage/preset_save_values.h"
 #include <array>
 #include <span>
@@ -93,6 +94,26 @@ PLACE_SDRAM_TEXT void shiftClipHistory(const ParamCollection* collection, int32_
 		}
 	}
 }
+// A preset saved at a parameter's unchanged baseline still gives the clips and backups lacking the parameter one,
+// following the baseline. A route created without its baseline moving isn't announced, so active clips recalculate
+// their patching to it.
+PLACE_SDRAM_TEXT Error materializeUnchangedParameter(Output* output, Song* song, ModControllable* owner, Kind kind,
+                                                     int32_t id, int32_t baseline) {
+	Error missing = visitOutputParameters(
+	    output, song, owner, kind, id,
+	    [&](ModelStackWithParamId* stack, Clip*) {
+		    return stack->paramCollection->getClipValueStorage(id) == nullptr ? Error::RESULT_TAG_UNUSED : Error::NONE;
+	    },
+	    true);
+	if (missing == Error::NONE) {
+		return Error::NONE;
+	}
+	Error error = materializePresetParameter(output, song, owner, kind, id, baseline);
+	if (error == Error::NONE && kind == Kind::PATCH_CABLE) {
+		output->recalculateActivePatching(song, owner, id);
+	}
+	return error;
+}
 } // namespace
 
 PLACE_SDRAM_TEXT Error Output::preparePresetParameter(Song* song, ModControllable* owner, Kind kind, int32_t id,
@@ -110,6 +131,21 @@ PLACE_SDRAM_TEXT Error Output::preparePresetParameter(Song* song, ModControllabl
 		return Error::NONE;
 	}
 	return materializePresetParameter(this, song, owner, kind, id, *preset);
+}
+
+PLACE_SDRAM_TEXT void Output::recalculateActivePatching(Song* song, ModControllable* owner, int32_t id) {
+	PatchSource source = PatchSource::NOT_AVAILABLE;
+	ParamDescriptor destination;
+	PatchCableSet::dissectParamId(id, &destination, &source);
+	static_cast<void>(
+	    visitOutputParameters(this, song, owner, Kind::PATCH_CABLE, id, [&](ModelStackWithParamId* stack, Clip* clip) {
+		    if (clip->isActiveOnOutput()) {
+			    static_cast<Sound*>(stack->modControllable)
+			        ->recalculatePatchingToParam(destination.getJustTheParam(),
+			                                     static_cast<ParamManagerForTimeline*>(stack->paramManager));
+		    }
+		    return Error::NONE;
+	    }));
 }
 
 PLACE_SDRAM_TEXT void Output::deleteEmptyBackedUpRoutes(Song* song, ModControllable* owner, int32_t id) {
@@ -198,7 +234,7 @@ PLACE_SDRAM_TEXT Error Output::rebasePresetParameter(Song* song, ModControllable
 		auto* audio = static_cast<ModControllableAudio*>(owner);
 		// Without a slot, a route already has the zero baseline.
 		if (*audio->getPresetPatchCableValues().find(id) == value) {
-			return Error::NONE;
+			return value != 0 ? materializeUnchangedParameter(this, song, owner, kind, id, value) : Error::NONE;
 		}
 		preset = owner->getPresetValueStorage(kind, id);
 		if (preset == nullptr) {
@@ -213,7 +249,7 @@ PLACE_SDRAM_TEXT Error Output::rebasePresetParameter(Song* song, ModControllable
 	}
 	int32_t previous = *preset;
 	if (previous == value) {
-		return Error::NONE;
+		return kind == Kind::MIDI ? materializeUnchangedParameter(this, song, owner, kind, id, value) : Error::NONE;
 	}
 	if (kind != Kind::PATCH_CABLE || value != 0) {
 		Error error = materializePresetParameter(this, song, owner, kind, id, previous);
@@ -254,8 +290,14 @@ PLACE_SDRAM_TEXT Error Output::rebasePresetParameter(Song* song, ModControllable
 }
 
 namespace {
-// Routes in the baseline table which the preset did not save get a zero baseline. Cleared before saved
-// routes are rebased, so each saved route finds a slot: the table can then hold every route of one clip.
+// Whether the preset gives a route a zero baseline: it saved it at zero, or didn't save it.
+bool savedAtZero(PresetSaveValues& saved, const ParamCollection* cables, int32_t id) {
+	auto value = saved.find(cables, id);
+	return !value.has_value() || *value == 0;
+}
+
+// Routes in the baseline table which the preset did not save, or saved at zero, get a zero baseline. Cleared before
+// saved routes are rebased, so each saved route finds a slot: the table can then hold every route of one clip.
 PLACE_SDRAM_TEXT Error clearUnsavedPatchCables(Output* output, Song* song, ModControllable* owner,
                                                ParamManager* manager, PresetSaveValues& saved) {
 	const ParamCollection* cables = nullptr;
@@ -271,7 +313,7 @@ PLACE_SDRAM_TEXT Error clearUnsavedPatchCables(Output* output, Song* song, ModCo
 	// Clearing a route only zeroes its entry, so the table doesn't change shape.
 	for (const auto& entry : std::span(table.entries).first(table.count)) {
 		auto id = static_cast<int32_t>(entry.id);
-		if (entry.value != 0 && !saved.find(cables, id).has_value()) {
+		if (entry.value != 0 && savedAtZero(saved, cables, id)) {
 			Error error = output->rebasePresetParameter(song, owner, Kind::PATCH_CABLE, id, 0, manager);
 			if (error != Error::NONE) {
 				return error;
@@ -291,8 +333,8 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 	size_t num_created = 0;
 	for (int32_t id : ids) {
 		auto value = saved.find(cables, id);
-		// As rebasePresetParameter() decides.
-		if (value.has_value() && *value != 0 && *table.find(id) != *value) {
+		// Clips lacking a route the save gives a nonzero baseline gain it, even if its baseline doesn't change.
+		if (value.has_value() && *value != 0) {
 			created.at(num_created++) = id;
 		}
 	}
@@ -305,7 +347,7 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 	size_t num_cleared = 0;
 	for (const auto& entry : std::span(table.entries).first(table.count)) {
 		auto id = static_cast<int32_t>(entry.id);
-		if (entry.value != 0 && !saved.find(cables, id).has_value()) {
+		if (entry.value != 0 && savedAtZero(saved, cables, id)) {
 			cleared.at(num_cleared++) = id;
 		}
 	}
