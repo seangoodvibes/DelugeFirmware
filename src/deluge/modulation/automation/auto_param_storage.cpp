@@ -26,8 +26,7 @@
 #include <bit>
 #include <utility>
 
-PLACE_SDRAM_TEXT int32_t AutoParamData::writeToFile(Serializer& writer, bool writeAutomation,
-                                                    const int32_t* valueForOverride) {
+int32_t AutoParamData::writeToFile(Serializer& writer, bool writeAutomation, const int32_t* valueForOverride) {
 	std::array<char, 9> buffer_storage{};
 	char* buffer = buffer_storage.data();
 
@@ -59,7 +58,7 @@ PLACE_SDRAM_TEXT int32_t AutoParamData::writeToFile(Serializer& writer, bool wri
 // Returns error code.
 // If you're gonna call this, you probably need to tell the ParamSet that this Param has automation now, if it does.
 // Or, to make things easier, you should just call the ParamSet instead, if possible.
-PLACE_SDRAM_TEXT Error AutoParamData::readFromFile(Deserializer& reader, int32_t readAutomationUpToPos) {
+Error AutoParamData::readFromFile(Deserializer& reader, int32_t readAutomationUpToPos) {
 
 	// Must first delete any automation because sometimes, due to that annoying support I have to do for late-2016
 	// files, we'll be overwriting a cloned ParamManager, which might have had automation.
@@ -251,7 +250,7 @@ void skipRestOfValue(Deserializer& reader) {
 
 // A song's parameter string, version 1: "1:", the clip value, then each node's position, with bit 31 set if it's
 // interpolated, as 8 hex digits, and its offset from the clip value. It holds all of the parameter's saved state.
-PLACE_SDRAM_TEXT void AutoParamData::writeLayeredToFile(Serializer& writer) const {
+void AutoParamData::writeLayeredToFile(Serializer& writer) const {
 	writer.write("1:");
 	writeLayeredValue(writer, getUnclampedClipValue());
 	for (int32_t i = 0; i < nodes.getNumElements(); ++i) {
@@ -267,7 +266,7 @@ PLACE_SDRAM_TEXT void AutoParamData::writeLayeredToFile(Serializer& writer) cons
 	}
 }
 
-PLACE_SDRAM_TEXT Error AutoParamData::readLayeredFromFile(Deserializer& reader, int32_t readAutomationUpToPos) {
+Error AutoParamData::readLayeredFromFile(Deserializer& reader, int32_t readAutomationUpToPos) {
 	if (!reader.prepareToReadTagOrAttributeValueOneCharAtATime()) {
 		return Error::FILE_UNSUPPORTED;
 	}

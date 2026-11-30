@@ -171,8 +171,8 @@ PLACE_SDRAM_TEXT Error Output::announcePresetParameterChange(Song* song, ModCont
 	});
 }
 
-Error Output::rebasePresetParameter(Song* song, ModControllable* owner, Kind kind, int32_t id, int32_t value,
-                                    ParamManager* saved) {
+PLACE_SDRAM_TEXT Error Output::rebasePresetParameter(Song* song, ModControllable* owner, Kind kind, int32_t id,
+                                                     int32_t value, ParamManager* saved) {
 	int32_t* preset = nullptr;
 	if (kind == Kind::PATCH_CABLE) {
 		auto* audio = static_cast<ModControllableAudio*>(owner);

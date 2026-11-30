@@ -29,8 +29,9 @@
 
 // Visit the manager's collection of this kind, if it has one.
 template <typename Callback>
-Error visitManagerParameter(ModelStackWithThreeMainThings* stack, ParamManager* manager, Clip* clip,
-                            deluge::modulation::params::Kind kind, int32_t id, const Callback& callback) {
+PLACE_SDRAM_TEXT Error visitManagerParameter(ModelStackWithThreeMainThings* stack, ParamManager* manager, Clip* clip,
+                                             deluge::modulation::params::Kind kind, int32_t id,
+                                             const Callback& callback) {
 	for (auto* summary = manager->summaries; summary->paramCollection; ++summary) {
 		auto* collection = summary->paramCollection;
 		if (collection->getParamKind() == kind) {
@@ -64,8 +65,9 @@ Error visitBackedUpParameters(Song* song, ModControllable* owner, deluge::modula
 // also visit the owner's backed-up managers. Those aren't playing, so only callers which prepare or bind
 // values include them.
 template <typename Callback>
-Error visitOutputParameters(Output* output, Song* song, ModControllable* owner, deluge::modulation::params::Kind kind,
-                            int32_t id, const Callback& callback, bool include_backups = false) {
+PLACE_SDRAM_TEXT Error visitOutputParameters(Output* output, Song* song, ModControllable* owner,
+                                             deluge::modulation::params::Kind kind, int32_t id,
+                                             const Callback& callback, bool include_backups = false) {
 	for (Clip* clip : AllClips::everywhere(song)) {
 		if (clip->output != output) {
 			continue;

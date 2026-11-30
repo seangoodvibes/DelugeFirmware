@@ -352,9 +352,11 @@ blocks can be reused by later allocations rather than fragmenting the heap. The
 collections a `ParamManager` sets up together (unpatched, patched and patch
 cable sets) share one allocation, as they are always moved and freed together;
 expression parameters, which come and go separately, have their own.
-Code that runs only on load, save, clone, undo/redo or a user edit is placed in SDRAM with
-`PLACE_SDRAM_TEXT`, as GUI code is, leaving internal RAM for the audio path.
-It must never be used on code that can run while rendering.
+Code that runs only on load, save, clone, undo/redo or a user edit runs from SDRAM,
+leaving internal RAM for the audio path. The linker script places serialization there,
+any function named `*ToFile` or `*FromFile` or taking a `Serializer` or `Deserializer`,
+as it does GUI code; other such code is marked `PLACE_SDRAM_TEXT`. That must never be
+used on code that can run while rendering.
 Preset arrays and additional firmware code still consume memory; emulator A/B
 measurements must include those costs as well as heap allocations. Hardware
 rendering performance needs separate verification before release.

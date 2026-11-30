@@ -1826,7 +1826,7 @@ Submenu songThresholdRecordingSubmenu{
 song::ConfigureMacros configureSongMacrosMenu{STRING_FOR_CONFIGURE_SONG_MACROS};
 song::MidiLearn midiLearnMenu{STRING_FOR_MIDI_LEARN};
 
-PLACE_SDRAM_BSS Submenu song_actions_menu{STRING_FOR_ACTIONS, {&reset_param_values_menu}};
+Submenu song_actions_menu{STRING_FOR_ACTIONS, {&reset_param_values_menu}};
 
 // Root menu for Song View
 menu_item::Submenu soundEditorRootMenuSongView{

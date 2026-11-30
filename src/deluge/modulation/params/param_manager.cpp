@@ -722,7 +722,7 @@ public:
 		NoteRow* note_row = model_stack->getNoteRowAllowNull();
 		belongs_to_note_row_ = note_row != nullptr && model_stack->paramManager == &note_row->paramManager;
 	}
-	Error revert(TimeType time, ModelStack* /*modelStack*/) override {
+	PLACE_SDRAM_TEXT Error revert(TimeType time, ModelStack* /*modelStack*/) override {
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 		auto* recorded = reinterpret_cast<ModelStackWithParamId*>(model_stack_memory_.data());
 		if (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(*recorded)) {

@@ -4375,7 +4375,7 @@ bool Sound::readParamTagFromFile(Deserializer& reader, char const* tagName, Para
 	return true;
 }
 
-PLACE_SDRAM_TEXT void Sound::writeParamsToFile(Serializer& writer, ParamManager* paramManager, bool writeAutomation) {
+void Sound::writeParamsToFile(Serializer& writer, ParamManager* paramManager, bool writeAutomation) {
 	// A song holds the parameters in the tags ModControllableAudio::writeParamTagsToFile() writes.
 	if (writeAutomation) {
 		writer.writeOpeningTagEnd();

@@ -134,8 +134,8 @@ PLACE_SDRAM_TEXT void detachPresetValues(ParamManager* manager) {
 
 // A song writes an output's baselines keyed by name, in decimal. Each fixed parameter has one.
 template <size_t N>
-PLACE_SDRAM_TEXT void writePresetParams(Serializer& writer, const char* tag, params::Kind kind,
-                                        const std::array<int32_t, N>& values, const std::bitset<N>& known) {
+void writePresetParams(Serializer& writer, const char* tag, params::Kind kind, const std::array<int32_t, N>& values,
+                       const std::bitset<N>& known) {
 	if (known.none()) {
 		return;
 	}
@@ -151,8 +151,8 @@ PLACE_SDRAM_TEXT void writePresetParams(Serializer& writer, const char* tag, par
 }
 
 template <size_t N>
-PLACE_SDRAM_TEXT void readPresetParams(Deserializer& reader, const char* tag, params::Kind kind,
-                                       std::array<int32_t, N>* values, std::bitset<N>* known) {
+void readPresetParams(Deserializer& reader, const char* tag, params::Kind kind, std::array<int32_t, N>* values,
+                      std::bitset<N>* known) {
 	params::ParamType first = kind == params::Kind::PATCHED ? 0 : params::UNPATCHED_START;
 	if (known != nullptr) {
 		known->reset();
@@ -706,7 +706,7 @@ void ModControllableAudio::writeAttributesToFile(Serializer& writer) {
 	}
 }
 
-PLACE_SDRAM_TEXT void ModControllableAudio::writeTagsToFile(Serializer& writer, bool savingSong) {
+void ModControllableAudio::writeTagsToFile(Serializer& writer, bool savingSong) {
 	if (savingSong && presets_ != nullptr) {
 		if (presets_->hasPatchCables) {
 			writer.writeOpeningTagBeginning("presetPatchCables");
@@ -847,7 +847,7 @@ void ModControllableAudio::writeParamAttributesToFile(Serializer& writer, ParamM
 }
 
 // A song holds a fixed collection's parameters in one tag, keyed by name. Each one's string holds its whole state.
-PLACE_SDRAM_TEXT void ModControllableAudio::writeLayeredParamTags(Serializer& writer, ParamManager* paramManager) {
+void ModControllableAudio::writeLayeredParamTags(Serializer& writer, ParamManager* paramManager) {
 	for (auto* summary = paramManager->summaries; summary->paramCollection != nullptr; ++summary) {
 		auto kind = summary->paramCollection->getParamKind();
 		bool patched = kind == params::Kind::PATCHED;
@@ -882,9 +882,8 @@ PLACE_SDRAM_TEXT void ModControllableAudio::writeLayeredParamTags(Serializer& wr
 }
 
 // Reads a tag written by writeLayeredParamTags(). Returns whether tagName was one.
-PLACE_SDRAM_TEXT bool ModControllableAudio::readLayeredParamTag(Deserializer& reader, char const* tagName,
-                                                                ParamManagerForTimeline* paramManager,
-                                                                int32_t readAutomationUpToPos) {
+bool ModControllableAudio::readLayeredParamTag(Deserializer& reader, char const* tagName,
+                                               ParamManagerForTimeline* paramManager, int32_t readAutomationUpToPos) {
 	bool patched = strcmp(tagName, "layeredPatchedParams") == 0;
 	if (!patched && strcmp(tagName, "layeredUnpatchedParams") != 0) {
 		return false;
@@ -922,8 +921,8 @@ PLACE_SDRAM_TEXT bool ModControllableAudio::readLayeredParamTag(Deserializer& re
 	return true;
 }
 
-PLACE_SDRAM_TEXT void ModControllableAudio::writeParamTagsToFile(Serializer& writer, ParamManager* paramManager,
-                                                                 bool writeAutomation, int32_t* valuesForOverride) {
+void ModControllableAudio::writeParamTagsToFile(Serializer& writer, ParamManager* paramManager, bool writeAutomation,
+                                                int32_t* valuesForOverride) {
 	if (writeAutomation) {
 		writeLayeredParamTags(writer, paramManager);
 		return;
@@ -942,9 +941,8 @@ PLACE_SDRAM_TEXT void ModControllableAudio::writeParamTagsToFile(Serializer& wri
 	writer.closeTag();
 }
 
-PLACE_SDRAM_TEXT bool ModControllableAudio::readParamTagFromFile(Deserializer& reader, char const* tagName,
-                                                                 ParamManagerForTimeline* paramManager,
-                                                                 int32_t readAutomationUpToPos) {
+bool ModControllableAudio::readParamTagFromFile(Deserializer& reader, char const* tagName,
+                                                ParamManagerForTimeline* paramManager, int32_t readAutomationUpToPos) {
 	ParamCollectionSummary* unpatchedParamsSummary = paramManager->getUnpatchedParamSetSummary();
 	UnpatchedParamSet* unpatchedParams = (UnpatchedParamSet*)unpatchedParamsSummary->paramCollection;
 

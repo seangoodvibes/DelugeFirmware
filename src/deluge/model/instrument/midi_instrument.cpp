@@ -432,8 +432,7 @@ PLACE_SDRAM_TEXT void MIDIInstrument::bindPresetValues(ParamManager* manager) {
 	collection->params.bindPresetValues(presetMidiValues_);
 }
 
-PLACE_SDRAM_TEXT void MIDIInstrument::writePresetMidiValuesToFile(Serializer& writer,
-                                                                  Clip* clipForSavingOutputOnly) const {
+void MIDIInstrument::writePresetMidiValuesToFile(Serializer& writer, Clip* clipForSavingOutputOnly) const {
 	if (hasPresetMidiValues_ || clipForSavingOutputOnly != nullptr) {
 		writer.writeOpeningTagBeginning("presetMidiValues");
 		for (int32_t cc = 0; cc < kNumPresetMidiValues; ++cc) {
@@ -458,7 +457,7 @@ PLACE_SDRAM_TEXT void MIDIInstrument::writePresetMidiValuesToFile(Serializer& wr
 	}
 }
 
-PLACE_SDRAM_TEXT void MIDIInstrument::readPresetMidiValuesFromFile(Deserializer& reader) {
+void MIDIInstrument::readPresetMidiValuesFromFile(Deserializer& reader) {
 	bool stored = ensurePresetMidiValues();
 	if (stored) {
 		std::fill_n(presetMidiValues_, kNumPresetMidiValues, 0);
@@ -472,7 +471,7 @@ PLACE_SDRAM_TEXT void MIDIInstrument::readPresetMidiValuesFromFile(Deserializer&
 	parameterBaselinesChanged();
 }
 
-PLACE_SDRAM_TEXT bool MIDIInstrument::writeDataToFile(Serializer& writer, Clip* clipForSavingOutputOnly, Song* song) {
+bool MIDIInstrument::writeDataToFile(Serializer& writer, Clip* clipForSavingOutputOnly, Song* song) {
 	// NonAudioInstrument::writeDataToFile(writer, clipForSavingOutputOnly, song); // Nope, this gets called within the
 	// below call
 	writeMelodicInstrumentAttributesToFile(writer, clipForSavingOutputOnly, song);
@@ -570,7 +569,7 @@ void MIDIInstrument::writeCCLabelsToFile(Serializer& writer) {
 	writer.closeTag();
 }
 
-PLACE_SDRAM_TEXT bool MIDIInstrument::readTagFromFile(Deserializer& reader, char const* tagName) {
+bool MIDIInstrument::readTagFromFile(Deserializer& reader, char const* tagName) {
 	if (strcmp(tagName, "presetMidiValues") == 0) {
 		readPresetMidiValuesFromFile(reader);
 		return true;

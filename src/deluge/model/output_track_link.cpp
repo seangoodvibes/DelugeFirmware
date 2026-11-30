@@ -107,7 +107,7 @@ public:
 			    return Error::NONE;
 		    }));
 	}
-	Error revert(TimeType /*time*/, ModelStack* stack) override {
+	PLACE_SDRAM_TEXT Error revert(TimeType /*time*/, ModelStack* stack) override {
 		auto* preset = owner->getPresetValueStorage(kind, id);
 		if (preset == nullptr && kind != Kind::PATCH_CABLE) {
 			return Error::INSUFFICIENT_RAM;
