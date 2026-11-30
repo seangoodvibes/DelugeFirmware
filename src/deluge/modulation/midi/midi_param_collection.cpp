@@ -315,10 +315,12 @@ void MIDIParamCollection::notifyParamValueModified(ModelStackWithAutoParam const
 	ParamCollection::notifyParamValueModified(modelStack, oldValue, newValue, automationChanged, automatedBefore,
 	                                          automatedNow);
 
-	if (deluge::modulation::params::AutomationTransition{.before = automatedBefore, .after = automatedNow}.sendMidi(
+	bool clip_active =
+	    !modelStack->timelineCounterIsSet() || static_cast<Clip*>(modelStack->getTimelineCounter())->isActiveOnOutput();
+	if ((clip_active || !InactiveClipsSilent::silent_)
+	    && deluge::modulation::params::AutomationTransition{.before = automatedBefore, .after = automatedNow}.sendMidi(
 	        modelStack->song->isOutputActiveInArrangement(static_cast<MIDIInstrument*>(modelStack->modControllable)),
-	        !modelStack->timelineCounterIsSet()
-	            || static_cast<Clip*>(modelStack->getTimelineCounter())->isActiveOnOutput())) {
+	        clip_active)) {
 		auto new_v = newValue;
 		bool current_value_changed = modelStack->modControllable->valueChangedEnoughToMatter(
 		    oldValue, new_v, getParamKind(), modelStack->paramId);

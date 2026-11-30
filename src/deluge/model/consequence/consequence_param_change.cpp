@@ -20,6 +20,7 @@
 #include "model/clip/instrument_clip.h"
 #include "model/consequence/consequence.h"
 #include "model/note/note_row.h"
+#include "modulation/midi/midi_param_collection.h"
 #include "modulation/params/param_collection.h"
 #include "modulation/params/param_node_vector.h"
 #include "util/functions.h"
@@ -44,6 +45,7 @@ Error ConsequenceParamChange::revert(TimeType time, ModelStack* modelStackWithSo
 		return Error::NONE; // The NoteRow is gone, and these params with it
 	}
 
+	MIDIParamCollection::InactiveClipsSilent silent(silentForInactiveMidiClips);
 	modelStack.paramCollection->remotelySwapParamState(&state, &modelStack);
 
 	return Error::NONE;

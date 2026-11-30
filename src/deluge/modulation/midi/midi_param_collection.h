@@ -49,6 +49,19 @@ public:
 	void processCurrentPos(ModelStackWithParamCollection* modelStack, int32_t ticksSkipped, bool reversed,
 	                       bool didPingpong, bool mayInterpolate) override;
 	void remotelySwapParamState(AutoParamState* state, ModelStackWithParamId* modelStack) override;
+	// While one exists with silent set, a change to a clip not active on its output isn't transmitted.
+	class InactiveClipsSilent {
+	public:
+		explicit InactiveClipsSilent(bool silent) : previous_(silent_) { silent_ = previous_ || silent; }
+		~InactiveClipsSilent() { silent_ = previous_; }
+		InactiveClipsSilent(const InactiveClipsSilent&) = delete;
+		InactiveClipsSilent& operator=(const InactiveClipsSilent&) = delete;
+
+	private:
+		friend class MIDIParamCollection;
+		inline static bool silent_ = false;
+		bool previous_;
+	};
 	void deleteAllAutomation(Action* action, ModelStackWithParamCollection* modelStack) override;
 	Error makeInterpolatedCCsGoodAgain(int32_t clipLength);
 	void grabValuesFromPos(uint32_t pos, ModelStackWithParamCollection* modelStack) override;

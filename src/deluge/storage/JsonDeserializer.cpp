@@ -566,12 +566,15 @@ void JsonDeserializer::exitTag(char const* exitTagName, bool closeObject) {
 			in_string = escaped || currentChar != '"';
 			escaped = !escaped && currentChar == '\\';
 		}
-		else if (currentChar == '"')
+		else if (currentChar == '"') {
 			in_string = true;
-		else if (currentChar == leadingChar)
+		}
+		else if (currentChar == leadingChar) {
 			balanceCtr++;
-		else if (currentChar == trailingChar)
+		}
+		else if (currentChar == trailingChar) {
 			balanceCtr--;
+		}
 	}
 }
 

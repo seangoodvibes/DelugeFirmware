@@ -26,6 +26,7 @@
 #include "modulation/midi/midi_param_collection.h"
 #include "modulation/patch/patch_cable_set.h"
 #include "storage/preset_save_values.h"
+#include <array>
 #include <span>
 
 using deluge::modulation::params::Kind;
@@ -35,6 +36,20 @@ namespace {
 // so it follows the baseline. This changes no value.
 PLACE_SDRAM_TEXT Error materializePresetParameter(Output* output, Song* song, ModControllable* owner, Kind kind,
                                                   int32_t id, int32_t baseline) {
+	if (kind == Kind::PATCH_CABLE) {
+		// Creating a route fails only at the cable limit. Check every manager first, so a failure creates none.
+		Error error = visitOutputParameters(
+		    output, song, owner, kind, id,
+		    [&](ModelStackWithParamId* stack, Clip*) {
+			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+			    bool full = cables->getClipValueStorage(id) == nullptr && cables->numPatchCables >= kMaxNumPatchCables;
+			    return full ? Error::INSUFFICIENT_RAM : Error::NONE;
+		    },
+		    true);
+		if (error != Error::NONE) {
+			return error;
+		}
+	}
 	return visitOutputParameters(
 	    output, song, owner, kind, id,
 	    [&](ModelStackWithParamId* stack, Clip*) {
@@ -197,12 +212,15 @@ Error Output::rebasePresetParameter(Song* song, ModControllable* owner, Kind kin
 	}
 	rebasePresetHistory(owner, kind, id, int64_t{value} - previous);
 	// Each other clip keeps its offset, so its undo records move with the baseline.
-	Error shifted = visitOutputParameters(this, song, owner, kind, id, [&](ModelStackWithParamId* stack, Clip*) {
-		if (stack->paramManager != saved) {
-			shiftClipHistory(stack->paramCollection, id, int64_t{value} - previous);
-		}
-		return Error::NONE;
-	});
+	Error shifted = visitOutputParameters(
+	    this, song, owner, kind, id,
+	    [&](ModelStackWithParamId* stack, Clip*) {
+		    if (stack->paramManager != saved) {
+			    shiftClipHistory(stack->paramCollection, id, int64_t{value} - previous);
+		    }
+		    return Error::NONE;
+	    },
+	    true);
 	if (shifted != Error::NONE) {
 		return shifted;
 	}
@@ -256,8 +274,15 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 			continue;
 		}
 		int32_t count = 0;
+		// Rebasing a route can delete it, moving the routes after it, so visit the routes by ID.
+		std::array<int32_t, kMaxNumPatchCables> cable_ids{};
 		if (kind == Kind::PATCH_CABLE) {
-			count = static_cast<PatchCableSet*>(collection)->numPatchCables;
+			auto* cables = static_cast<PatchCableSet*>(collection);
+			count = cables->numPatchCables;
+			for (int32_t c = 0; c < count; ++c) {
+				const auto& cable = cables->patchCables[c];
+				cable_ids[c] = PatchCableSet::getParamId(cable.destinationParamDescriptor, cable.from);
+			}
 		}
 		else if (kind == Kind::MIDI) {
 			count = static_cast<MIDIParamCollection*>(collection)->params.getNumElements();
@@ -268,8 +293,7 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 		for (int32_t i = 0; i < count; ++i) {
 			int32_t id = i;
 			if (kind == Kind::PATCH_CABLE) {
-				auto& cable = static_cast<PatchCableSet*>(collection)->patchCables[i];
-				id = PatchCableSet::getParamId(cable.destinationParamDescriptor, cable.from);
+				id = cable_ids[i];
 			}
 			else if (kind == Kind::MIDI) {
 				id = static_cast<int32_t>(static_cast<MIDIParamCollection*>(collection)->params.getElement(i)->cc);

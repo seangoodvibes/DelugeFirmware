@@ -723,12 +723,16 @@ public:
 		belongs_to_note_row_ = note_row != nullptr && model_stack->paramManager == &note_row->paramManager;
 	}
 	Error revert(TimeType time, ModelStack* /*modelStack*/) override {
-		// The copied stack is used as ConsequenceParamChange uses its own.
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-		auto* stack = reinterpret_cast<ModelStackWithParamId*>(model_stack_memory_.data());
-		if (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(*stack)) {
+		auto* recorded = reinterpret_cast<ModelStackWithParamId*>(model_stack_memory_.data());
+		if (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(*recorded)) {
 			return Error::NONE; // The NoteRow is gone, and these params with it
 		}
+		// Recreating a route sets up patching, which writes other cables' IDs onto the stack it's given. Work on
+		// a copy, so the recorded route stays the one the next undo or redo acts on.
+		auto memory = model_stack_memory_;
+		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+		auto* stack = reinterpret_cast<ModelStackWithParamId*>(memory.data());
 		auto* collection = stack->paramCollection;
 		bool cable = collection->getParamKind() == deluge::modulation::params::Kind::PATCH_CABLE;
 		if (!created_) {
@@ -794,6 +798,8 @@ PLACE_SDRAM_TEXT Error snapshotResetValue(Action& action, ModelStackWithAutoPara
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
 		const auto& recorded = change->modelStack;
 		if (recorded.paramCollection == stack->paramCollection && recorded.paramId == stack->paramId) {
+			// Like the reset, its undo and redo don't transmit an inactive MIDI clip's values.
+			change->silentForInactiveMidiClips = true;
 			return change->state.nodes.getNumElements() == stack->autoParam->nodeCount() ? Error::NONE
 			                                                                             : Error::INSUFFICIENT_RAM;
 		}

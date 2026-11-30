@@ -512,9 +512,11 @@ PLACE_SDRAM_TEXT void PatchCableSet::deleteRoute(ModelStackWithParamCollection c
 	if (c == 255) {
 		return;
 	}
-	// Patching may write further fields onto the stack it's given while reordering cables.
-	auto local_stack = *modelStack;
-	deletePatchCable(&local_stack, c);
+	// Patching writes further fields, such as a param ID, onto the stack it's given, so give it a full-sized copy.
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	copyModelStack(memory.data(), modelStack, sizeof(ModelStackWithParamCollection));
+	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+	deletePatchCable(reinterpret_cast<ModelStackWithParamCollection*>(memory.data()), c);
 	if (!modelStack->timelineCounterIsSet()
 	    || static_cast<Clip*>(modelStack->getTimelineCounter())->isActiveOnOutput()) {
 		static_cast<Sound*>(modelStack->modControllable)

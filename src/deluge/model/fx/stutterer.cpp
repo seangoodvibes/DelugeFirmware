@@ -89,7 +89,7 @@ Error Stutterer::beginStutter(void* source, ParamManagerForTimeline* paramManage
 		// Save the clip value, including any part hidden by saturation, to restore afterwards. The render
 		// value only chooses the division.
 		ClipParamValue* clip = unpatchedParams->getClipValueStorage(params::UNPATCHED_STUTTER_RATE);
-		valueBeforeStuttering = (clip != nullptr) ? clip->getUnclampedValue() : param_value;
+		clip_value_before_stuttering_ = (clip != nullptr) ? clip->getUnclampedValue() : param_value;
 		lastQuantizedKnobDiff = knob_pos;
 
 		// When stuttering, we center the value at 0, so the center is the reference for the stutter rate that we
@@ -209,11 +209,11 @@ void Stutterer::endStutter(ParamManagerForTimeline* paramManager) {
 			// Sset back the value it had just before stuttering so orange LEDs are redrawn.
 			ClipParamValue* clip = unpatchedParams->getClipValueStorage(params::UNPATCHED_STUTTER_RATE);
 			if (clip != nullptr) {
-				clip->setUnclampedValue(valueBeforeStuttering);
+				clip->setUnclampedValue(clip_value_before_stuttering_);
 			}
 			else {
 				unpatchedParams->params[params::UNPATCHED_STUTTER_RATE].setCurrentValueBasicForSetup(
-				    ClipParamValue::resolve(valueBeforeStuttering));
+				    ClipParamValue::resolve(clip_value_before_stuttering_));
 			}
 		}
 		else {
@@ -226,6 +226,6 @@ void Stutterer::endStutter(ParamManagerForTimeline* paramManager) {
 	}
 	// Reset temporary and diff values for Quantized stutter
 	lastQuantizedKnobDiff = 0;
-	valueBeforeStuttering = 0;
+	clip_value_before_stuttering_ = 0;
 	stutterSource = nullptr;
 }

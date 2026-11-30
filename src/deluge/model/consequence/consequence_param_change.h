@@ -32,6 +32,8 @@ public:
 		ModelStackWithParamId modelStack; // TODO: yikes, is this safe? What about NoteRow pointers etc?
 	};
 	AutoParamState state;
+	// Set for a reset's snapshot: reverting it doesn't transmit a MIDI clip's values unless the clip is active.
+	bool silentForInactiveMidiClips = false;
 	// NoteRows are stored by value and move when rows are added or removed. Point a copied stack whose
 	// collection belongs to a NoteRow at that row again; false if the row is gone, with its parameters.
 	static bool refreshNoteRowPointers(ModelStackWithParamId& modelStack);
