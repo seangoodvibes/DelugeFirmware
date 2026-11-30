@@ -2202,7 +2202,8 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 
 				resetNode = nodes.getElement(resetI);
 				resetNode->pos = resetPos;
-				resetNode->interpolated = finalNode.interpolated;
+				// Keep a ramp through the end, which the clipboard doesn't record.
+				resetNode->interpolated = ramp_out_of_end || finalNode.interpolated;
 			}
 
 			resetNode->offset = end_reset_offset;
