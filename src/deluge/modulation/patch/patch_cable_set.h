@@ -51,7 +51,8 @@ public:
 	int32_t getValueForControl(int32_t paramId, ModelStackWithThreeMainThings const* modelStack) override;
 	void bindPresetValues(const PatchCablePresetValues* values);
 	void detachPresetSlot(const int32_t* slot);
-	void setupPatching(ModelStackWithParamCollection const* modelStack);
+	// False without memory, leaving no patching, or, if keepPatchingOnFailure, the patching as it was.
+	bool setupPatching(ModelStackWithParamCollection const* modelStack, bool keepPatchingOnFailure = false);
 	bool doesDestinationDescriptorHaveAnyCables(ParamDescriptor destinationParamDescriptor);
 	uint8_t getPatchCableIndex(PatchSource from, ParamDescriptor destinationParamDescriptor,
 	                           ModelStackWithParamCollection const* modelStack = nullptr,

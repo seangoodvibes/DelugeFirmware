@@ -146,6 +146,9 @@ public:
 	// route. The setter then creates it in every clip sharing the output once all of them have room, unless the edit
 	// clears it, so the control mustn't create it first. An edit of a region stays in its clip.
 	static bool linkedEditCreatesRoute(ModelStackWithParamId const* modelStack, bool region);
+	// A control recalling a linked route's shared strength, e.g. a MIDI knob sent its position, creates the route
+	// in clips lacking it, at the full strength the position approximates.
+	static Error recallLinkedRoute(ModelStackWithParamId const* modelStack);
 	// A preset save moved this baseline by difference. Undo records hold absolute baselines, so shift
 	// those for this parameter by the same amount: undoing a linked edit then still moves the baseline
 	// as much as the edit did. A record keeps any part its baseline can't hold as an offset shift.

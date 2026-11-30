@@ -56,6 +56,8 @@ public:
 	bool setActiveClip(ModelStackWithTimelineCounter* modelStack, PgmChangeSend maySendMIDIPGMs) override;
 	bool writeDataToFile(Serializer& writer, Clip* clipForSavingOutputOnly, Song* song) override;
 	bool readTagFromFile(Deserializer& reader, char const* tagName) override;
+	// Fails if a tag couldn't be held, e.g. the preset baselines without memory for them.
+	Error readFromFile(Deserializer& reader, Song* song, Clip* clip, int32_t readAutomationUpToPos) override;
 	Error readModKnobAssignmentsFromFile(int32_t readAutomationUpToPos,
 	                                     ParamManagerForTimeline* paramManager = nullptr);
 
@@ -172,6 +174,7 @@ private:
 	// It is allocated in SDRAM on first use; until then every baseline reads as zero.
 	int32_t* presetMidiValues_ = nullptr;
 	bool hasPresetMidiValues_ = false;
+	Error presetMidiValuesReadError_ = Error::NONE;
 	bool ensurePresetMidiValues();
 	void writePresetMidiValuesToFile(Serializer& writer, Clip* clipForSavingOutputOnly) const;
 	void readPresetMidiValuesFromFile(Deserializer& reader);

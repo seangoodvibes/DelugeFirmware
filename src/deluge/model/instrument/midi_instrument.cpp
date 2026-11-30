@@ -441,7 +441,8 @@ void MIDIInstrument::writePresetMidiValuesToFile(Serializer& writer, Clip* clipF
 				auto* collection = clipForSavingOutputOnly->paramManager.getMIDIParamCollection();
 				auto* entry = collection != nullptr ? collection->params.getParamFromCC(cc) : nullptr;
 				value = entry != nullptr ? entry->param.getCurrentValue() : value;
-				if (entry != nullptr) {
+				// A CC the clip lacks is saved at its baseline, which clips lacking it then gain too.
+				if (collection != nullptr && (entry != nullptr || value != 0)) {
 					PresetSaveValues::record(collection, cc, value);
 				}
 			}
@@ -459,6 +460,10 @@ void MIDIInstrument::writePresetMidiValuesToFile(Serializer& writer, Clip* clipF
 
 void MIDIInstrument::readPresetMidiValuesFromFile(Deserializer& reader) {
 	bool stored = ensurePresetMidiValues();
+	if (!stored) {
+		// Loading without the baselines would lose them, so the load fails.
+		presetMidiValuesReadError_ = Error::INSUFFICIENT_RAM;
+	}
 	if (stored) {
 		std::fill_n(presetMidiValues_, kNumPresetMidiValues, 0);
 	}
@@ -567,6 +572,12 @@ void MIDIInstrument::writeCCLabelsToFile(Serializer& writer) {
 		}
 	}
 	writer.closeTag();
+}
+
+Error MIDIInstrument::readFromFile(Deserializer& reader, Song* song, Clip* clip, int32_t readAutomationUpToPos) {
+	presetMidiValuesReadError_ = Error::NONE;
+	Error error = NonAudioInstrument::readFromFile(reader, song, clip, readAutomationUpToPos);
+	return error != Error::NONE ? error : presetMidiValuesReadError_;
 }
 
 bool MIDIInstrument::readTagFromFile(Deserializer& reader, char const* tagName) {

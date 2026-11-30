@@ -1177,7 +1177,10 @@ void AutoParam::setValueForRegion(uint32_t pos, uint32_t length, int32_t value,
 	// First, special case if our region covers the whole NoteRow / Clip / TimelineCounter
 	if (length == effectiveLength) {
 		if (isAutomated()) {
-			deleteAutomation(action, modelStack);
+			// Notified once the value is in place, below: notifying now could delete a patch cable left with no
+			// effect, moving another cable into this one's place.
+			deleteAutomation(action, modelStack, false);
+			automationChanged = true;
 		}
 		else {
 			if (action) {
@@ -2402,6 +2405,10 @@ void AutoParam::transposeCCValuesToChannelPressureValues() {
 	}
 
 	setCurrentValueBasicForSetup((getCurrentValue() >> 1) + (1 << 30));
+	// Removing the automation leaves the clip value, so it converts too, the nodes keeping their values.
+	if (isAutomated() && hasClipValueBinding()) {
+		setClipValueKeepingCurve((getClipValue() >> 1) + (1 << 30));
+	}
 }
 
 /// this is used in arranger view to delete time between automation nodes (shift + <>)

@@ -779,10 +779,212 @@ TEST(TrackLinkTests, ALinkedMidiEditWithoutMemoryKeepsTheRedoHistory) {
 	parameter_test::failAllocationsAfter(0, 2);
 	CHECK(output.setPresetParameter(&song, &owner, Kind::MIDI, 2, 7) == Error::INSUFFICIENT_RAM);
 	CHECK_EQUAL(0, owner.baselines.at(2));
+	CHECK(a.paramManager.getMIDIParamCollection()->params.getParamFromCC(2) == nullptr);
 	CHECK(b.paramManager.getMIDIParamCollection()->params.getParamFromCC(2) == nullptr);
 	LinkedWorld::redo();
 	CHECK_EQUAL(5, owner.baselines.at(1));
 	actionLogger.deleteAllLogs();
 	currentSong = nullptr;
+}
+// A full-loop edit of an automated route whose clip value is zero deletes its automation, which leaves the route
+// with no effect. The route is deleted only once the new value is in place, so no other cable is written to.
+TEST(TrackLinkTests, AFullLoopEditOfAnAutomatedRouteLeavesOtherRoutes) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.a.loopLength = 12;
+	const int32_t velocity = routeId(PatchSource::VELOCITY, params::LOCAL_LPF_FREQ);
+	world.addRoute(world.a, kRoute, 0);
+	world.addRoute(world.a, velocity, kStrength);
+	AutoParam* automated = LinkedWorld::cables(world.a.paramManager).getParam(kRoute);
+	CHECK(automated->setNodeAtPos(0, kStrength, false) >= 0);
+	CHECK(automated->setNodeAtPos(6, kStrength * 2, false) >= 0);
+
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	automated->setValueForRegion(0, 12, kStrength / 2, world.stack(memory, world.a, kRoute)->addAutoParam(automated),
+	                             ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	ClipParamValue* edited = LinkedWorld::cables(world.a.paramManager).getClipValueStorage(kRoute);
+	CHECK(edited != nullptr);
+	CHECK_EQUAL(kStrength / 2, edited != nullptr ? edited->getValue() : 0);
+	ClipParamValue* other = LinkedWorld::cables(world.a.paramManager).getClipValueStorage(velocity);
+	CHECK(other != nullptr);
+	CHECK_EQUAL(kStrength, other != nullptr ? other->getValue() : 0);
+}
+
+// Creating a route rebuilds a clip's patching. Without memory for that, the clip keeps the patching it had and the
+// linked edit fails, rather than one clip silently losing its modulation.
+TEST(TrackLinkTests, ALinkedEditWithoutMemoryToPatchARouteKeepsEachClipsPatching) {
+	const int32_t second = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_FREQ);
+	for (size_t attempts = 0; attempts < 40; ++attempts) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		LinkedWorld::forgetUndo();
+		parameter_test::failAllocationsAfter(attempts, 1);
+		Error error = world.setLinked(second, kStrength);
+		parameter_test::resetAllocator();
+		for (LinkedClip* clip : world.clips()) {
+			CHECK(LinkedWorld::cables(clip->paramManager).doesParamHaveSomethingPatchedToIt(params::LOCAL_LPF_FREQ));
+			CHECK(error != Error::NONE || LinkedWorld::hasRoute(clip->paramManager, second));
+		}
+	}
+}
+
+// A preset save gives clips lacking a saved route the polarity the saved clip has it with.
+TEST(TrackLinkTests, SavingAPresetGivesACreatedRouteTheSavedPolarity) {
+	LinkedWorld world;
+	Polarity other = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR ? Polarity::UNIPOLAR
+	                                                                                                : Polarity::BIPOLAR;
+	world.addRoute(world.a, kRoute, kStrength);
+	LinkedWorld::setPolarity(world.a.paramManager, kRoute, other);
+
+	PresetSaveValues saved;
+	PresetSaveValues::record(&LinkedWorld::cables(world.a.paramManager), kRoute, kStrength);
+	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK(other == LinkedWorld::polarity(world.b.paramManager, kRoute));
+}
+
+// Without Track Link, a route a clip creates, e.g. to show its automation lane, plays nothing until edited, as the
+// clip without it did. With Track Link it follows the shared strength.
+TEST(TrackLinkTests, ARouteAClipCreatesFollowsTheBaselineOnlyWithTrackLink) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.b, kRoute);
+	world.deleteRoute(world.c, kRoute);
+	world.output.trackLink = false;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	CHECK(LinkedWorld::cables(world.b.paramManager)
+	          .getAutoParamFromId(world.stack(memory, world.b, kRoute), true)
+	          ->autoParam
+	      != nullptr);
+	CHECK_EQUAL(0, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+
+	world.output.trackLink = true;
+	CHECK(LinkedWorld::cables(world.c.paramManager)
+	          .getAutoParamFromId(world.stack(memory, world.c, kRoute), true)
+	          ->autoParam
+	      != nullptr);
+	CHECK_EQUAL(kStrength, LinkedWorld::cables(world.c.paramManager).getClipValueStorage(kRoute)->getValue());
+}
+
+// A control recalling a linked route's shared strength, as a learned MIDI knob sent its position does, creates
+// the route in every clip lacking it at the full strength, whichever clip it's sent to.
+TEST(TrackLinkTests, RecallingALinkedRouteRestoresItAtItsFullStrength) {
+	constexpr int32_t fine = 0x00400000;
+	for (bool from_lacking_clip : {false, true}) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, fine) == Error::NONE);
+		world.deleteRoute(world.b, kRoute);
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		CHECK(Output::recallLinkedRoute(world.stack(memory, from_lacking_clip ? world.b : world.a, kRoute))
+		      == Error::NONE);
+		CHECK_EQUAL(fine, world.linkedValue(kRoute));
+		for (LinkedClip* clip : world.clips()) {
+			CHECK(LinkedWorld::hasRoute(clip->paramManager, kRoute));
+			CHECK_EQUAL(fine, LinkedWorld::cables(clip->paramManager).getClipValueStorage(kRoute)->getValue());
+		}
+	}
+}
+
+namespace {
+// Routes other than kRoute, to fill the baseline table.
+int32_t otherRoute(int32_t i) {
+	return routeId(i % 2 == 0 ? PatchSource::ENVELOPE_1 : PatchSource::ENVELOPE_2,
+	               params::LOCAL_OSC_A_VOLUME + (i / 2));
+}
+} // namespace
+
+// Undoing an action which swapped routes with every baseline slot in use frees the slot of a route the action
+// added before restoring one it cleared.
+TEST(TrackLinkTests, UndoingARouteSwapWithAFullBaselineTable) {
+	LinkedWorld world;
+	const int32_t cleared = otherRoute(0);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	for (int32_t i = 0; world.sound.getPresetPatchCableValues().count < kMaxNumPatchCables; ++i) {
+		CHECK(world.setLinked(otherRoute(i), kStrength) == Error::NONE);
+	}
+	const int32_t added = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	CHECK(world.setLinked(added, kStrength) == Error::NONE);
+	CHECK(world.setLinked(cleared, 0) == Error::NONE);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+
+	LinkedWorld::undo();
+	CHECK(actionLogger.firstAction[AFTER] != nullptr);
+	CHECK_EQUAL(kStrength, world.linkedValue(cleared));
+	CHECK_EQUAL(0, world.linkedValue(added));
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, cleared));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, added));
+	LinkedWorld::redo();
+	CHECK_EQUAL(kStrength, world.linkedValue(added));
+	CHECK_EQUAL(0, world.linkedValue(cleared));
+}
+
+// Clearing a route with no baseline slot changes nothing, so it needs no slot, even with every one in use.
+TEST(TrackLinkTests, ClearingARouteWithoutABaselineSlotNeedsNone) {
+	LinkedWorld world;
+	for (int32_t i = 0; world.sound.getPresetPatchCableValues().count < kMaxNumPatchCables; ++i) {
+		CHECK(world.setLinked(otherRoute(i), kStrength) == Error::NONE);
+	}
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+}
+
+// A preset saving a CC the clip lacks, at the output's baseline, gives it to every clip lacking it.
+TEST(TrackLinkTests, SavingAnInheritedMidiCCGivesItToClipsLackingIt) {
+	Song song;
+	LinkedMidiOwner owner;
+	owner.baselines.at(74) = 9;
+	LinkedOutput output(&owner);
+	LinkedClip a(&output);
+	LinkedClip b(&output);
+	int32_t index = 0;
+	for (LinkedClip* clip : {&a, &b}) {
+		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
+		clip->paramManager.getMIDIParamCollection()->params.bindPresetValues(owner.baselines.data());
+		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
+	}
+	currentSong = &song;
+
+	PresetSaveValues saved;
+	PresetSaveValues::record(a.paramManager.getMIDIParamCollection(), 74, 9);
+	CHECK(output.captureSavedPreset(&song, &a, saved) == Error::NONE);
+	for (LinkedClip* clip : {&a, &b}) {
+		MIDIParam* cc = clip->paramManager.getMIDIParamCollection()->params.getParamFromCC(74);
+		CHECK(cc != nullptr);
+		CHECK_EQUAL(9, cc != nullptr ? cc->clipValue.getValue() : 0);
+	}
+	actionLogger.deleteAllLogs();
+	currentSong = nullptr;
+}
+// Resetting a clip's values recreates a route it lacks at the shared strength; undo deletes it and redo recreates it
+// at that strength again.
+TEST(TrackLinkTests, RedoingAResetRecreatesARouteAtItsBaseline) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.b, kRoute);
+	LinkedWorld::forgetUndo();
+	world.output.trackLink = false;
+
+	actionLogger.closeAction(ActionType::MISC);
+	Action* action =
+	    actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED, ActionOrigin::RESET_PARAM_VALUES);
+	if (action == nullptr) {
+		FAIL("No action for the reset");
+		return;
+	}
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.b,
+	                                                             &world.b.paramManager);
+	CHECK(world.b.paramManager.resetValuesToPreset(stack, *action, false) == Error::NONE);
+	CHECK(world.b.paramManager.resetValuesToPreset(stack, *action, true) == Error::NONE);
+	actionLogger.closeAction(ActionType::MISC);
+	CHECK_EQUAL(kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+
+	LinkedWorld::undo();
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	LinkedWorld::redo();
+	ClipParamValue* recreated = LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute);
+	CHECK(recreated != nullptr);
+	CHECK_EQUAL(kStrength, recreated != nullptr ? recreated->getValue() : 0);
 }
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

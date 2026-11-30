@@ -148,6 +148,10 @@ void View::setModLedStates() {
 	unexpectedService();
 }
 } // namespace deluge::gui
+// A region edit shorter than the loop reads a note row's position; the tests edit whole loops of clips.
+uint32_t NoteRow::getLivePos(ModelStackWithNoteRow const* /*modelStack*/) {
+	unexpectedService();
+}
 Clip* getCurrentClip() {
 	return nullptr;
 }

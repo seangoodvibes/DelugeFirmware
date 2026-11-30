@@ -89,8 +89,10 @@ Preset-save tests also verify that the scoped snapshot retains the actual
 serialized value while automation advances and does not alter the baseline
 itself. The production patch-cable writer records a route's strength as rendering plays it, and
 a depth route of a route without strength at zero; `param.cpp` supplies parameter names, and
-`mocks/firmware.cpp` a placeholder source name, as source names are in `util/functions.cpp`,
-which needs the firmware's file system and display. Bound-data tests round-trip relative data through the production cloning
+`mocks/firmware.cpp` names each source by its number, which reads back as the same source, as
+source names are in `util/functions.cpp`, which needs the firmware's file system and display. A
+song's route controlling the depth of a missing route is written and read back through the
+production JSON writer and reader. Bound-data tests round-trip relative data through the production cloning
 algorithm with independently bound scalars. MIDI tests exercise real entry/vector
 loading and relocation, and the control tests also check a real PatchCable.
 The production JSON writer writes MIDI CCs, keeping its bytes instead of a file, and the

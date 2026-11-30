@@ -444,6 +444,19 @@ TEST(ParamManagerTests, ShiftingAnAutomatedVolumeShiftsWhatRemovingTheAutomation
 	CHECK_EQUAL(shiftVolumeByDB(volume, db), patched->params[0].getCurrentValue());
 }
 
+// Converting an old MIDI song's automated aftertouch to channel pressure converts its clip value too.
+TEST(ParamManagerTests, ConvertingAutomatedAftertouchConvertsWhatRemovingTheAutomationLeaves) {
+	ParamManager manager;
+	CHECK(manager.setupWithPatching() == Error::NONE);
+	auto* patched = manager.getPatchedParamSet();
+	setupValue(patched, 0);
+	addNode(patched->params[0], 1 << 29);
+	patched->params[0].transposeCCValuesToChannelPressureValues();
+	CHECK_EQUAL((1 << 28) + (1 << 30), firstNodeValue(patched->params[0]));
+	patched->params[0].deleteAutomationBasicForSetup();
+	CHECK_EQUAL(1 << 30, patched->params[0].getCurrentValue());
+}
+
 // The collection source links QuickSorter. Exercise its host pointer arithmetic
 // with records so the test also checks that sorting preserves payloads.
 TEST(ParamManagerTests, ProductionSorterKeepsRecordsTogether) {

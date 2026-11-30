@@ -21,6 +21,7 @@
 #include "model/consequence/consequence.h"
 #include "model/output_parameter_visitors.h"
 #include "modulation/automation/auto_param.h"
+#include "modulation/midi/midi_param_collection.h"
 #include "modulation/patch/patch_cable_set.h"
 
 namespace {
@@ -125,6 +126,8 @@ public:
 	// While its action reverts: where the routes were before releaseAddedRoutes() deleted any.
 	RouteSnapshot released_routes;
 	bool released{false};
+	// Reverted ahead of its turn, with the first change of its action to revert.
+	bool reverted_early{false};
 	PresetParamChange(Output* output, ModControllable* owner, Kind kind, int32_t id, int32_t value)
 	    : output(output), owner(owner), kind(kind), id(id), value(value) {
 		type = PRESET_PARAM_CHANGE;
@@ -137,6 +140,10 @@ public:
 
 	PLACE_SDRAM_TEXT Error revert(TimeType /*time*/, ModelStack* stack) override {
 		Song* song = stack->song;
+		if (reverted_early) {
+			reverted_early = false;
+			return Error::NONE;
+		}
 		// The changes still to revert follow this one. Each deletes the routes it added before any restores one,
 		// so a route can take a slot another change of the action frees.
 		for (Consequence* cons = this; cons != nullptr; cons = cons->next) {
@@ -144,6 +151,23 @@ public:
 				static_cast<PresetParamChange*>(cons)->releaseAddedRoutes(song);
 			}
 		}
+		// Then each returning its route to zero reverts, freeing a baseline slot for one another restores.
+		for (Consequence* cons = next; cons != nullptr; cons = cons->next) {
+			auto* change = static_cast<PresetParamChange*>(cons);
+			if (cons->type == PRESET_PARAM_CHANGE && change->kind == Kind::PATCH_CABLE && change->value == 0
+			    && !change->reverted_early) {
+				Error error = change->revertNow(song);
+				if (error != Error::NONE) {
+					return error;
+				}
+				change->reverted_early = true;
+			}
+		}
+		return revertNow(song);
+	}
+
+private:
+	PLACE_SDRAM_TEXT Error revertNow(Song* song) {
 		released = false;
 		RouteSnapshot now;
 		now.swap(released_routes);
@@ -191,7 +215,6 @@ public:
 		return error;
 	}
 
-private:
 	// Notes for redo where the routes are, then deletes each route the snapshot lacks, if nothing has given it an
 	// offset or automation since. Without memory for the note, it still deletes them.
 	PLACE_SDRAM_TEXT void releaseAddedRoutes(Song* song) {
@@ -347,6 +370,20 @@ PLACE_SDRAM_TEXT bool anyLacks(Output* output, Song* song, ModControllable* owne
 // adjustment.
 PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, ModControllable* owner, Kind kind,
                                                   int32_t id, int32_t baseline, bool materialize) {
+	if (kind == Kind::MIDI && materialize) {
+		// Room first in every manager lacking the CC, so running out of memory creates it in none.
+		Error error = visitOutputParameters(
+		    output, song, owner, kind, id,
+		    [&](ModelStackWithParamId* stack, Clip*) {
+			    auto* ccs = static_cast<MIDIParamCollection*>(stack->paramCollection);
+			    bool room = ccs->getClipValueStorage(id) != nullptr || ccs->params.reserve(1);
+			    return room ? Error::NONE : Error::INSUFFICIENT_RAM;
+		    },
+		    true);
+		if (error != Error::NONE) {
+			return error;
+		}
+	}
 	return visitOutputParameters(
 	    output, song, owner, kind, id,
 	    [&](ModelStackWithParamId* stack, Clip*) -> Error {
@@ -376,6 +413,20 @@ PLACE_SDRAM_TEXT bool Output::linkedEditCreatesRoute(ModelStackWithParamId const
 	       && ParamCollection::getLinkedOutput(modelStack) != nullptr;
 }
 
+PLACE_SDRAM_TEXT Error Output::recallLinkedRoute(ModelStackWithParamId const* modelStack) {
+	auto* collection = modelStack->paramCollection;
+	Output* output = ParamCollection::getLinkedOutput(modelStack);
+	if (output == nullptr || collection == nullptr || collection->getParamKind() != Kind::PATCH_CABLE) {
+		return Error::NONE;
+	}
+	auto* owner = static_cast<ModControllableAudio*>(modelStack->modControllable);
+	int32_t value = *owner->getPresetPatchCableValues().find(modelStack->paramId);
+	if (value == 0 || !anyLacks(output, modelStack->song, owner, Kind::PATCH_CABLE, modelStack->paramId)) {
+		return Error::NONE;
+	}
+	return output->setPresetParameter(modelStack->song, owner, Kind::PATCH_CABLE, modelStack->paramId, value);
+}
+
 PLACE_SDRAM_TEXT void Output::rebasePresetHistory(ModControllable* owner, Kind kind, int32_t id, int64_t difference) {
 	// Both undo and redo records restore an absolute baseline.
 	for (Action* list : actionLogger.firstAction) {
@@ -402,6 +453,12 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 	}
 	// A clip without the route already follows a zero baseline, so it needs no new route.
 	bool materialize = kind != Kind::PATCH_CABLE || value != 0 || offset_shift != 0;
+	if (!materialize
+	    && static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues().find(id)
+	           == &PatchCablePresetValues::zero) {
+		// A route without a baseline slot already has a zero baseline, so clearing it needs no slot.
+		return Error::NONE;
+	}
 	if (kind == Kind::PATCH_CABLE && materialize && !cablesHaveRoomFor(this, song, owner, id)) {
 		return Error::INSUFFICIENT_RAM;
 	}

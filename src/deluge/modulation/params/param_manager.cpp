@@ -762,6 +762,9 @@ public:
 		if (param_stack->autoParam == nullptr) {
 			return Error::INSUFFICIENT_RAM;
 		}
+		// The reset recreated it at its baseline.
+		ClipParamValue* scalar = collection->getClipValueStorage(param_stack->paramId);
+		scalar->setValue(scalar->getPresetValue());
 		notifyResetValue(collection, param_stack, 0, false);
 		return Error::NONE;
 	}

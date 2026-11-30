@@ -166,7 +166,32 @@ void PatchCableSet::refreshResolved() const {
 #endif
 }
 
-void PatchCableSet::setupPatching(ModelStackWithParamCollection const* modelStack) {
+namespace {
+// Destination tables of the max size we might need, or none if there isn't memory for both.
+bool allocateDestinations(std::array<Destination*, 2>& tables) {
+	for (auto& table : tables) {
+		table =
+		    (Destination*)GeneralMemoryAllocator::get().allocMaxSpeed(sizeof(Destination) * (kMaxNumPatchCables + 1));
+		if (table == nullptr) {
+			for (auto* allocated : tables) {
+				if (allocated != nullptr) {
+					delugeDealloc(allocated);
+				}
+			}
+			tables = {};
+			return false;
+		}
+	}
+	return true;
+}
+} // namespace
+
+bool PatchCableSet::setupPatching(ModelStackWithParamCollection const* modelStack, bool keepPatchingOnFailure) {
+	std::array<Destination*, 2> tables{};
+	// Allocated first, so failing changes nothing; only valid while the usable cables keep their places.
+	if (keepPatchingOnFailure && !allocateDestinations(tables)) {
+		return false;
+	}
 	// Cables may have been added, moved or removed directly. Ramps are held by cable index.
 	storeHeldRamps();
 	parameterValuesChanged();
@@ -177,24 +202,11 @@ void PatchCableSet::setupPatching(ModelStackWithParamCollection const* modelStac
 	// Deallocate any old memory
 	freeDestinationMemory(false);
 
-	// Allocate new memory - max size we might need
-	for (int32_t g = 0; g < 2; g++) {
-		destinations[g] =
-		    (Destination*)GeneralMemoryAllocator::get().allocMaxSpeed(sizeof(Destination) * (kMaxNumPatchCables + 1));
-
-		// If couldn't...
-		if (!destinations[g]) {
-
-			// If we'd got the first one successfully, deallocate it again
-			if (g == 1) {
-				delugeDealloc(destinations[0]);
-				destinations[0] = nullptr;
-			}
-
-			// And get out
-			return;
-		}
+	if (!keepPatchingOnFailure && !allocateDestinations(tables)) {
+		return false;
 	}
+	destinations[GLOBALITY_LOCAL] = tables[GLOBALITY_LOCAL];
+	destinations[GLOBALITY_GLOBAL] = tables[GLOBALITY_GLOBAL];
 
 	int32_t numPotentiallyUsablePatchCables = numPatchCables;
 
@@ -388,6 +400,7 @@ goAgainWithoutIncrement:
 			}
 		}
 	}
+	return true;
 }
 
 // Searches unusable ones too
@@ -482,15 +495,23 @@ uint8_t PatchCableSet::getPatchCableIndex(PatchSource from, ParamDescriptor dest
 	else {
 		c = numPatchCables++;
 claimPatchCable:
-		int32_t baseline =
-		    presetValues_ != nullptr ? *presetValues_->find(getParamId(destinationParamDescriptor, from)) : 0;
-		patchCables[c].initAmount(baseline);
+		// A route a clip creates plays nothing until edited, as the clip without it did, unless Track Link has the
+		// clip's routes follow the shared baselines.
+		int32_t initial = 0;
+		if (presetValues_ != nullptr && modelStack != nullptr && modelStack->timelineCounterIsSet()
+		    && modelStack->getTimelineCounter() != modelStack->song
+		    && static_cast<Clip*>(modelStack->getTimelineCounter())->output->trackLink) {
+			initial = *presetValues_->find(getParamId(destinationParamDescriptor, from));
+		}
+		patchCables[c].initAmount(initial);
 		patchCables[c].from = from;
 		patchCables[c].destinationParamDescriptor = destinationParamDescriptor;
 		patchCables[c].setDefaultPolarity();
-		// Re-setup the patching, to place this cable where it needs to be
-		if (modelStack) {
-			setupPatching(modelStack);
+		// Re-setup the patching, to place this cable where it needs to be. The new cable is past the usable ones,
+		// so without memory for that, the patching stays as it was and the cable goes again.
+		if (modelStack && !setupPatching(modelStack, true)) {
+			numPatchCables--;
+			return 255;
 		}
 
 		// And since that will have shuffled the cables around, we need to get our one's index again
@@ -1136,22 +1157,25 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 		}
 	};
 
-	// Patch cables
-	writer.writeArrayStart("patchCables");
-	for (int32_t c = 0; c < num_routes;
-	     c++) { // I have a feeling this should actually only do up to "numUsablePatchCables"... otherwise we end up
-		        // with like FM-related cables written to file for a subtractive preset... etc.
-		const Route& route = routes[c];
-		if (!route.destination.isJustAParam()) {
-			continue; // If it's a depth-controlling cable, we'll deal with that separately, below.
-		}
-
+	// Writes a route to a parameter, with the routes controlling its depth. A placeholder stands in for a route a
+	// clip lost, e.g. to a linked clear, while routes controlling its depth remain: a song keeps them under a primary
+	// route at zero, which reads back like the missing one, so raising it again restores their automation.
+	auto write_primary = [&](const Route& route, bool placeholder) {
 		writer.writeOpeningTagBeginning("patchCable", true);
 		writer.writeAttribute("source", sourceToString(route.from));
 		writer.writeAttribute("destination", params::paramNameForFile(params::Kind::UNPATCHED_SOUND,
 		                                                              route.destination.getJustTheParam()));
 		writer.writeAttribute("polarity", polarityToString(route.polarity).data());
-		write_amount(route);
+		if (placeholder) {
+			writer.insertCommaIfNeeded();
+			writer.write("\n");
+			writer.printIndents();
+			writer.writeTagNameAndSeperator("amountLayered");
+			writer.write("\"1:00000000\"");
+		}
+		else {
+			write_amount(route);
+		}
 
 		// See if another cable(s) controls the range/depth of this cable
 		ParamDescriptor paramDescriptor = route.destination;
@@ -1180,6 +1204,44 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 		}
 		else {
 			writer.closeTag(true);
+		}
+	};
+	auto has_primary = [&](ParamDescriptor depth_destination) {
+		for (int32_t c = 0; c < num_routes; c++) {
+			if (routes[c].destination.isJustAParam()
+			    && getParamId(routes[c].destination, routes[c].from) == static_cast<int32_t>(depth_destination.data)) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	// Patch cables
+	writer.writeArrayStart("patchCables");
+	for (int32_t c = 0; c < num_routes;
+	     c++) { // I have a feeling this should actually only do up to "numUsablePatchCables"... otherwise we end up
+		        // with like FM-related cables written to file for a subtractive preset... etc.
+		if (routes[c].destination.isJustAParam()) {
+			write_primary(routes[c], false);
+		}
+	}
+	// A preset loads a depth route without its primary route as nothing, so only a song keeps one.
+	for (int32_t d = 0; writeAutomation && d < num_routes; d++) {
+		ParamDescriptor depth_destination = routes[d].destination;
+		if (depth_destination.isJustAParam() || has_primary(depth_destination)) {
+			continue;
+		}
+		bool written = false;
+		for (int32_t earlier = 0; earlier < d; earlier++) {
+			written = written || routes[earlier].destination == depth_destination;
+		}
+		if (!written) {
+			PatchSource from = depth_destination.getBottomLevelSource();
+			write_primary({.destination = depth_destination.getDestination(),
+			               .from = from,
+			               .polarity = PatchCable::getDefaultPolarity(from),
+			               .amount = 0},
+			              true);
 		}
 	}
 	writer.writeArrayEnding("patchCables");

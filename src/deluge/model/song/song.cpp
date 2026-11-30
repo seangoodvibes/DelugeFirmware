@@ -2225,21 +2225,25 @@ loadOutput:
 
 			ModelStackWithTimelineCounter* modelStackWithTimelineCounter = modelStack->addTimelineCounter(thisClip);
 
-			Error error = thisClip->claimOutput(modelStackWithTimelineCounter);
-			if (error != Error::NONE) {
-				return error;
-			}
-
 			// Correct different non-synced rates of old song files
 			// In a perfect world, we'd do this for Kits, MIDI and CV too
+			// Before claiming the output, which takes a baseline from the first clip bound to it.
 			if (song_firmware_version < FirmwareVersion::official({1, 5, 0, "pretest"})
-			    && thisClip->output->type == OutputType::SYNTH) {
-				if (((InstrumentClip*)thisClip)->arpSettings.mode != ArpMode::OFF
-				    && !((InstrumentClip*)thisClip)->arpSettings.syncLevel) {
+			    && thisClip->type == ClipType::INSTRUMENT) {
+				auto* instrument_clip = static_cast<InstrumentClip*>(thisClip);
+				OutputType output_type =
+				    thisClip->output != nullptr ? thisClip->output->type : instrument_clip->outputTypeWhileLoading;
+				if (output_type == OutputType::SYNTH && instrument_clip->arpSettings.mode != ArpMode::OFF
+				    && !instrument_clip->arpSettings.syncLevel) {
 					ParamManagerForTimeline* thisParamManager = &thisClip->paramManager;
 					thisParamManager->getPatchedParamSet()->params[params::GLOBAL_ARP_RATE].shiftValues((1 << 30)
 					                                                                                    + (1 << 28));
 				}
+			}
+
+			Error error = thisClip->claimOutput(modelStackWithTimelineCounter);
+			if (error != Error::NONE) {
+				return error;
 			}
 		}
 	}

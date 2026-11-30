@@ -1432,10 +1432,14 @@ bool ModControllableAudio::offerReceivedCCToLearnedParamsForClip(MIDICable& cabl
 				    MidiTakeover::calculateKnobPos(cable, knobPos, value, &knob, false, CC_NUMBER_NONE, isStepEditing);
 
 				// is the cc being received for the same value as the current knob pos? If so, do nothing, unless the
-				// controller is at the shared value of a route this clip lacks: setting it creates the route.
-				bool recalls_route =
-				    modelStackWithParam->autoParam == nullptr && newKnobPos == MidiTakeover::knobPosFromCC(value);
-				if (newKnobPos == knobPos && !recalls_route) {
+				// controller is at a linked route's shared value: that recalls the route in clips lacking it.
+				if (newKnobPos == knobPos) {
+					if (!noteLock && !isStepEditing && newKnobPos == MidiTakeover::knobPosFromCC(value)) {
+						Error error = Output::recallLinkedRoute(modelStackWithParam);
+						if (error != Error::NONE) {
+							display->displayError(error);
+						}
+					}
 					continue;
 				}
 
