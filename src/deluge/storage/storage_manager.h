@@ -119,6 +119,8 @@ protected:
 	int32_t fileWriteBufferCurrentPos;
 	int32_t fileTotalBytesWritten;
 	bool fileAccessFailedDuringWrite;
+	// An error reported while writing, which closing the file returns once the file is closed.
+	Error reportedError = Error::NONE;
 };
 
 class Serializer {
@@ -144,6 +146,8 @@ public:
 	                                    char const* endString = nullptr) = 0;
 
 	virtual void reset() = 0;
+	// For a write which couldn't be done fully: closeFileAfterWriting() returns the first error reported.
+	virtual void reportError(Error /*error*/) {}
 	void writeFirmwareVersion();
 
 	void writeEarliestCompatibleFirmwareVersion(char const* versionString) {
@@ -161,6 +165,11 @@ class XMLSerializer : public Serializer, public FileWriter {
 public:
 	XMLSerializer();
 	~XMLSerializer() override = default;
+	void reportError(Error error) override {
+		if (reportedError == Error::NONE) {
+			reportedError = error;
+		}
+	}
 
 	void writeAttribute(char const* name, int32_t number, bool onNewLine = true) override;
 	void writeAttribute(char const* name, char const* value, bool onNewLine = true) override;
@@ -279,6 +288,11 @@ class JsonSerializer : public Serializer, public FileWriter {
 public:
 	JsonSerializer();
 	~JsonSerializer() override = default;
+	void reportError(Error error) override {
+		if (reportedError == Error::NONE) {
+			reportedError = error;
+		}
+	}
 
 	void writeAttribute(char const* name, int32_t number, bool onNewLine = true) override;
 	void writeAttribute(char const* name, char const* value, bool onNewLine = true) override;

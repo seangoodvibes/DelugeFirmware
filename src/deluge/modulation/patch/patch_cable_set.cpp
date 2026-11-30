@@ -1117,6 +1117,22 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 		writer.writeTagNameAndSeperator("amount");
 		writer.write("\"");
 		uint8_t c = writeAutomation ? getPatchCableIndex(route.from, route.destination) : 255;
+		// Write the curve from a copy made before any write: writing can run MIDI input, which may move the cable
+		// or free its curve, and playback, which moves its value. The copy's clip value is detached from the
+		// baseline, so the absolute and relative values are written against the same one.
+		ClipParamValue clip_value;
+		AutoParam curve;
+		if (c != 255) {
+			clip_value = patchCables[c].clipValue;
+			clip_value.bindPreset(nullptr);
+			curve.bindClipValue(&clip_value);
+			curve.cloneFrom(&patchCables[c].param, true);
+			if (curve.nodeCount() != patchCables[c].param.nodeCount()) {
+				// Without memory for the copy, write the amount alone, and fail the save.
+				writer.reportError(Error::INSUFFICIENT_RAM);
+				c = 255;
+			}
+		}
 		if (c == 255) {
 			std::array<char, 11> amount{'0', 'x'};
 			intToHex(route.amount, &amount[2]);
@@ -1127,14 +1143,6 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 			}
 			return;
 		}
-		// A write may move the cable, so write through a parameter of our own, reading the cable's curve in place:
-		// moving cables doesn't move their curves. Its clip value is a copy detached from the baseline, so the
-		// absolute and relative values are written against the same one.
-		ClipParamValue clip_value = patchCables[c].clipValue;
-		clip_value.bindPreset(nullptr);
-		AutoParam curve;
-		curve.bindClipValue(&clip_value);
-		curve.borrowCurve(patchCables[c].param);
 		curve.writeToFile(writer, true);
 		writer.write("\"");
 		writer.writeAttribute("clipAmount", clip_value.getValue());
@@ -1145,7 +1153,6 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 		writer.write("\"");
 		curve.writeRelativeToFile(writer);
 		writer.write("\"");
-		curve.returnCurve();
 	};
 
 	// Patch cables

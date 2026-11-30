@@ -139,10 +139,6 @@ public:
 	using AutoParamData::setCurrentValueBasicForSetup;
 	using AutoParamData::storeHeldRamp;
 	void releaseNodes() { nodes.empty(); }
-	// To write a parameter which may move meanwhile, read its curve, which doesn't move, in place. The curve stays
-	// the other parameter's: return it before this is destroyed.
-	void borrowCurve(const AutoParam& other) { nodes.borrow(other.nodes); }
-	void returnCurve() { nodes.init(); }
 	void forgetNodes() { nodes.init(); }
 	using AutoParamData::cancelOverriding;
 	using AutoParamData::clearAutomationOffset;

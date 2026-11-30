@@ -946,6 +946,7 @@ void FileWriter::resetWriter() {
 	fileWriteBufferCurrentPos = 0;
 	fileTotalBytesWritten = 0;
 	fileAccessFailedDuringWrite = false;
+	reportedError = Error::NONE;
 }
 
 FRESULT FileWriter::closeWriter() {
@@ -1029,7 +1030,7 @@ Error FileWriter::closeAfterWriting(char const* path, char const* beginningStrin
 		                          // don't want it to flush any data to the card or anything
 	}
 	if (memoryBased)
-		return Error::NONE;
+		return reportedError;
 	Error error = writeBufferToFile();
 	if (error != Error::NONE) {
 		return Error::WRITE_FAIL;
@@ -1042,7 +1043,7 @@ Error FileWriter::closeAfterWriting(char const* path, char const* beginningStrin
 
 	// Read-back verification needs a path to reopen the file
 	if (!path) {
-		return Error::NONE;
+		return reportedError;
 	}
 
 	result = f_open(&writeFIL, path, FA_READ);
@@ -1057,7 +1058,7 @@ Error FileWriter::closeAfterWriting(char const* path, char const* beginningStrin
 		error = Error::WRITE_FAIL;
 	}
 
-	return error;
+	return error != Error::NONE ? error : reportedError;
 }
 
 // Expects writeFIL to be open for reading; leaves closing it to the caller

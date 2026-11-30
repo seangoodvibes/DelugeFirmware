@@ -30,14 +30,16 @@ TEST_GROUP(AutoParamTests) {
 	}
 };
 
-TEST(AutoParamTests, BorrowedCurveIsWrittenAgainstADetachedClipValue) {
+TEST(AutoParamTests, CopiedCurveIsWrittenAgainstADetachedClipValue) {
 	int32_t baseline = 100;
 	ClipParamValue live_clip;
 	live_clip.bindPreset(&baseline);
 	live_clip.setValue(120);
 	AutoParam live;
 	live.bindClipValue(&live_clip);
-	CHECK(live.setNodeAtPos(2, 150, false) >= 0);
+	CHECK(live.setNodeAtPos(0, 130, false) >= 0);
+	CHECK(live.setNodeAtPos(16, 170, true) >= 0);
+	CHECK(live.grabValueFromPos(0, 32));
 	MemorySerializer expected;
 	live.writeToFile(expected, true);
 	live.writeRelativeToFile(expected);
@@ -45,17 +47,15 @@ TEST(AutoParamTests, BorrowedCurveIsWrittenAgainstADetachedClipValue) {
 	copy.bindPreset(nullptr);
 	AutoParam curve;
 	curve.bindClipValue(&copy);
-	curve.borrowCurve(live);
-	// A baseline change during the writes changes neither the absolute nor the relative values written.
+	curve.cloneFrom(&live, true);
+	// Neither a baseline change nor playback during the writes changes the absolute or relative values written.
 	baseline = 300;
 	parameterBaselinesChanged();
+	CHECK(live.grabValueFromPos(8, 32));
 	MemorySerializer written;
 	curve.writeToFile(written, true);
 	curve.writeRelativeToFile(written);
-	curve.returnCurve();
 	STRCMP_EQUAL(expected.bytes.c_str(), written.bytes.c_str());
-	// The curve stayed the live parameter's.
-	CHECK_EQUAL(1, live.nodeCount());
 }
 
 TEST(AutoParamTests, UnautomatedValueFollowsClipScalar) {

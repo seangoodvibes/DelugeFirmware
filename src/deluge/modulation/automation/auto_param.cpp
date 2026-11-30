@@ -2105,6 +2105,10 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 	}
 
 	int32_t maxPos = std::min(endPos, effectiveLength);
+	// Nothing lands within the loop, so leave the curve as it is.
+	if (startPos >= maxPos) {
+		return;
+	}
 	// Where a clipboard node lands. Scaling can round one past the end, or onto an earlier one; those aren't pasted.
 	auto paste_pos = [&](const ParamNode& node) {
 		return startPos + static_cast<int32_t>(roundf(static_cast<float>(node.pos) * scaleFactor));
@@ -2138,6 +2142,12 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 	const ParamNode* next = (next_i < nodes.getNumElements()) ? nodes.getElement(next_i) : nodes.getFirst();
 	bool ramp_into_start = next != nullptr && next->interpolated;
 
+	// Whether the automation ramps on from past the paste's end, towards a node beyond the end boundary. Without
+	// that boundary, the ramp would start from the last pasted node instead.
+	int32_t after_i = nodes.search(wrappedEndPos, GREATER_OR_EQUAL);
+	const ParamNode* after = (after_i < nodes.getNumElements()) ? nodes.getElement(after_i) : nodes.getFirst();
+	bool ramp_out_of_end = after != nullptr && after->interpolated && after->pos != end_reset_pos;
+
 	// Clear out any nodes that already exiset in the region we're pasting in to
 	int32_t iDeleteBegin = nodes.search(startPos, GREATER_OR_EQUAL);
 	int32_t iDeleteEnd = nodes.search(endPos, GREATER_OR_EQUAL);
@@ -2162,7 +2172,8 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 			ParamNode* resetNode = nodes.getElement(resetI);
 
 			if (resetNode == nullptr || resetNode->pos != resetPos) {
-				bool previousNodeInterpolated = resetNode != nullptr ? resetNode->interpolated : true;
+				// Keep the ramp the ticks before it were on.
+				bool previousNodeInterpolated = ramp_into_start;
 				auto error = nodes.insertAtIndex(resetI);
 				if (error != Error::NONE) {
 					return;
@@ -2177,7 +2188,7 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 		}
 
 		// If the final node does not match the value at the end position, we need to insert a node.
-		if (end_offset != pasted_offset(finalNode)) {
+		if (end_offset != pasted_offset(finalNode) || ramp_out_of_end) {
 			int32_t resetPos = end_reset_pos;
 
 			int32_t resetI = nodes.search(resetPos, GREATER_OR_EQUAL);
