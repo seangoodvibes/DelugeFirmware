@@ -764,9 +764,35 @@ bool ExpressionParamSet::writeToFile(Serializer& writer, bool mustWriteOpeningTa
 				writer.writeOpeningTagBeginning("expressionData");
 			}
 
-			writeParamAsAttribute(writer, expressionParamNames[p], p, true);
-			// The value written is the automated one. Deleting the automation reveals the clip value under it.
-			if (params[p].isAutomated()) {
+			if (!params[p].isAutomated()) {
+				writeParamAsAttribute(writer, expressionParamNames[p], p, true);
+				continue;
+			}
+			// The value written is the automated one, so also write the clip value under it, which deleting the
+			// automation reveals. Write both from one copy made first: writing can run MIDI input and playback,
+			// which may change the curve. The copy's clip value is detached from any baseline.
+			ClipParamValue* clip = getClipValueStorage(p);
+			ClipParamValue clip_value = (clip != nullptr) ? *clip : ClipParamValue{};
+			clip_value.bindPreset(nullptr);
+			AutoParam copy;
+			if (clip != nullptr) {
+				copy.bindClipValue(&clip_value);
+			}
+			copy.cloneFrom(&params[p], true);
+			if (copy.nodeCount() != params[p].nodeCount()) {
+				// Without memory for the copy, write the value as older firmware does, and fail the save.
+				writer.reportError(Error::INSUFFICIENT_RAM);
+				writeParamAsAttribute(writer, expressionParamNames[p], p, true);
+				continue;
+			}
+			writer.insertCommaIfNeeded();
+			writer.write("\n");
+			writer.printIndents();
+			writer.writeTagNameAndSeperator(expressionParamNames[p]);
+			writer.write("\"");
+			copy.writeToFile(writer, true);
+			writer.write("\"");
+			{
 				std::array<char, 24> name{};
 				size_t length = strlen(expressionParamNames[p]);
 				memcpy(name.data(), expressionParamNames[p], length);
@@ -776,7 +802,7 @@ bool ExpressionParamSet::writeToFile(Serializer& writer, bool mustWriteOpeningTa
 				writer.printIndents();
 				writer.writeTagNameAndSeperator(name.data());
 				writer.write("\"");
-				params[p].writeRelativeToFile(writer);
+				copy.writeRelativeToFile(writer);
 				writer.write("\"");
 			}
 		}

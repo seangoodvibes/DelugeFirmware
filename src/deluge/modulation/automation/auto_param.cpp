@@ -2202,8 +2202,8 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 
 				resetNode = nodes.getElement(resetI);
 				resetNode->pos = resetPos;
-				// Keep a ramp through the end, which the clipboard doesn't record.
-				resetNode->interpolated = ramp_out_of_end || finalNode.interpolated;
+				// The pasted automation approaches its end as its source did.
+				resetNode->interpolated = copiedParamAutomation->rampsThroughEnd;
 			}
 
 			resetNode->offset = end_reset_offset;
@@ -2255,6 +2255,8 @@ void AutoParam::copy(int32_t startPos, int32_t endPos, CopiedParamAutomation* co
 	copiedParamAutomation->width = endPos - startPos;
 
 	copiedParamAutomation->numNodes = endI - startI;
+	const ParamNode* after = (endI < nodes.getNumElements()) ? nodes.getElement(endI) : nodes.getFirst();
+	copiedParamAutomation->rampsThroughEnd = after != nullptr && after->interpolated;
 
 	bool insertingExtraNodeAtStart = false;
 
