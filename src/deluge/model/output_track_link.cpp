@@ -113,6 +113,10 @@ public:
 			return Error::INSUFFICIENT_RAM;
 		}
 		int32_t previous = preset != nullptr ? *preset : 0;
+		// Reverting to a zero baseline deletes routes too, e.g. undoing an edit which created them.
+		if (kind == Kind::PATCH_CABLE && value == 0) {
+			recordDeletedPolarities(stack->song);
+		}
 		Error error = output->setPresetParameter(stack->song, owner, kind, id, value, false, offset_shift);
 		if (error == Error::NONE) {
 			if (deleted_polarities != nullptr && value != 0) {

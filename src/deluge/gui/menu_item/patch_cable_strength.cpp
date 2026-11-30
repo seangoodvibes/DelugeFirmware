@@ -236,15 +236,29 @@ ModelStackWithAutoParam* PatchCableStrength::getModelStack(void* memory, bool al
 
 void PatchCableStrength::writeCurrentValue() {
 	char modelStackMemory[MODEL_STACK_MAX_SIZE];
-	ModelStackWithAutoParam* modelStackWithParam = getModelStack(modelStackMemory, true);
-	if (!modelStackWithParam->autoParam) {
-		return;
+	// A linked edit creates the route in every clip sharing the output, once they all have room for it, so don't
+	// create it here first.
+	ModelStackWithAutoParam* modelStackWithParam = getModelStack(modelStackMemory, false);
+	bool linked = ParamCollection::getLinkedOutput(modelStackWithParam) != nullptr;
+	if (!linked) {
+		modelStackWithParam = getModelStack(modelStackMemory, true);
+		if (!modelStackWithParam->autoParam) {
+			return;
+		}
 	}
 
 	// rescale from 5000 to 2^30. The magic constant is ((2^30)/5000), shifted 32 bits for precision ((1<<(30+32))/5000)
 	int64_t magicConstant = (922337203685477 * 5000) / kMaxMenuPatchCableValue;
 	int32_t finalValue = (magicConstant * this->getValue()) >> 32;
 	modelStackWithParam->paramCollection->setValueFromControl(finalValue, modelStackWithParam);
+	if (linked && !patch_cable_exists_) {
+		// Give a route the edit created here the polarity the menu shows.
+		modelStackWithParam = getModelStack(modelStackMemory, false);
+		if (modelStackWithParam->autoParam != nullptr && !isInHorizontalMenu()) {
+			setPatchCablePolarity(polarity_in_the_ui_);
+			patch_cable_exists_ = true;
+		}
+	}
 
 	if (getRootUI() == &automationView) {
 		int32_t p = modelStackWithParam->paramId;

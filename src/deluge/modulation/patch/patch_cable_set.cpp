@@ -1276,9 +1276,12 @@ void PatchCableSet::notifyParamValueModified(ModelStackWithAutoParam const* mode
 void PatchCableSet::remotelySwapParamState(AutoParamState* state, ModelStackWithParamId* modelStack) {
 	PatchSource s;
 	ParamDescriptor destinationParamDescriptor;
-	dissectParamId(modelStack->paramId, &destinationParamDescriptor, &s);
+	int32_t param_id = modelStack->paramId;
+	dissectParamId(param_id, &destinationParamDescriptor, &s);
 
 	int32_t c = getPatchCableIndex(s, destinationParamDescriptor, modelStack, true);
+	// Creating a cable sets up patching, which writes other cables' IDs onto the stack: an undo record's own.
+	modelStack->addParamId(param_id);
 	if (c == 255) {
 		return;
 	}

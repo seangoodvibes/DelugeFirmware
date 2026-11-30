@@ -32,6 +32,7 @@
 #include "modulation/params/param_collection.h"
 #include "modulation/params/param_set.h"
 #include "playback/playback_handler.h"
+#include "storage/preset_save_values.h"
 #include "storage/storage_manager.h"
 #include "util/comparison.h"
 #include "util/firmware_version.h"
@@ -829,14 +830,23 @@ void GlobalEffectable::writeParamAttributesToFile(Serializer& writer, ParamManag
 	unpatchedParams->writeParamAsAttribute(writer, "pan", params::UNPATCHED_PAN, writeAutomation, false,
 	                                       valuesForOverride);
 
+	// Loading the preset leaves an omitted parameter at the default it holds now, so a preset save records that.
 	if (unpatchedParams->params[params::UNPATCHED_PITCH_ADJUST].containsSomething(0)) {
 		unpatchedParams->writeParamAsAttribute(writer, "pitchAdjust", params::UNPATCHED_PITCH_ADJUST, writeAutomation,
 		                                       false, valuesForOverride);
+	}
+	else {
+		PresetSaveValues::record(unpatchedParams, params::UNPATCHED_PITCH_ADJUST,
+		                         unpatchedParams->params[params::UNPATCHED_PITCH_ADJUST].getCurrentValue());
 	}
 
 	if (unpatchedParams->params[params::UNPATCHED_SIDECHAIN_VOLUME].containsSomething(-2147483648)) {
 		unpatchedParams->writeParamAsAttribute(writer, "sidechainCompressorVolume", params::UNPATCHED_SIDECHAIN_VOLUME,
 		                                       writeAutomation, false, valuesForOverride);
+	}
+	else {
+		PresetSaveValues::record(unpatchedParams, params::UNPATCHED_SIDECHAIN_VOLUME,
+		                         unpatchedParams->params[params::UNPATCHED_SIDECHAIN_VOLUME].getCurrentValue());
 	}
 
 	unpatchedParams->writeParamAsAttribute(writer, "sidechainCompressorShape", params::UNPATCHED_SIDECHAIN_SHAPE,
