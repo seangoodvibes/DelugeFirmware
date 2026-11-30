@@ -128,7 +128,8 @@ PLACE_SDRAM_TEXT Error Output::preparePresetParameter(Song* song, ModControllabl
 		return Error::INSUFFICIENT_RAM;
 	}
 	if (*preset == value) {
-		return Error::NONE;
+		// Clips lacking a MIDI CC still gain it, so allocate it now, before any baseline changes.
+		return kind == Kind::MIDI ? materializeUnchangedParameter(this, song, owner, kind, id, value) : Error::NONE;
 	}
 	return materializePresetParameter(this, song, owner, kind, id, *preset);
 }

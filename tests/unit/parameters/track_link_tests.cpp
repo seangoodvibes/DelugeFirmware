@@ -10,6 +10,8 @@
 #include "model/model_stack.h"
 #include "model/output.h"
 #include "model/song/song.h"
+#include "modulation/midi/midi_param.h"
+#include "modulation/midi/midi_param_collection.h"
 #include "modulation/params/param.h"
 #include "modulation/params/param_descriptor.h"
 #include "modulation/params/param_manager.h"
@@ -37,6 +39,17 @@ namespace {
 class LinkedSound final : public ModControllableAudio {
 public:
 	ModFXType getModFXType() override { return ModFXType::NONE; }
+};
+
+// A MIDI output's owner, holding a shared baseline for each CC as a MIDI instrument does.
+class LinkedMidiOwner final : public ModControllable {
+public:
+	std::array<int32_t, 128> baselines{};
+	int32_t* getPresetValueStorage(Kind kind, int32_t id) override {
+		return kind == Kind::MIDI && id >= 0 && std::cmp_less(id, baselines.size())
+		           ? &std::span(baselines).subspan(id).front()
+		           : nullptr;
+	}
 };
 
 // A synth output whose sound is the owner, so its clips' parameters share that sound's baselines.
@@ -597,5 +610,77 @@ TEST(TrackLinkTests, SavingARouteAtItsUnchangedStrengthGivesItToAClipWhichLacksI
 	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
 	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 	CHECK_EQUAL(kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+}
+// When undo can't take a snapshot of the routes, the strength and the routes go back together, so redo restores
+// the route along with its strength.
+TEST(TrackLinkTests, RedoAfterAnUndoWithoutMemoryForASnapshotRestoresTheRoute) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	parameter_test::failAllocationAfter(0);
+	LinkedWorld::undo();
+	CHECK_EQUAL(0, world.linkedValue(kRoute));
+
+	LinkedWorld::redo();
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	for (LinkedClip* clip : world.clips()) {
+		CHECK(LinkedWorld::hasRoute(clip->paramManager, kRoute));
+	}
+}
+
+// Undo which gives a route back its polarity, with its strength unchanged, updates the active clip's sound.
+TEST(TrackLinkTests, RestoringAPolarityUpdatesTheActiveClip) {
+	LinkedWorld world;
+	world.output.makeActive(&world.a);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	Polarity other = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR ? Polarity::UNIPOLAR
+	                                                                                                : Polarity::BIPOLAR;
+	LinkedWorld::setPolarity(world.a.paramManager, kRoute, other);
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+
+	int32_t before = parameter_test::patching_recalculations;
+	LinkedWorld::undo();
+	CHECK(other == LinkedWorld::polarity(world.a.paramManager, kRoute));
+	CHECK(parameter_test::patching_recalculations > before);
+	world.output.makeActive(nullptr);
+}
+
+// A MIDI preset save allocates the CCs other clips lack before changing any baseline, so running out of memory
+// leaves every baseline as it was.
+TEST(TrackLinkTests, AMidiPresetSaveWithoutMemoryChangesNoBaseline) {
+	Song song;
+	LinkedMidiOwner owner;
+	LinkedOutput output(&owner);
+	LinkedClip a(&output);
+	LinkedClip b(&output);
+	int32_t index = 0;
+	for (LinkedClip* clip : {&a, &b}) {
+		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
+		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
+	}
+	auto& saved_ccs = a.paramManager.getMIDIParamCollection()->params;
+	CHECK(saved_ccs.getOrCreateParamFromCC(1) != nullptr);
+	CHECK(saved_ccs.getOrCreateParamFromCC(2) != nullptr);
+	// Clip b's CCs fill the storage it has, so gaining another allocates.
+	for (int32_t cc : {1, 10, 11, 12, 13, 14, 15, 16}) {
+		CHECK(b.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(cc) != nullptr);
+	}
+	currentSong = &song;
+
+	// CC 1 changes baseline. CC 2 keeps its baseline, but clip b lacks it.
+	PresetSaveValues saved;
+	PresetSaveValues::record(a.paramManager.getMIDIParamCollection(), 1, 5);
+	PresetSaveValues::record(a.paramManager.getMIDIParamCollection(), 2, 0);
+	parameter_test::failAllocationsAfter(0, 2);
+	CHECK(output.captureSavedPreset(&song, &a, saved) == Error::INSUFFICIENT_RAM);
+	CHECK_EQUAL(0, owner.baselines.at(1));
+	CHECK(b.paramManager.getMIDIParamCollection()->params.getParamFromCC(2) == nullptr);
+
+	CHECK(output.captureSavedPreset(&song, &a, saved) == Error::NONE);
+	CHECK_EQUAL(5, owner.baselines.at(1));
+	CHECK(b.paramManager.getMIDIParamCollection()->params.getParamFromCC(2) != nullptr);
+	actionLogger.deleteAllLogs();
+	currentSong = nullptr;
 }
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

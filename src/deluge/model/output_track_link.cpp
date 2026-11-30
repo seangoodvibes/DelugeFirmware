@@ -95,7 +95,6 @@ public:
 		std::swap(known_, other.known_);
 	}
 
-private:
 	void forget() {
 		if (states_ != nullptr) {
 			delugeDealloc(states_);
@@ -104,6 +103,8 @@ private:
 		count_ = 0;
 		known_ = false;
 	}
+
+private:
 	RouteState* states_{nullptr};
 	int32_t count_{0};
 	bool known_{false};
@@ -144,23 +145,26 @@ public:
 		int32_t previous = preset != nullptr ? *preset : 0;
 		RouteSnapshot now;
 		if (kind != Kind::PATCH_CABLE || preset == nullptr || !routes.known() || !now.take(output, song, owner, id)) {
-			// Without a snapshot, the linked edit creates the route wherever it's missing.
+			// Without a snapshot, the linked edit creates the route wherever it's missing. The recorded snapshot no
+			// longer matches the value, so later reverts do the same.
 			Error error = output->setPresetParameter(song, owner, kind, id, value, false, offset_shift);
 			if (error == Error::NONE) {
 				value = previous;
 				offset_shift = -offset_shift;
+				routes.forget();
 			}
 			return error;
 		}
-		bool created = false;
-		Error error = restoreRoutes(song, *preset, created);
+		bool patching_changed = false;
+		Error error = restoreRoutes(song, *preset, patching_changed);
 		if (error != Error::NONE) {
 			return error;
 		}
 		if (value != previous || offset_shift != 0) {
 			error = output->applyPresetParameter(song, owner, kind, id, preset, value, offset_shift);
 		}
-		else if (created) {
+		else if (patching_changed) {
+			// Nothing announces a route created, or given back its polarity, without its baseline moving.
 			output->recalculateActivePatching(song, owner, id);
 		}
 		deleteAddedRoutes(song);
@@ -174,7 +178,7 @@ private:
 	// Before the baseline changes, as a linked edit creates routes: recreate each route the snapshot has where it's
 	// missing, and give each route the snapshot has its polarity, which deleting and recreating it within the change
 	// can have reset. Checked first, so a failure creates none.
-	PLACE_SDRAM_TEXT Error restoreRoutes(Song* song, int32_t baseline, bool& created) const {
+	PLACE_SDRAM_TEXT Error restoreRoutes(Song* song, int32_t baseline, bool& patching_changed) const {
 		auto missing = [&](PatchCableSet* cables) {
 			const RouteState* state = routes.find(cables);
 			return state != nullptr && state->exists && cables->getClipValueStorage(id) == nullptr ? state : nullptr;
@@ -207,12 +211,14 @@ private:
 					    return Error::INSUFFICIENT_RAM;
 				    }
 				    cables->getClipValueStorage(id)->setValue(baseline);
-				    created = true;
+				    patching_changed = true;
 			    }
 			    uint8_t c = cables->getPatchCableIndex(source, destination);
-			    if (c != 255) {
-				    // Rendering reads the polarity directly, so no patching setup is needed.
+			    if (c != 255 && cables->patchCables[c].polarity != state->polarity) {
+				    // Rendering reads the polarity directly, so no patching setup is needed, but an active clip's
+				    // sound recalculates its patching to the route.
 				    cables->patchCables[c].polarity = state->polarity;
+				    patching_changed = true;
 			    }
 			    return Error::NONE;
 		    },

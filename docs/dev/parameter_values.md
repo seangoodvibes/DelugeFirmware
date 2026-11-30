@@ -252,7 +252,8 @@ recalculates its patching to the route, as when one is deleted. Routes in the ba
 table which the preset did not save, or saved at zero, get a zero baseline. As after any edit, a clip's cable is then removed only if its offset and
 automation are also zero; otherwise it keeps its offset. Backed-up managers drop such a
 route too. A save checks that every manager has room for the routes it adds, counting the
-slots of the routes it clears there, and clears those before adding any.
+slots of the routes it clears there, and clears those before adding any. It allocates every
+MIDI CC a clip lacks before changing any baseline, so running out of memory changes none.
 Song saving does not change the song baseline. Preset saving temporarily records
 the exact values serialized (12 bytes per entry on ARM plus array capacity), then
 releases that snapshot. This prevents automation advancing during SD IO from
@@ -449,8 +450,9 @@ polarity there. Undo and redo restore exactly that: they recreate the route only
 was, give it its polarity wherever it was, and delete one the edit added unless something
 has given it an offset or automation since. A route whose baseline slot later edits reused
 reclaims a zero slot first. Setting an unchanged shared value which creates missing routes
-is recorded the same way, and a route created or recreated without its baseline moving
-updates the active clip's sound.
+is recorded the same way, and a route created or recreated, or given back its polarity,
+without its baseline moving updates the active clip's sound. Without memory for a
+snapshot, undo, and redo after it, create the route wherever it's missing, as the edit does.
 Zero-strength routes with a local offset are retained through save/load, since
 later shared edits can make them audible again. Reusing a zero baseline slot
 detaches only the routes bound to that slot. When a preset save moves a
