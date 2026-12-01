@@ -59,6 +59,9 @@ public:
 	// As add(), for an operation which will create a route in the set: also false if, with the routes reserved
 	// already, it has no free cable slot.
 	bool addRoute(PatchCableSet* set);
+	// As add(), for an operation which will delete a route from the set before those after it create theirs, giving
+	// them its slot.
+	bool removeRoute(PatchCableSet* set);
 
 private:
 	friend class PatchCableSet;
@@ -78,6 +81,10 @@ private:
 
 class PatchCableSet final : public ParamCollection {
 public:
+	// A summary word past the cables' marks whether any cable patching can't use now keeps a curve, so the collection
+	// counts as automated for edits of the clip's timeline, though only usable cables play.
+	static constexpr int32_t kDormantCurvesWord = kNumUnsignedIntegersToRepPatchCables;
+	static_assert(kDormantCurvesWord < kMaxNumUnsignedIntegerstoRepAllParams);
 	PatchCableSet(ParamCollectionSummary* summary);
 	~PatchCableSet() override;
 

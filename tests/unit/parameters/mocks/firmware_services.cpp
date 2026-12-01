@@ -170,8 +170,9 @@ namespace AudioEngine {
 void routineWithClusterLoading(bool /*mayProcessUserActionsBetween*/) {
 }
 } // namespace AudioEngine
+// Playback isn't run, so a clip expecting an event only counts it.
 void PlaybackHandler::expectEvent() {
-	unexpectedService();
+	++parameter_test::expected_events;
 }
 int32_t PlaybackHandler::getActualArrangementRecordPos() {
 	unexpectedService();

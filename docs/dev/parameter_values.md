@@ -42,13 +42,15 @@ recalculates its offset against the new owner's baseline. Parameter-set cloning
 rebinds automation to the destination scalar array after the existing memcpy.
 Clones without automation retain the source's effective value as their clip value. Cloning a clip's routes copies
 every route's curve, including one patching can't use now, e.g. controlling the depth of a route a linked clear
-removed.
+removed. Such a dormant curve is still repeated, trimmed, shifted and appended with the clip's others, and
+restoring its primary route during playback schedules its next node at once.
 Converting an old file's values, such as an arpeggiator rate, a volume compensated for
 resonance or aftertouch read as channel pressure, converts an automated parameter's clip value
 with its nodes, so removing the automation leaves the converted value. An old song's
 arpeggiator rate converts as it's read, like the other conversions, before its output takes a baseline from it: a
 clip's own in `InstrumentClip::readFromFile()` and a synth's, which may become the baseline, in
-`Sound::readFromFile()`. A clip taking its synth's parameters takes them converted already.
+`Sound::readFromFile()`. A clip taking its synth's parameters takes them converted already, as does an old clip whose
+own parameters, cloned from its synth's, omit the rate.
 
 With Track Link off, normal front-panel gold-knob and parameter-menu edits change
 the clip value outside live automation recording, even when the parameter already
@@ -419,7 +421,7 @@ action; undoing a song reset also restores the tempo clock. Every value it chang
 snapshotted first, and a reset which couldn't be undone, for lack of memory or while
 recording the arrangement, is refused before any value changes, as is one without memory for the baselines it
 resets to, or whose baselines may hold edits: taken after an earlier bind failed for memory, e.g. setting up a new
-song. A snapshot must hold every automation node. Undo deletes a route or CC the reset recreated, failing
+song or loading a MIDI clip, until a preset save sets them all again. A snapshot must hold every automation node. Undo deletes a route or CC the reset recreated, failing
 without memory to rebuild the patching rather than leaving it, and restores the polarity of a route it deleted.
 
 The song's `GlobalEffectableForSong` owns its baseline. New songs capture their
@@ -491,8 +493,9 @@ Link checks that the routes it adds fit, together, in every clip sharing the sou
 shared strengths; without Track Link it checks the edited clip has room for them. With Affect Entire, a kit's every
 drum with a row in the clip is checked before any changes. Undo and redo reserve, in
 `ActionLogger::revert()` before any consequence of the action reverts (`Consequence::reservePatching`), for every
-clip its edits give a route to or take one from, including a route a parameter's snapshot restores, which needs a
-free cable slot too, holding the reservation until the whole action has reverted. Without the memory, the undo or redo is refused with nothing
+clip its edits give a route to or take one from, including a route a parameter's snapshot restores or a reset's
+redo recreates, which needs a free cable slot too, and crediting the slot of a route a reset's undo deletes before
+restoring the one it replaced, holding the reservation until the whole action has reverted. Without the memory, the undo or redo is refused with nothing
 changed, keeping the action and the history where they were. A linked MIDI CC edit makes room for the CC in every clip
 before creating it in any. A linked MIDI CC edit is recorded for undo only once
 every clip has the CC, so one without memory for it leaves the redo history. Setting an unchanged shared

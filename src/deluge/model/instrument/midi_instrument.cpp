@@ -413,8 +413,10 @@ PLACE_SDRAM_TEXT bool MIDIInstrument::bindPresetValues(ParamManager* manager) {
 		return true;
 	}
 	if (!ensurePresetMidiValues()) {
-		// Without storage every baseline reads as zero, as an unbound collection does.
+		// Without storage every baseline reads as zero, as an unbound collection does. Baselines captured later
+		// may hold edits made meanwhile.
 		collection->params.bindPresetValues(nullptr);
+		presets_late_ = true;
 		return false;
 	}
 	if (!hasPresetMidiValues_) {

@@ -247,6 +247,14 @@ bool PatchingReservation::addRoute(PatchCableSet* set) {
 	return true;
 }
 
+bool PatchingReservation::removeRoute(PatchCableSet* set) {
+	if (!add(set)) {
+		return false;
+	}
+	--find(set)->routes;
+	return true;
+}
+
 PatchingReservation::Entry* PatchingReservation::find(const PatchCableSet* set) {
 	for (PatchingReservation* reservation = active; reservation != nullptr; reservation = reservation->previous_) {
 		for (auto& entry : std::span(reservation->entries_, reservation->count_)) {
@@ -277,6 +285,19 @@ void PatchCableSet::fitReservedDestinations() {
 	}
 }
 
+namespace {
+// Cables patching can't use now, e.g. controlling the depth of a route a linked clear removed, aren't flagged as
+// automated, but keep their curves for when they're usable again. An edit of the clip's timeline changes theirs too.
+template <typename Visit>
+void forEachDormantCurve(PatchCableSet& cables, Visit const& visit) {
+	for (int32_t c = cables.numUsablePatchCables; std::cmp_less(c, cables.numPatchCables); ++c) {
+		if (cables.patchCables[c].param.isAutomated()) {
+			visit(c);
+		}
+	}
+}
+} // namespace
+
 bool PatchCableSet::setupPatching(ModelStackWithParamCollection const* modelStack, bool keepPatchingOnFailure) {
 	std::array<Destination*, 2> tables{};
 	// A reserved set takes its reserved tables, then rebuilds into them in place.
@@ -289,6 +310,14 @@ bool PatchCableSet::setupPatching(ModelStackWithParamCollection const* modelStac
 	// Allocated first, so failing changes nothing; only valid while the usable cables keep their places.
 	else if (!in_place && keepPatchingOnFailure && !allocateDestinations(tables)) {
 		return false;
+	}
+	// The routes whose automation playback follows, by ID, as the cables move below.
+	std::array<int32_t, kMaxNumPatchCables> playing{};
+	int32_t num_playing = 0;
+	for (int32_t c = 0; std::cmp_less(c, numPatchCables); ++c) {
+		if ((modelStack->summary->whichParamsAreAutomated[c >> 5] & (uint32_t{1} << (c & 31))) != 0) {
+			playing.at(num_playing++) = getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from);
+		}
 	}
 	// Cables may have been added, moved or removed directly. Ramps are held by cable index.
 	storeHeldRamps();
@@ -499,17 +528,31 @@ goAgainWithoutIncrement:
 	modelStack->summary->resetAutomationRecord(kNumUnsignedIntegersToRepPatchCables - 1);
 	modelStack->summary->resetInterpolationRecord(kNumUnsignedIntegersToRepPatchCables - 1);
 
+	bool newly_playing = false;
 	for (int32_t c = 0; c < numUsablePatchCables; c++) {
 
 		if (patchCables[c].param.isAutomated()) {
 			flagCable(modelStack->summary->whichParamsAreAutomated, c);
 
-			int32_t paramId = getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from);
+			int32_t param_id = getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from);
+			newly_playing = newly_playing
+			                || std::ranges::find(std::span(playing).first(num_playing), param_id)
+			                       == std::span(playing).first(num_playing).end();
 			if (patchCables[c].param.hasInterpolationIncrement(
-			        shouldInterpolateWithFloat(modelStack->addParamId(paramId)))) {
+			        shouldInterpolateWithFloat(modelStack->addParamId(param_id)))) {
 				flagCable(modelStack->summary->whichParamsAreInterpolating, c);
 			}
 		}
+	}
+	// Curves of cables patching can't use now aren't played, but edits of the clip's timeline still visit them.
+	bool dormant = false;
+	forEachDormantCurve(*this, [&](int32_t) { dormant = true; });
+	modelStack->summary->whichParamsAreAutomated[kDormantCurvesWord] = static_cast<uint32_t>(dormant);
+	// Automation playback wasn't following, e.g. of a route controlling the depth of one restored: its next node may
+	// come before the event playback expects next.
+	if (newly_playing) {
+		ticksTilNextEvent = 0;
+		modelStack->paramManager->expectAutomationEvent(modelStack);
 	}
 	return true;
 }
@@ -870,6 +913,9 @@ void PatchCableSet::generateRepeats(ModelStackWithParamCollection* modelStack, u
 	patchCables[c].param.generateRepeats(oldLength, newLength, shouldPingpong);
 
 	FOR_EACH_PARAM_END
+
+	forEachDormantCurve(*this,
+	                    [&](int32_t c) { patchCables[c].param.generateRepeats(oldLength, newLength, shouldPingpong); });
 }
 
 void PatchCableSet::appendParamCollection(ModelStackWithParamCollection* modelStack,
@@ -889,6 +935,15 @@ void PatchCableSet::appendParamCollection(ModelStackWithParamCollection* modelSt
 	}
 
 	FOR_EACH_PARAM_END
+
+	forEachDormantCurve(*otherPatchCableSet, [&](int32_t c) {
+		const PatchCable& other = otherPatchCableSet->patchCables[c];
+		int32_t i = getPatchCableIndex(other.from, other.destinationParamDescriptor);
+		if (i != 255) {
+			patchCables[i].param.appendParam(&otherPatchCableSet->patchCables[c].param, oldLength,
+			                                 reverseThisRepeatWithLength, pingpongingGenerally);
+		}
+	});
 
 	ticksTilNextEvent = 0;
 }
@@ -918,6 +973,11 @@ void PatchCableSet::trimToLength(uint32_t newLength, ModelStackWithParamCollecti
 
 	FOR_EACH_PARAM_END
 
+	forEachDormantCurve(*this, [&](int32_t c) {
+		int32_t param_id = getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from);
+		patchCables[c].param.trimToLength(newLength, action, modelStack->addAutoParam(param_id, &patchCables[c].param));
+	});
+
 	if (maySetupPatching && anyStoppedBeingAutomated) {
 		// In case the absence of automation here, presumably in conjunction with a value of 0, means this Cable is now
 		// inconsequential and can be deleted.
@@ -932,6 +992,7 @@ void PatchCableSet::shiftHorizontally(ModelStackWithParamCollection* modelStack,
 	FOR_EACH_FLAGGED_PARAM(modelStack->summary->whichParamsAreAutomated)
 	patchCables[c].param.shiftHorizontally(amount, effectiveLength);
 	FOR_EACH_PARAM_END
+	forEachDormantCurve(*this, [&](int32_t c) { patchCables[c].param.shiftHorizontally(amount, effectiveLength); });
 }
 
 AutoParam* PatchCableSet::getParam(ModelStackWithParamCollection const* modelStack, PatchSource s,
@@ -1579,6 +1640,12 @@ void PatchCableSet::nudgeNonInterpolatingNodesAtPos(int32_t pos, int32_t offset,
 	}
 
 	FOR_EACH_PARAM_END
+
+	forEachDormantCurve(*this, [&](int32_t c) {
+		int32_t param_id = getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from);
+		patchCables[c].param.nudgeNonInterpolatingNodesAtPos(pos, offset, lengthBeforeLoop, action,
+		                                                     modelStack->addAutoParam(param_id, &patchCables[c].param));
+	});
 
 	if (anyStoppedBeingAutomated) {
 		// In case the absence of automation here, presumably in conjunction with a value of 0, means this Cable is now

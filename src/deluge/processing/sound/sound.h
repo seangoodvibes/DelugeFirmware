@@ -291,7 +291,8 @@ public:
 	void modButtonAction(uint8_t whichModButton, bool on, ParamManagerForTimeline* paramManager) final;
 	bool modEncoderButtonAction(uint8_t whichModEncoder, bool on, ModelStackWithThreeMainThings* modelStack) final;
 	static void writeParamsToFile(Serializer& writer, ParamManager* paramManager, bool writeAutomation);
-	static void readParamsFromFile(Deserializer& reader, ParamManagerForTimeline* paramManager,
+	// Returns whether the parameters included the arpeggiator rate, which old songs convert.
+	static bool readParamsFromFile(Deserializer& reader, ParamManagerForTimeline* paramManager,
 	                               int32_t readAutomationUpToPos);
 	static bool readParamTagFromFile(Deserializer& reader, char const* tagName, ParamManagerForTimeline* paramManager,
 	                                 int32_t readAutomationUpToPos);

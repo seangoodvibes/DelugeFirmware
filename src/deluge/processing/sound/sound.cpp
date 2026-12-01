@@ -3587,17 +3587,20 @@ bool Sound::hasFilters() {
 	return (lpfMode != FilterMode::OFF || hpfMode != FilterMode::OFF);
 }
 
-void Sound::readParamsFromFile(Deserializer& reader, ParamManagerForTimeline* paramManager,
+bool Sound::readParamsFromFile(Deserializer& reader, ParamManagerForTimeline* paramManager,
                                int32_t readAutomationUpToPos) {
 	char const* tagName;
+	bool read_arp_rate = false;
 	reader.match('{');
 	while (*(tagName = reader.readNextTagOrAttributeName())) {
+		read_arp_rate = read_arp_rate || strcmp(tagName, "arpeggiatorRate") == 0;
 		if (readParamTagFromFile(reader, tagName, paramManager, readAutomationUpToPos)) {}
 		else {
 			reader.exitTag(tagName);
 		}
 	}
 	reader.match('}');
+	return read_arp_rate;
 }
 
 // paramManager only required for old old song files, or for presets (because you'd be wanting to extract the

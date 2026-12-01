@@ -8,6 +8,8 @@ namespace parameter_test {
 // How many times a sound has recalculated its patching to a destination, as an active clip's sound does when its
 // routes change.
 extern int32_t patching_recalculations;
+// Events a clip told playback to expect, through PlaybackHandler::expectEvent().
+extern int32_t expected_events;
 // Playback while a test records automation live: the clock's internal tick, in samples, and whether the song plays
 // its clips. Zero and false, outside such a test, make reaching either fail the test.
 extern uint32_t time_per_internal_tick;

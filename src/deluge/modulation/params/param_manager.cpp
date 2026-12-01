@@ -769,8 +769,9 @@ public:
 		return Error::NONE;
 	}
 
-	// A route the reset created: undo deletes it and redo creates it again, each rebuilding its set's patching.
-	PLACE_SDRAM_TEXT bool reservePatching(TimeType /*time*/, ModelStack* /*modelStack*/,
+	// A route the reset created: undo deletes it, freeing its slot, and redo creates it again, needing one, each
+	// rebuilding its set's patching.
+	PLACE_SDRAM_TEXT bool reservePatching(TimeType time, ModelStack* /*modelStack*/,
 	                                      PatchingReservation& reservation) override {
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 		auto* recorded = reinterpret_cast<ModelStackWithParamId*>(model_stack_memory_.data());
@@ -778,8 +779,15 @@ public:
 			return true;
 		}
 		auto* collection = recorded->paramCollection;
-		return collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE
-		       || reservation.add(static_cast<PatchCableSet*>(collection));
+		if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE) {
+			return true;
+		}
+		auto* cables = static_cast<PatchCableSet*>(collection);
+		if (time == BEFORE) {
+			return cables->getClipValueStorage(recorded->paramId) == nullptr ? reservation.add(cables)
+			                                                                 : reservation.removeRoute(cables);
+		}
+		return cables->getClipValueStorage(recorded->paramId) != nullptr || reservation.addRoute(cables);
 	}
 
 private:

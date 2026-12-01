@@ -102,6 +102,7 @@ void Sound::notifyValueChangeViaLPF(int32_t /*unused*/, bool /*unused*/,
 }
 namespace parameter_test {
 int32_t patching_recalculations = 0;
+int32_t expected_events = 0;
 uint32_t time_per_internal_tick = 0;
 bool clips_active = false;
 Error displayed_error = Error::NONE;

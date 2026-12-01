@@ -501,6 +501,9 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 			}
 		}
 	}
+	if (pass == SavePass::APPLY) {
+		owner->presetValuesEstablished();
+	}
 	return Error::NONE;
 }
 } // namespace

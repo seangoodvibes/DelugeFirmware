@@ -2459,6 +2459,8 @@ someError:
 	String instrumentPresetName;
 	String instrumentPresetDirPath;
 	bool dirPathHasBeenSpecified = false;
+	// The clip's arp rate is its synth's, which the synth converted, or not, as it was read.
+	bool arp_rate_from_synth = false;
 
 	int32_t readAutomationUpToPos = kMaxSequenceLength;
 
@@ -2774,8 +2776,11 @@ createNewParamManager:
 				if (error != Error::NONE) {
 					goto someError;
 				}
+				arp_rate_from_synth = true;
 			}
-			Sound::readParamsFromFile(reader, &paramManager, readAutomationUpToPos);
+			if (Sound::readParamsFromFile(reader, &paramManager, readAutomationUpToPos)) {
+				arp_rate_from_synth = false;
+			}
 		}
 
 		else if (!strcmp(tagName, "kitParams")) {
@@ -2883,11 +2888,12 @@ doReadBendRange:
 	// Correct different non-synced rates of old song files
 	// In a perfect world, we'd do this for Kits, MIDI and CV too
 	// Converted as they're read, as a synth's own are (Sound::readFromFile()), before claiming the output binds them to
-	// a baseline. A clip without parameters of its own takes the synth's below, already converted.
+	// a baseline. A clip without parameters of its own takes the synth's below, already converted, as does one whose
+	// parameters, cloned from the synth's, omit the rate.
 	if (song_firmware_version
 	        < FirmwareVersion::official({.major = 1, .minor = 5, .patch = 0, .pre_release = "pretest"})
 	    && (output != nullptr ? output->type : outputTypeWhileLoading) == OutputType::SYNTH
-	    && paramManager.containsAnyMainParamCollections() && arpSettings.mode != ArpMode::OFF
+	    && paramManager.containsAnyMainParamCollections() && !arp_rate_from_synth && arpSettings.mode != ArpMode::OFF
 	    && arpSettings.syncLevel == SYNC_LEVEL_NONE) {
 		paramManager.getPatchedParamSet()->params[params::GLOBAL_ARP_RATE].shiftValues((1 << 30) + (1 << 28));
 	}
