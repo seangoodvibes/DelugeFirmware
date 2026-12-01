@@ -45,12 +45,18 @@ bool ConsequenceParamChange::reservePatching(TimeType /*time*/, ModelStack* /*mo
 		return true; // The NoteRow is gone, and these params with it
 	}
 	ParamCollection* collection = stack.paramCollection;
-	if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE
-	    || collection->getClipValueStorage(stack.paramId) != nullptr) {
+	if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE) {
 		return true;
 	}
-	// A free cable slot too, which, e.g., a preset save may have filled since.
-	return reservation.addRoute(static_cast<PatchCableSet*>(collection));
+	auto* cables = static_cast<PatchCableSet*>(collection);
+	ClipParamValue* scalar = cables->getClipValueStorage(stack.paramId);
+	if (scalar == nullptr) {
+		// A free cable slot too, which, e.g., a preset save may have filled since.
+		return reservation.addRoute(cables);
+	}
+	// Restoring a route to no automation, offset or baseline deletes it, freeing its slot for routes created after.
+	bool deletes = state.nodes.getNumElements() == 0 && state.clipValue == 0 && scalar->getPresetValue() == 0;
+	return !deletes || reservation.removeRoute(cables);
 }
 
 Error ConsequenceParamChange::revert(TimeType time, ModelStack* modelStackWithSong) {

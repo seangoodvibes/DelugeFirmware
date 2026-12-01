@@ -417,7 +417,8 @@ Reset includes MIDI CCs and patch strengths. It removes new unautomated routes
 whose preset strength is zero and recreates missing preset routes when capacity
 permits. Automated routes retain their curves, even with a zero scalar. Expression
 parameters have no preset baseline and are excluded. A reset is one undoable
-action; undoing a song reset also restores the tempo clock. Every value it changes is
+action; undoing a song reset which changed the tempo also restores the tempo clock, which one leaving it alone
+doesn't touch, as tempo automation may have moved it since. Every value it changes is
 snapshotted first, and a reset which couldn't be undone, for lack of memory or while
 recording the arrangement, is refused before any value changes, as is one without memory for the baselines it
 resets to, or whose baselines may hold edits: taken after an earlier bind failed for memory, e.g. setting up a new
@@ -494,8 +495,9 @@ shared strengths; without Track Link it checks the edited clip has room for them
 drum with a row in the clip is checked before any changes. Undo and redo reserve, in
 `ActionLogger::revert()` before any consequence of the action reverts (`Consequence::reservePatching`), for every
 clip its edits give a route to or take one from, including a route a parameter's snapshot restores or a reset's
-redo recreates, which needs a free cable slot too, and crediting the slot of a route a reset's undo deletes before
-restoring the one it replaced, holding the reservation until the whole action has reverted. Without the memory, the undo or redo is refused with nothing
+redo recreates, which needs a free cable slot too, and crediting the slot of a route the action deletes before
+creating others: one a reset's undo deletes, or one whose snapshot restores no automation, offset or baseline, e.g.
+redoing a reset which exchanged routes. The reservation is held until the whole action has reverted. Without the memory, the undo or redo is refused with nothing
 changed, keeping the action and the history where they were. A linked MIDI CC edit makes room for the CC in every clip
 before creating it in any. A linked MIDI CC edit is recorded for undo only once
 every clip has the CC, so one without memory for it leaves the redo history. Setting an unchanged shared
@@ -611,3 +613,38 @@ They add no per-parameter fields or virtual dispatch. Compile-time size and layo
 assertions retain AutoParam's two-pointer representation. As elsewhere in the
 firmware, these boundaries do not defend against deliberate `const_cast` or
 `reinterpret_cast` misuse, or independently modifying an owner's ClipParamValue.
+
+## Deferred issues
+
+These were found in review and deliberately left for later. Neither is made worse by the parameter layers.
+
+### Rebuilding every clip's patching without memory
+
+The DX7 and sample templates, and changing a synth's mode, rebuild the patching of every clip sharing the sound
+(`setupPatchingForAllParamManagers()`), as their filter modes decide which cables are usable. Each rebuild frees the
+clip's old destination tables before allocating new ones, so a clip whose allocation fails is left without patching,
+playing without modulation, while the template reports success. Firmware before the parameter layers behaves the same.
+
+Here, a template reserves the patching of the clip being edited and, with Track Link, of every clip a linked route is
+added to (`Sound::templateFits()`), so those rebuild into memory set aside before anything changes. Only the other
+clips' rebuilds can still fail. While the template runs, each reserved set holds full-size tables (792 bytes) rather
+than shortened ones until the reservation ends, leaving slightly less fast memory for the unreserved rebuilds.
+
+A fix would reserve every set the rebuild touches, by sharing `Song::setupPatchingForAllParamManagersForInstrument()`
+and `ForDrum()`'s traversal with a reserving pass, before the template or mode change starts. It was deferred because
+it holds a full-size table pair for every clip of the sound at once, up to about 40 KB of fast memory with 50 clips,
+and refuses the template when that isn't available.
+
+### Patch cables shared by a track's clips
+
+Each clip, and each kit row of a clip, owns its own `PatchCableSet` of up to 32 routes, so clips sharing a sound can
+have different routes. Most of the edge cases Track Link handles come from that: creating a linked route in every clip
+and checking each has a free slot, reserving slots for undo and redo, preset saves creating routes in sibling clips
+and backups, depth curves left unusable in a clip which lost the primary route, and the matching MIDI CC cases.
+
+A track-wide route list, with each clip holding only its offset and automation for each route, would remove those
+cases. It was deferred as a change in ownership of the same size as the parameter layers. It would need old songs'
+differing routes merged on load, possibly past the 32-route limit, which would then apply per track rather than per
+clip. Each clip would still need its own patching tables, skipping routes at zero in that clip, so launching a clip
+doesn't allocate on the audio path. A smaller step would keep each clip's set but always give every clip of a sound
+the same routes, as linked edits already do, so unlinked edits change only values.

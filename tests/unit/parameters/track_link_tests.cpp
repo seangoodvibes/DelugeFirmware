@@ -1367,8 +1367,9 @@ Action* resetClip(LinkedWorld& world, LinkedClip& clip) {
 }
 } // namespace
 
-// A reset of a full clip which exchanges its own route for a shared one it lacked can be undone: undo deletes the
-// shared route first, freeing the slot the clip's route returns to.
+// A reset of a full clip which exchanges its own route for a shared one it lacked can be undone and redone: undo
+// deletes the shared route first, freeing the slot the clip's route returns to, and redo deletes the clip's route
+// again, by restoring its snapshot, before recreating the shared one.
 TEST(TrackLinkTests, UndoingAResetWhichExchangedRoutesInAFullClip) {
 	LinkedWorld world;
 	for (int32_t i = 0; i < kMaxNumPatchCables - 1; ++i) {
@@ -1388,6 +1389,34 @@ TEST(TrackLinkTests, UndoingAResetWhichExchangedRoutesInAFullClip) {
 	LinkedWorld::undo();
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 	CHECK(LinkedWorld::hasRoute(world.b.paramManager, own));
+
+	LinkedWorld::redo();
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, own));
+	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
+}
+
+// Redoing a reset which deleted a clip's own route restores the route's empty snapshot, which deletes it again, or
+// without memory to rebuild the clip's patching fails and says so: never succeeds leaving the route in place.
+TEST(TrackLinkTests, RedoingAResetWithoutMemoryDeletesTheRouteOrFails) {
+	for (size_t attempts = 0; attempts < 40; ++attempts) {
+		LinkedWorld world;
+		world.output.trackLink = false;
+		world.addRoute(world.b, kRoute, kStrength);
+		LinkedWorld::forgetUndo();
+		resetClip(world, world.b);
+		CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+		LinkedWorld::undo();
+		CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+
+		parameter_test::displayed_error = Error::NONE;
+		parameter_test::failAllocationsAfter(attempts, 1);
+		bool reverted = actionLogger.revert(AFTER, false, false);
+		parameter_test::resetAllocator();
+		bool redone = reverted && parameter_test::displayed_error == Error::NONE;
+		CHECK(!redone || !LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+		CHECK(redone || LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	}
 }
 
 // Redoing a reset which recreated a route needs a free cable slot for it, which, e.g., a preset save may have filled

@@ -93,16 +93,18 @@ bool ResetParamValues::acceptCurrentOption() {
 	actionLogger.deleteLog(AFTER);
 	// Failing to recreate a route or CC leaves the values reset so far undoable.
 	error = stack->paramManager->resetValuesToPreset(stack, *action, true);
-	if (song_params) {
-		// Tap tempo and tempo taken from a clip keep an exact clock which the rounded scalar can't hold, so
-		// refresh the clock only when the reset changed the tempo scalar.
-		if (tempo->getUnclampedValue() != tempo_before) {
-			currentSong->updateBPMFromAutomation(true);
-		}
+	// Tap tempo and tempo taken from a clip keep an exact clock which the rounded scalar can't hold, so refresh the
+	// clock only when the reset changed the tempo scalar. Only then does undo restore the clock: otherwise it would
+	// set back one tempo automation may have moved on from since.
+	if (song_params && tempo->getUnclampedValue() != tempo_before) {
+		currentSong->updateBPMFromAutomation(true);
 		// Ownership passes to the action.
 		// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
 		action->addConsequence(new (memory_for_tempo) ConsequenceTempoChange(
 		    time_before, currentSong->timePerTimerTickBig, tempo_before, tempo->getUnclampedValue()));
+	}
+	else if (memory_for_tempo != nullptr) {
+		delugeDealloc(memory_for_tempo);
 	}
 	actionLogger.closeAction(ActionType::MISC);
 	if (error != Error::NONE) {
