@@ -50,8 +50,8 @@ public:
 	static Output* getLinkedOutput(ModelStackWithThreeMainThings const* modelStack,
 	                               deluge::modulation::params::Kind kind, int32_t id);
 	static Output* getLinkedOutput(ModelStackWithParamId const* modelStack);
-	// Sets a region of the stack's parameter, then gives the stack the parameter again: a write which leaves a
-	// patch cable or MIDI CC without effect deletes it, which can move another into its place. False if it's gone.
+	// Sets a region of the stack's parameter, which must exist. A write which leaves a patch cable or MIDI CC without
+	// effect deletes it, so the stack's parameter is looked up again afterwards: false if the write deleted it.
 	static bool setRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length, int32_t value);
 	// As setRegionValue(), setting the region to the parameter's whole value at its start.
 	static bool holdRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length);
@@ -137,6 +137,9 @@ protected:
 	}
 
 private:
+	// After a write which may have deleted the stack's parameter, looks it up again, updating the stack's autoParam
+	// to the parameter's current one, or nullptr if it's gone. Returns whether it's still there.
+	static bool findParamAgain(ModelStackWithAutoParam* modelStack);
 	friend class ParamRenderValues;
 	// For collections rendering reads through ParamRenderValues: the values resolved from the
 	// layers, refreshed whenever parameter_value_epoch moves. Playback loops keep the parameters

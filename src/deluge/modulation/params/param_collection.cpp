@@ -99,15 +99,23 @@ Output* ParamCollection::getLinkedOutput(ModelStackWithParamId const* modelStack
 	return getLinkedOutput(modelStack, modelStack->paramCollection->getParamKind(), modelStack->paramId);
 }
 
+bool ParamCollection::findParamAgain(ModelStackWithAutoParam* modelStack) {
+	// The write can delete a patch cable or MIDI CC left without effect, moving another cable into its slot, so
+	// autoParam may point at that other cable. The lookup, without creating, writes into the same stack: its
+	// autoParam becomes the parameter's current one, or nullptr if it's gone.
+	ModelStackWithAutoParam* found = modelStack->paramCollection->getAutoParamFromId(modelStack, false);
+	return found->autoParam != nullptr;
+}
+
 bool ParamCollection::setRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length,
                                      int32_t value) {
 	modelStack->autoParam->setValueForRegion(pos, length, value, modelStack);
-	return modelStack->paramCollection->getAutoParamFromId(modelStack, false)->autoParam != nullptr;
+	return findParamAgain(modelStack);
 }
 
 bool ParamCollection::holdRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length) {
 	modelStack->autoParam->holdValueForRegion(pos, length, modelStack);
-	return modelStack->paramCollection->getAutoParamFromId(modelStack, false)->autoParam != nullptr;
+	return findParamAgain(modelStack);
 }
 
 int32_t ParamCollection::getValueForControl(ModelStackWithParamId const* modelStack) {
