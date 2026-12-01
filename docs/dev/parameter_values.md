@@ -422,7 +422,9 @@ whose preset strength is zero and recreates missing preset routes when capacity
 permits. Automated routes retain their curves, even with a zero scalar. Expression
 parameters have no preset baseline and are excluded. A reset is one undoable
 action; undoing a song reset which changed the tempo also restores the tempo clock, which one leaving it alone
-doesn't touch, as tempo automation may have moved it since. Every value it changes is
+doesn't touch, as tempo automation may have moved it since. The clock, and the tempo it caches from the automation,
+are restored once the rest of the action, including the tempo's value and curve, has reverted
+(`Consequence::actionReverted()`), in either direction. Every value it changes is
 snapshotted first, and a reset which couldn't be undone, for lack of memory or while
 recording the arrangement, is refused before any value changes, as is one without memory for the baselines it
 resets to, or whose baselines may hold edits: taken after an earlier bind failed for memory, e.g. setting up a new
@@ -481,7 +483,10 @@ now-current shared baseline.
 Linked edits update the active clip even when made from a different clip, and
 materialize missing MIDI parameters or patch routes in other clips and in the owner's
 backed-up managers. A missing
-dynamic parameter inherits the baseline with zero local offset. Without Track Link, a
+dynamic parameter inherits the baseline with zero local offset. A route the patch cable menu creates this way takes
+the polarity the menu shows in every clip (`Output::CreatedRoutePolarity`); routes clips already have keep theirs.
+Every clip binds to the baselines before the edit reads the one it replaces, so after a bind failed for memory, e.g.
+on load, the edit captures that baseline from the clips' values, and undo restores it rather than zero. Without Track Link, a
 control of a patch route a clip doesn't have reads zero, as the route plays nothing there,
 and editing it creates the route from zero. Patch-route
 capacity and allocation failures are reported before changing the shared value. A sound
@@ -506,7 +511,8 @@ of a route the action deletes before creating others: one a reset's undo deletes
 automation, offset or baseline, e.g. redoing a reset which exchanged routes, or one a linked edit added, which the
 first linked edit of the action to revert deletes for all of them before any restores a route. A reset's redo
 makes room in each clip's CC array for every CC the reset recreated there, which undo deleting the clip's only CC
-frees. The reservation is held until the whole action has reverted. Without the memory, the undo or redo is refused with nothing
+frees. A row's parameters the reverts restore may be in the song's backed-up managers when reserving, e.g. redoing a
+kit clip's creation, which gives them back to the clip's rows first; they're reserved for there. The reservation is held until the whole action has reverted. Without the memory, the undo or redo is refused with nothing
 changed, keeping the action and the history where they were. A linked MIDI CC edit makes room for the CC in every clip
 before creating it in any. A linked MIDI CC edit is recorded for undo only once
 every clip has the CC, so one without memory for it leaves the redo history. Setting an unchanged shared

@@ -543,15 +543,10 @@ void JsonDeserializer::exitTag(char const* exitTagName, bool closeObject) {
 		trailingChar = ']';
 	else if (leadingChar == '{')
 		trailingChar = '}';
-	else if ((leadingChar == '-') || (leadingChar >= '0' && leadingChar <= '9')) {
-		// The other possibility is a number
-		readInt(); // skip the number.
-		return;
-	}
 	else {
-		// Unrecognized scalar literals (true, false, null) have no matching
-		// closing character. Stop at the next structural delimiter, leaving
-		// it for the enclosing object/array reader.
+		// Numbers, in any form such as 1.5 or -2e3, and literals (true, false,
+		// null) have no matching closing character. Stop at the next structural
+		// delimiter, leaving it for the enclosing object/array reader.
 		while (peekChar(&currentChar) && currentChar != ',' && currentChar != '}' && currentChar != ']') {
 			readChar(&currentChar);
 		}

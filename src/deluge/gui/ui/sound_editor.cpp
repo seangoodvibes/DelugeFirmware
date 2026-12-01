@@ -2381,16 +2381,19 @@ AudioFileHolder* SoundEditor::getCurrentAudioFileHolder() {
 }
 
 ModelStackWithThreeMainThings* SoundEditor::getCurrentModelStack(void* memory) {
+	// Song-level menus need no clip, and the song may have none selected, e.g. after deleting it, so look one up only
+	// in a clip's view.
+	if (!rootUIIsClipMinderScreen()) {
+		return currentSong->setupModelStackWithSongAsTimelineCounter(memory);
+	}
+
 	InstrumentClip* clip = getCurrentInstrumentClip();
 	Instrument* instrument = getCurrentInstrument();
 
 	// Both are null for an audio clip, whose output isn't an Instrument
 	bool isKit = (instrument != nullptr && instrument->type == OutputType::KIT);
 
-	if (!rootUIIsClipMinderScreen()) {
-		return currentSong->setupModelStackWithSongAsTimelineCounter(memory);
-	}
-	else if (isKit && clip->affectEntire) {
+	if (isKit && clip->affectEntire) {
 		ModelStackWithTimelineCounter* modelStack = currentSong->setupModelStackWithCurrentClip(memory);
 
 		return modelStack->addOtherTwoThingsButNoNoteRow(currentModControllable, currentParamManager);

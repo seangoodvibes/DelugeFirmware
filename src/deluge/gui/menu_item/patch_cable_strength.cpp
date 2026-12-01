@@ -28,6 +28,7 @@
 #include "hid/led/indicator_leds.h"
 #include "horizontal_menu.h"
 #include "model/model_stack.h"
+#include "model/output.h"
 #include "model/song/song.h"
 #include "modulation/params/param_descriptor.h"
 #include "modulation/patch/patch_cable_set.h"
@@ -38,6 +39,7 @@
 #include "util/functions.h"
 #include <algorithm>
 #include <array>
+#include <optional>
 
 using hid::display::OLED;
 
@@ -250,7 +252,14 @@ void PatchCableStrength::writeCurrentValue() {
 	// rescale from 5000 to 2^30. The magic constant is ((2^30)/5000), shifted 32 bits for precision ((1<<(30+32))/5000)
 	int64_t magic_constant = (922337203685477 * 5000) / kMaxMenuPatchCableValue;
 	auto final_value = static_cast<int32_t>((magic_constant * this->getValue()) >> 32);
-	model_stack_with_param->paramCollection->setValueFromControl(final_value, model_stack_with_param);
+	{
+		// Routes the linked edit creates, in every clip lacking it, take the polarity the menu shows.
+		std::optional<Output::CreatedRoutePolarity> polarity;
+		if (linked && !patch_cable_exists_ && !isInHorizontalMenu()) {
+			polarity.emplace(polarity_in_the_ui_);
+		}
+		model_stack_with_param->paramCollection->setValueFromControl(final_value, model_stack_with_param);
+	}
 	if (linked && !patch_cable_exists_) {
 		// Give a route the edit created here the polarity the menu shows.
 		model_stack_with_param = getModelStack(modelStackMemory, false);

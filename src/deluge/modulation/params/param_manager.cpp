@@ -772,11 +772,14 @@ public:
 	// A route the reset created: undo deletes it, freeing its slot, and redo creates it again, needing one, each
 	// rebuilding its set's patching. A MIDI CC the reset created: redo needs room for it in the clip's CC array,
 	// which undo deleting its only CC frees.
-	PLACE_SDRAM_TEXT bool reservePatching(TimeType time, ModelStack* /*modelStack*/,
+	PLACE_SDRAM_TEXT bool reservePatching(TimeType time, ModelStack* modelStack,
 	                                      PatchingReservation& reservation) override {
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 		auto* recorded = reinterpret_cast<ModelStackWithParamId*>(model_stack_memory_.data());
-		if (!created_ || (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(*recorded))) {
+		// A row not found may be in a backup which the action gives back to it first.
+		if (!created_
+		    || (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(*recorded)
+		        && !ConsequenceParamChange::isBackedUp(modelStack->song, recorded->paramCollection))) {
 			return true;
 		}
 		auto* collection = recorded->paramCollection;

@@ -155,6 +155,11 @@ Error Action::revert(TimeType time, ModelStack* modelStack) {
 			}
 		}
 
+		// These are deleted below, so each finishes at once.
+		if (type == ActionType::ARRANGEMENT_RECORD && error == Error::NONE) {
+			thisConsequence->actionReverted(time, modelStack);
+		}
+
 		Consequence* nextConsequence = thisConsequence->next;
 
 		// Special case for arrangement-record. See big comment above
@@ -180,6 +185,11 @@ Error Action::revert(TimeType time, ModelStack* modelStack) {
 
 	if (type != ActionType::ARRANGEMENT_RECORD) {
 		firstConsequence = newFirstConsequence;
+		if (error == Error::NONE) {
+			for (Consequence* cons = firstConsequence; cons != nullptr; cons = cons->next) {
+				cons->actionReverted(time, modelStack);
+			}
+		}
 	}
 
 	return error;

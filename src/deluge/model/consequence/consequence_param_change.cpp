@@ -20,6 +20,7 @@
 #include "model/clip/instrument_clip.h"
 #include "model/consequence/consequence.h"
 #include "model/note/note_row.h"
+#include "model/song/song.h"
 #include "modulation/midi/midi_param_collection.h"
 #include "modulation/params/param_collection.h"
 #include "modulation/params/param_node_vector.h"
@@ -36,12 +37,25 @@ ConsequenceParamChange::ConsequenceParamChange(ModelStackWithAutoParam const* mo
 	modelStack->autoParam->captureState(state, stealData);
 }
 
-bool ConsequenceParamChange::reservePatching(TimeType /*time*/, ModelStack* /*modelStackWithSong*/,
+bool ConsequenceParamChange::isBackedUp(Song* song, ParamCollection const* collection) {
+	for (int32_t i = 0; i < song->backedUpParamManagers.getNumElements(); ++i) {
+		auto* backup = static_cast<BackedUpParamManager*>(song->backedUpParamManagers.getElementAddress(i));
+		for (auto* summary = backup->paramManager.summaries; summary->paramCollection != nullptr; ++summary) {
+			if (summary->paramCollection == collection) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool ConsequenceParamChange::reservePatching(TimeType /*time*/, ModelStack* modelStackWithSong,
                                              PatchingReservation& reservation) {
 	// The stack is the union's active member.
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
 	ModelStackWithParamId& stack = modelStack;
-	if (paramsBelongToNoteRow && !refreshNoteRowPointers(stack)) {
+	if (paramsBelongToNoteRow && !refreshNoteRowPointers(stack)
+	    && !isBackedUp(modelStackWithSong->song, stack.paramCollection)) {
 		return true; // The NoteRow is gone, and these params with it
 	}
 	ParamCollection* collection = stack.paramCollection;

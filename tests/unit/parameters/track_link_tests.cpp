@@ -7,6 +7,7 @@
 #include "model/action/action_logger.h"
 #include "model/clip/clip.h"
 #include "model/consequence/consequence.h"
+#include "model/consequence/consequence_param_change.h"
 #include "model/mod_controllable/mod_controllable_audio.h"
 #include "model/model_stack.h"
 #include "model/output.h"
@@ -1230,6 +1231,36 @@ TEST(TrackLinkTests, ACloneTakesWhetherItsBaselinesMayBeLate) {
 	CHECK_FALSE(held.presetValuesMayBeLate());
 }
 
+// A linked edit after a bind failed for memory binds the clips first, capturing the baseline it replaces from their
+// value, so undo restores that, not the zero an unbound baseline reads.
+TEST(TrackLinkTests, UndoingALinkedEditAfterAFailedBindRestoresTheClipValue) {
+	Song song;
+	LinkedSound owner;
+	LinkedOutput output{&owner};
+	output.trackLink = true;
+	LinkedClip clip{&output};
+	CHECK(clip.paramManager.setupWithPatching() == Error::NONE);
+	CHECK(song.sessionClips.insertClipAtIndex(&clip, 0) == Error::NONE);
+	currentSong = &song;
+	constexpr int32_t p = params::LOCAL_LPF_FREQ;
+	ClipParamValue* cutoff = clip.paramManager.getPatchedParamSet()->getClipValueStorage(p);
+	cutoff->setValue(100);
+	parameter_test::failAllocationAfter(0);
+	CHECK_FALSE(owner.bindPresetValues(&clip.paramManager));
+	parameter_test::resetAllocator();
+	actionLogger.deleteAllLogs();
+
+	CHECK(output.setPresetParameter(&song, &owner, Kind::PATCHED, p, 200) == Error::NONE);
+	CHECK_EQUAL(200, owner.getPresetValue(Kind::PATCHED, p));
+	CHECK_EQUAL(200, cutoff->getValue());
+	CHECK(actionLogger.revert(BEFORE, false, false));
+	CHECK_EQUAL(100, owner.getPresetValue(Kind::PATCHED, p));
+	CHECK_EQUAL(100, cutoff->getValue());
+	actionLogger.deleteAllLogs();
+	song.sessionClips.deleteAtIndex(0);
+	currentSong = nullptr;
+}
+
 // A preset save sets every baseline to a value saved, so the baselines are no longer late and Reset works again.
 TEST(TrackLinkTests, APresetSaveAllowsResettingToBaselinesTakenLate) {
 	LinkedWorld world;
@@ -2193,6 +2224,80 @@ TEST(TrackLinkTests, RestoringARouteDuringPlaybackTakesItsDepthUpFromThePlayPosi
 	CHECK_EQUAL(1 << 29, cables.getParam(depth)->getCurrentValue());
 	cables.getParam(depth)->deleteAutomationBasicForSetup();
 	fixed->params[p].deleteAutomationBasicForSetup();
+}
+
+namespace {
+// Notes when it reverts, and when its action has finished reverting.
+class RecordingConsequence final : public Consequence {
+public:
+	RecordingConsequence(std::vector<int32_t>& events, int32_t id) : events_(&events), id_(id) {}
+	Error revert(TimeType /*time*/, ModelStack* /*modelStack*/) override {
+		events_->push_back(id_);
+		return Error::NONE;
+	}
+	void actionReverted(TimeType /*time*/, ModelStack* /*modelStack*/) override { events_->push_back(-id_); }
+
+private:
+	std::vector<int32_t>* events_;
+	int32_t id_;
+};
+} // namespace
+
+// Undo and redo reserve patching for a row's parameters held in the song's backed-up managers, e.g. a deleted kit
+// clip's rows', which redoing the clip's creation gives back to the rows before the action's later records revert.
+TEST(TrackLinkTests, ABackedUpManagersCollectionsCountAsPresentForUndo) {
+	LinkedWorld world;
+	ParamManager& backup = world.addBackup();
+	CHECK(ConsequenceParamChange::isBackedUp(&world.song, backup.getPatchCableSet()));
+	CHECK_FALSE(ConsequenceParamChange::isBackedUp(&world.song, world.a.paramManager.getPatchCableSet()));
+}
+
+// State derived from several consequences, e.g. the tempo clock from the tempo's value and curve, updates once all
+// of them have reverted, in either direction, wherever its own consequence is in the action.
+TEST(TrackLinkTests, AConsequenceHearsItsActionFinishRevertingInEachDirection) {
+	LinkedWorld world;
+	LinkedWorld::forgetUndo();
+	Action* action = actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED);
+	if (action == nullptr) {
+		FAIL("No action");
+		return;
+	}
+	std::vector<int32_t> events;
+	for (int32_t id : {1, 2}) {
+		void* memory = GeneralMemoryAllocator::get().allocLowSpeed(sizeof(RecordingConsequence));
+		CHECK(memory != nullptr);
+		// Ownership passes to the action.
+		action->addConsequence(new (memory)
+		                           RecordingConsequence(events, id)); // NOLINT(cppcoreguidelines-owning-memory)
+	}
+	actionLogger.closeAction(ActionType::MISC);
+	auto all_reverted_first = [&] {
+		CHECK_EQUAL(4, static_cast<int32_t>(events.size()));
+		CHECK(std::ranges::all_of(std::span(events).first(2), [](int32_t e) { return e > 0; }));
+		CHECK(std::ranges::all_of(std::span(events).subspan(2), [](int32_t e) { return e < 0; }));
+		events.clear();
+	};
+	LinkedWorld::undo();
+	all_reverted_first();
+	LinkedWorld::redo();
+	all_reverted_first();
+}
+
+// A route a linked edit creates, e.g. setting its strength in the patch cable menu, takes the polarity the menu
+// shows in every clip it's created in, so switching clips doesn't change the modulation. One a clip has keeps its own.
+TEST(TrackLinkTests, ARouteALinkedEditCreatesTakesTheMenusPolarityInEveryClip) {
+	LinkedWorld world;
+	world.addRoute(world.a, kRoute, kStrength);
+	LinkedWorld::setPolarity(world.a.paramManager, kRoute, Polarity::BIPOLAR);
+	{
+		Output::CreatedRoutePolarity polarity(Polarity::UNIPOLAR);
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	}
+	CHECK(LinkedWorld::polarity(world.a.paramManager, kRoute) == Polarity::BIPOLAR);
+	for (LinkedClip* clip : {&world.b, &world.c}) {
+		CHECK(LinkedWorld::polarity(clip->paramManager, kRoute) == Polarity::UNIPOLAR);
+	}
+	CHECK_FALSE(Output::CreatedRoutePolarity::current().has_value());
 }
 
 // Undoing a linked clear needs a free cable slot for the route in each clip it restores it to. A clip whose slots a

@@ -145,6 +145,22 @@ public:
 	// could not hold the whole of a rebase's difference.
 	Error setPresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
 	                         int32_t value, bool recordUndo = true, int64_t offset_shift = 0);
+	// While one lives, a route a linked edit creates takes this polarity, e.g. the one a menu shows, rather than its
+	// source's default. Routes which already exist keep theirs.
+	class CreatedRoutePolarity {
+	public:
+		explicit CreatedRoutePolarity(Polarity polarity) : previous_(active_polarity) { active_polarity = polarity; }
+		~CreatedRoutePolarity() { active_polarity = previous_; }
+		CreatedRoutePolarity(const CreatedRoutePolarity&) = delete;
+		CreatedRoutePolarity& operator=(const CreatedRoutePolarity&) = delete;
+		CreatedRoutePolarity(CreatedRoutePolarity&&) = delete;
+		CreatedRoutePolarity& operator=(CreatedRoutePolarity&&) = delete;
+		[[nodiscard]] static std::optional<Polarity> current() { return active_polarity; }
+
+	private:
+		std::optional<Polarity> previous_;
+		inline static std::optional<Polarity> active_polarity;
+	};
 	// Makes value the baseline stored at preset and announces it, creating no parameters and recording no undo.
 	Error applyPresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
 	                           int32_t* preset, int32_t value, int64_t offset_shift);

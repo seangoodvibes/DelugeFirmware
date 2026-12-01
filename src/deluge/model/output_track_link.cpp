@@ -22,6 +22,7 @@
 #include "model/output_parameter_visitors.h"
 #include "modulation/automation/auto_param.h"
 #include "modulation/midi/midi_param_collection.h"
+#include "modulation/patch/patch_cable.h"
 #include "modulation/patch/patch_cable_set.h"
 
 namespace {
@@ -459,6 +460,18 @@ PLACE_SDRAM_TEXT bool anyLacks(Output* output, Song* song, ModControllable* owne
 	    true);
 	return error != Error::NONE;
 }
+// Binds every clip and backup of the output to the owner's baselines. A baseline not known yet, e.g. as an earlier
+// bind failed for memory, is captured from the first clip's value, as on load. False without memory for them.
+PLACE_SDRAM_TEXT bool bindOutputPresetValues(Output* output, Song* song, ModControllable* owner, Kind kind,
+                                             int32_t id) {
+	Error error = visitOutputParameters(
+	    output, song, owner, kind, id,
+	    [&](ModelStackWithParamId* stack, Clip*) {
+		    return owner->bindPresetValues(stack->paramManager) ? Error::NONE : Error::INSUFFICIENT_RAM;
+	    },
+	    true);
+	return error == Error::NONE;
+}
 // Visit both session and arrangement clips, including the matching drum row when the baseline belongs to a sound
 // within a kit, and the owner's backed-up managers, which a restored kit row or instrument uses. Materialize missing
 // dynamic parameters there before the shared value changes. New entries inherit the old baseline with no local
@@ -482,7 +495,6 @@ PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, Mo
 	return visitOutputParameters(
 	    output, song, owner, kind, id,
 	    [&](ModelStackWithParamId* stack, Clip*) -> Error {
-		    owner->bindPresetValues(stack->paramManager);
 		    auto* collection = stack->paramCollection;
 		    bool existed = collection->getClipValueStorage(id) != nullptr;
 		    if (!existed && !materialize) {
@@ -494,6 +506,18 @@ PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, Mo
 		    }
 		    if (!existed) {
 			    collection->getClipValueStorage(id)->setValue(baseline);
+			    std::optional<Polarity> polarity = Output::CreatedRoutePolarity::current();
+			    if (kind == Kind::PATCH_CABLE && polarity.has_value()) {
+				    auto* cables = static_cast<PatchCableSet*>(collection);
+				    PatchSource source = PatchSource::NOT_AVAILABLE;
+				    ParamDescriptor destination;
+				    PatchCableSet::dissectParamId(id, &destination, &source);
+				    uint8_t c = cables->getPatchCableIndex(source, destination);
+				    if (c != 255 && PatchCable::hasPolarity(source)) {
+					    // Rendering reads the polarity directly, so no patching setup is needed.
+					    cables->patchCables[c].polarity = *polarity;
+				    }
+			    }
 		    }
 		    return Error::NONE;
 	    },
@@ -585,6 +609,11 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
                                                   int32_t value, bool recordUndo, int64_t offset_shift) {
 	if (owner == nullptr) {
 		return Error::NONE;
+	}
+	// The edit reads the baseline it replaces, which undo restores, so every clip binds first, capturing it if a bind
+	// failed for memory before, e.g. on load. Materializing the parameter below relies on the binding too.
+	if (!bindOutputPresetValues(this, song, owner, kind, id)) {
+		return Error::INSUFFICIENT_RAM;
 	}
 	// A clip without the route already follows a zero baseline, so it needs no new route.
 	bool materialize = kind != Kind::PATCH_CABLE || value != 0 || offset_shift != 0;

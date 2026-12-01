@@ -37,6 +37,9 @@ public:
 	// NoteRows are stored by value and move when rows are added or removed. Point a copied stack whose
 	// collection belongs to a NoteRow at that row again; false if the row is gone, with its parameters.
 	static bool refreshNoteRowPointers(ModelStackWithParamId& modelStack);
+	// Whether a collection is in one of the song's backed-up managers, e.g. a deleted clip's row's, which redoing the
+	// clip's creation gives back to its row before the action's later records revert.
+	static bool isBackedUp(Song* song, ParamCollection const* collection);
 	// For a reset's snapshot: reverting it doesn't transmit a MIDI clip's values unless the clip is active.
 	void silenceInactiveMidiClips() { silent_for_inactive_midi_clips_ = true; }
 
