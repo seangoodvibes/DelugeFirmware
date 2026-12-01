@@ -37,7 +37,7 @@ struct MPEOutputMemberChannel {
 
 class MIDIInstrument final : public NonAudioInstrument {
 public:
-	void bindPresetValues(ParamManager* manager) override;
+	bool bindPresetValues(ParamManager* manager) override;
 	bool isBoundToPresetValues(ParamManager* manager) override;
 	int32_t* getPresetValueStorage(deluge::modulation::params::Kind kind, int32_t id) override;
 	[[nodiscard]] int32_t getPresetMidiValue(uint8_t cc) const {

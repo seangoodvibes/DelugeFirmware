@@ -42,7 +42,8 @@ class ModControllable {
 public:
 	ModControllable() = default;
 	virtual ~ModControllable() = default;
-	virtual void bindPresetValues(ParamManager* /*manager*/) {}
+	// False without memory for the baselines, leaving every baseline the manager reads zero.
+	virtual bool bindPresetValues(ParamManager* /*manager*/) { return true; }
 	// Whether binding the manager to this owner's baselines would change nothing.
 	virtual bool isBoundToPresetValues(ParamManager* /*manager*/) { return true; }
 	// A quantized stutter centres the stutter rate's clip value while it runs.

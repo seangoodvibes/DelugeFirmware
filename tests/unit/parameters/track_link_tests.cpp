@@ -1,5 +1,6 @@
 #include "CppUTest/TestHarness.h"
 #include "memory/general_memory_allocator.h"
+#include "mocks/attribute_io.h"
 #include "mocks/memory.h"
 #include "mocks/sound_services.h"
 #include "model/action/action.h"
@@ -769,6 +770,34 @@ TEST(TrackLinkTests, UndoWithoutMemoryForANoteStillDeletesACreatedRoute) {
 	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 }
 
+// Loading a MIDI clip leaves each CC at its clip value, not its curve's start, so the first value playback reaches
+// differs and goes out: an external synth may still be at the clip value.
+TEST(TrackLinkTests, AMidiCcLoadsAtItsClipValueSoItsFirstValueIsSent) {
+	LinkedMidiOwner owner;
+	LinkedOutput output(&owner);
+	LinkedClip clip(&output);
+	CHECK(clip.paramManager.setupMIDI() == Error::NONE);
+	MIDIParam* cc = clip.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(74);
+	if (cc == nullptr) {
+		FAIL("No CC");
+		return;
+	}
+	cc->clipValue.setValue(64 << 24);
+	CHECK(cc->param.setNodeAtPos(0, 100 << 24, false) >= 0);
+	CHECK(cc->param.setNodeAtPos(16, 110 << 24, false) >= 0);
+	MemorySerializer written;
+	cc->param.writeLayeredToFile(written);
+	cc->param.deleteAutomationBasicForSetup();
+	MemoryDeserializer reader;
+	reader.bytes = written.bytes;
+	CHECK(MIDIParamCollection::readLayeredParam(cc->param, reader, 32) == Error::NONE);
+	CHECK(cc->param.isAutomated());
+	CHECK_EQUAL(64 << 24, cc->param.getCurrentValue());
+	CHECK(cc->param.grabValueFromPos(0, 32));
+	CHECK_EQUAL(100 << 24, cc->param.getCurrentValue());
+	cc->param.deleteAutomationBasicForSetup();
+}
+
 // A linked MIDI edit without memory for a clip's CC changes nothing, including the redo history.
 TEST(TrackLinkTests, ALinkedMidiEditWithoutMemoryKeepsTheRedoHistory) {
 	Song song;
@@ -1010,6 +1039,95 @@ TEST(TrackLinkTests, RedoingAResetRecreatesARouteAtItsBaseline) {
 	CHECK(recreated != nullptr);
 	CHECK_EQUAL(kStrength, recreated != nullptr ? recreated->getValue() : 0);
 }
+// Resetting a sound's values to baselines it has no memory to hold fails, changing nothing, rather than resetting each
+// value to the zero an unheld baseline reads as.
+TEST(TrackLinkTests, ResettingWithoutMemoryForTheBaselinesChangesNothing) {
+	LinkedWorld world;
+	LinkedSound sound;
+	LinkedOutput output{&sound};
+	LinkedClip clip{&output};
+	CHECK(clip.paramManager.setupWithPatching() == Error::NONE);
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	ClipParamValue* volume = clip.paramManager.getPatchedParamSet()->getClipValueStorage(p);
+	volume->setValue(1 << 29);
+	Action* action =
+	    actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED, ActionOrigin::RESET_PARAM_VALUES);
+	if (action == nullptr) {
+		FAIL("No action for the reset");
+		return;
+	}
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack =
+	    setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &sound, &clip, &clip.paramManager);
+	for (bool apply : {false, true}) {
+		parameter_test::failAllocationAfter(0);
+		CHECK(clip.paramManager.resetValuesToPreset(stack, *action, apply) == Error::INSUFFICIENT_RAM);
+		parameter_test::resetAllocator();
+	}
+	actionLogger.closeAction(ActionType::MISC);
+	CHECK_EQUAL(1 << 29, volume->getValue());
+}
+
+// Undoing a reset which recreated a route deletes it again or, without memory to rebuild the clip's patching, fails
+// and says so: never succeeds leaving the route at its full strength.
+TEST(TrackLinkTests, UndoingAResetWithoutMemoryRemovesTheRouteOrFails) {
+	for (size_t attempts = 0; attempts < 40; ++attempts) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		world.deleteRoute(world.b, kRoute);
+		LinkedWorld::forgetUndo();
+		world.output.trackLink = false;
+		Action* action =
+		    actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED, ActionOrigin::RESET_PARAM_VALUES);
+		if (action == nullptr) {
+			FAIL("No action for the reset");
+			return;
+		}
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.b,
+		                                                             &world.b.paramManager);
+		CHECK(world.b.paramManager.resetValuesToPreset(stack, *action, false) == Error::NONE);
+		CHECK(world.b.paramManager.resetValuesToPreset(stack, *action, true) == Error::NONE);
+		actionLogger.closeAction(ActionType::MISC);
+		CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+
+		parameter_test::displayed_error = Error::NONE;
+		parameter_test::failAllocationsAfter(attempts, 1);
+		CHECK(actionLogger.revert(BEFORE, false, false));
+		parameter_test::resetAllocator();
+		bool undone = parameter_test::displayed_error == Error::NONE;
+		CHECK(!undone || !LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	}
+}
+// A sound template adds its routes through linked edits, after deleting the edited clip's cables. They're checked
+// together before it changes anything: a clip with room for one of them but not both stops the template, rather than
+// the edited clip losing its cables without getting the new ones. The edited clip, emptied first, needs no room.
+TEST(TrackLinkTests, TemplateRoutesMustAllFitInEveryLinkedClip) {
+	LinkedWorld world;
+	const std::array<int32_t, 2> ids{routeId(PatchSource::AFTERTOUCH, params::LOCAL_VOLUME),
+	                                 routeId(PatchSource::Y, params::LOCAL_LPF_FREQ)};
+	world.fill(world.a);
+	world.fill(world.b);
+	world.deleteRoute(world.b, routeId(static_cast<PatchSource>(0), params::LOCAL_OSC_A_VOLUME));
+	for (int32_t id : ids) {
+		CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, id));
+	}
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a,
+	                                                             &world.a.paramManager);
+	PatchCableSet* emptied = &LinkedWorld::cables(world.a.paramManager);
+	{
+		PatchingReservation reservation;
+		CHECK_TRUE(Output::linkedRoutesFit(stack, std::span(ids).first(1), emptied, reservation));
+	}
+	{
+		PatchingReservation reservation;
+		CHECK_FALSE(Output::linkedRoutesFit(stack, ids, emptied, reservation));
+	}
+	world.output.trackLink = false;
+	PatchingReservation reservation;
+	CHECK_TRUE(Output::linkedRoutesFit(stack, ids, emptied, reservation));
+}
 namespace {
 // A route's lane, as the automation editor and live recording edit it.
 ModelStackWithAutoParam* routeLane(std::array<char, MODEL_STACK_MAX_SIZE>& memory, LinkedWorld& world, LinkedClip& clip,
@@ -1250,6 +1368,73 @@ TEST(TrackLinkTests, HoldingARegionKeepsItsValuePastTheRange) {
 	lane->autoParam->deleteAutomationBasicForSetup();
 }
 
+// Holding the region the live value comes from gives the live value the node's whole offset too, so playback keeps
+// matching the stored step when the clip value comes back down.
+TEST(TrackLinkTests, HoldingARegionKeepsTheLiveValuePastTheRange) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = patchedLane(memory, world, world.a, p);
+	ClipParamValue* clip = world.a.paramManager.getPatchedParamSet()->getClipValueStorage(p);
+	for (int32_t pos : {0, 12, 24}) {
+		CHECK(lane->autoParam->setNodeAtPos(pos, 0x60000000, false) >= 0);
+	}
+	clip->setValue(0x40000000);
+	lane->autoParam->grabValueFromPos(13, lane);
+	CHECK(ParamCollection::holdRegionValue(lane, 12, 3));
+	clip->setValue(0);
+	CHECK_EQUAL(0x60000000, lane->autoParam->getValueAtPos(12, 32));
+	CHECK_EQUAL(0x60000000, lane->autoParam->getCurrentValue());
+	lane->autoParam->deleteAutomationBasicForSetup();
+}
+
+// Shortening a clip past all but one of a curve's nodes deletes the curve. The value playing stays, as the clip value,
+// rather than the clip value from before the curve taking over.
+TEST(TrackLinkTests, TrimmingACurveToOneNodeKeepsItsValue) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = patchedLane(memory, world, world.a, p);
+	CHECK(lane->autoParam->setNodeAtPos(0, 1 << 29, false) >= 0);
+	CHECK(lane->autoParam->setNodeAtPos(24, 1 << 27, false) >= 0);
+	lane->autoParam->grabValueFromPos(4, lane);
+	CHECK_EQUAL(1 << 29, lane->autoParam->getCurrentValue());
+	LinkedWorld::forgetUndo();
+	Action* action = actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED);
+	if (action == nullptr) {
+		FAIL("No action for the trim");
+		return;
+	}
+	lane->autoParam->trimToLength(16, action, lane);
+	actionLogger.closeAction(ActionType::MISC);
+	CHECK_FALSE(lane->autoParam->isAutomated());
+	CHECK_EQUAL(1 << 29, lane->autoParam->getCurrentValue());
+	LinkedWorld::undo();
+	CHECK(lane->autoParam->isAutomated());
+	CHECK_EQUAL(0, world.a.paramManager.getPatchedParamSet()->getClipValueStorage(p)->getValue());
+	CHECK_EQUAL(1 << 27, lane->autoParam->getValueAtPos(24, 32));
+	lane->autoParam->deleteAutomationBasicForSetup();
+}
+
+// A route's control shows the strength rendering plays, which a curve raised past the range by its clip value
+// exceeds.
+TEST(TrackLinkTests, ARoutesKnobShowsTheStrengthPlayed) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.addRoute(world.a, kRoute, kStrength);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = routeLane(memory, world, world.a, kRoute);
+	CHECK(lane->autoParam->setNodeAtPos(0, PatchCable::kMaxStrength / 2, false) >= 0);
+	LinkedWorld::cables(world.a.paramManager).getClipValueStorage(kRoute)->setValue(PatchCable::kMaxStrength);
+	int32_t value = lane->autoParam->getValueAtPos(0, 32);
+	CHECK(value > PatchCable::kMaxStrength);
+	CHECK_EQUAL(lane->paramCollection->paramValueToKnobPos(PatchCable::kMaxStrength, lane),
+	            lane->paramCollection->paramValueToKnobPos(value, lane));
+	lane->autoParam->deleteAutomationBasicForSetup();
+}
+
 // Pasting over every node of a curve frees the nodes, which hold the curve's current value. The value is kept, so a
 // curve pasted back onto itself plays as it did.
 TEST(TrackLinkTests, PastingOverEveryNodeKeepsTheCurrentValue) {
@@ -1288,6 +1473,32 @@ TEST(TrackLinkTests, UndoingARecreatedRouteWithoutMemoryRemovesItOrFails) {
 		// A failed undo shows its error.
 		bool undone = parameter_test::displayed_error == Error::NONE;
 		CHECK(!undone || !LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	}
+}
+// Undoing an action which cleared two linked routes restores both or, without memory for some clip's patching,
+// neither: the reservation made before the first change reverts holds for every change of the action.
+TEST(TrackLinkTests, UndoingTwoLinkedClearsWithoutMemoryRestoresBothOrNeither) {
+	const int32_t second = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	for (size_t attempts = 0; attempts < 60; ++attempts) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		CHECK(world.setLinked(second, kStrength) == Error::NONE);
+		LinkedWorld::forgetUndo();
+		CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+		CHECK(world.setLinked(second, 0) == Error::NONE);
+		parameter_test::displayed_error = Error::NONE;
+		parameter_test::failAllocationsAfter(attempts, 1);
+		CHECK(actionLogger.revert(BEFORE, false, false));
+		parameter_test::resetAllocator();
+		int32_t restored = 0;
+		for (LinkedClip* clip : world.clips()) {
+			restored += static_cast<int32_t>(LinkedWorld::hasRoute(clip->paramManager, kRoute));
+			restored += static_cast<int32_t>(LinkedWorld::hasRoute(clip->paramManager, second));
+		}
+		bool undone = parameter_test::displayed_error == Error::NONE;
+		CHECK_EQUAL(undone ? 6 : 0, restored);
+		CHECK_EQUAL(undone ? kStrength : 0, world.linkedValue(kRoute));
+		CHECK_EQUAL(undone ? kStrength : 0, world.linkedValue(second));
 	}
 }
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

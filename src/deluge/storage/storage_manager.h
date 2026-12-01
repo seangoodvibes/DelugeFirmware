@@ -218,6 +218,20 @@ public:
 
 	virtual void reset() = 0;
 
+	// For a value which couldn't be read fully, e.g. a curve without memory for its nodes, deep within a reader which
+	// returns no error. The song load fails with the first error reported.
+	void reportError(Error error) {
+		if (reported_error_ == Error::NONE) {
+			reported_error_ = error;
+		}
+	}
+	// The first error reported since the last call.
+	Error takeReportedError() {
+		Error error = reported_error_;
+		reported_error_ = Error::NONE;
+		return error;
+	}
+
 	Error readTagOrAttributeValueString(std::string& string) {
 		String tmp;
 		Error error = readTagOrAttributeValueString(&tmp);
@@ -226,6 +240,9 @@ public:
 		}
 		return error;
 	}
+
+private:
+	Error reported_error_ = Error::NONE;
 };
 
 class FileDeserializer : public Deserializer, public FileReader {

@@ -323,6 +323,45 @@ TEST(ParameterSaveTests, LayeredStringIsWrittenFromOneCopyWhileTheParameterChang
 	copy.param().writeLayeredToFile(written);
 	STRCMP_EQUAL(expected.bytes.c_str(), written.bytes.c_str());
 }
+// A route replaced while a song saves, e.g. by MIDI input the write runs, is saved as one cable: the polarity written
+// is from the cable whose strength is.
+TEST(ParameterSaveTests, ASongSavesARoutesPolarityWithItsStrength) {
+	ParamManager manager;
+	CHECK(manager.setupWithPatching() == Error::NONE);
+	PatchCableSet& cables = *manager.getPatchCableSet();
+	ParamDescriptor destination;
+	destination.setToHaveParamOnly(deluge::modulation::params::LOCAL_LPF_FREQ);
+	int32_t route = addRoute(cables, PatchSource::LFO_GLOBAL_1, destination, 1 << 28);
+	uint8_t c = cables.getPatchCableIndex(PatchSource::LFO_GLOBAL_1, destination);
+	cables.patchCables[c].polarity = Polarity::BIPOLAR;
+
+	auto layered = [&](int32_t strength) {
+		ClipParamValue clip;
+		AutoParam param;
+		param.bindClipValue(&clip);
+		clip.setValue(strength);
+		ScriptedSerializer written;
+		param.writeLayeredToFile(written);
+		return written.bytes;
+	};
+	ScriptedSerializer written;
+	bool replaced = false;
+	written.on_name = [&](char const* name) {
+		if (!replaced && std::string(name) == "patchCable") {
+			replaced = true;
+			cables.patchCables[c].polarity = Polarity::UNIPOLAR;
+			cables.getClipValueStorage(route)->setValue(1 << 29);
+		}
+	};
+	cables.writePatchCablesToFile(written, true);
+	CHECK(replaced);
+	bool bipolar_with_first =
+	    occurrences(written.bytes, "polarity=bipolar") == 1 && occurrences(written.bytes, layered(1 << 28)) == 1;
+	bool unipolar_with_second =
+	    occurrences(written.bytes, "polarity=unipolar") == 1 && occurrences(written.bytes, layered(1 << 29)) == 1;
+	CHECK(bipolar_with_first || unipolar_with_second);
+}
+
 TEST(ParameterSaveTests, LayeredStringReportsNodesItCouldNotHold) {
 	ClipParamValue clip;
 	AutoParam saved;
@@ -341,6 +380,64 @@ TEST(ParameterSaveTests, LayeredStringReportsNodesItCouldNotHold) {
 	reader.bytes = written.bytes;
 	CHECK(loaded.readLayeredFromFile(reader, 32) == Error::INSUFFICIENT_RAM);
 	CHECK_FALSE(loaded.isAutomated());
+}
+
+// A curve which can't be held fully, without memory for its nodes, fails the song's load rather than loading without
+// it: the fixed-parameter and patch-cable readers report the error, which the load returns once the file is read.
+TEST(ParameterSaveTests, ACurveWithoutMemoryForItsNodesFailsTheLoad) {
+	ClipParamValue clip;
+	AutoParam saved;
+	saved.bindClipValue(&clip);
+	CHECK(saved.setNodeAtPos(0, 1 << 27, false) >= 0);
+	CHECK(saved.setNodeAtPos(16, 1 << 29, true) >= 0);
+	ScriptedSerializer layered;
+	saved.writeLayeredToFile(layered);
+	saved.deleteAutomationBasicForSetup();
+	size_t reported = 0;
+	for (size_t attempts = 0; attempts < 20; ++attempts) {
+		ParamManager manager;
+		CHECK(manager.setupWithPatching() == Error::NONE);
+		CHECK(manager.ensureExpressionParamSetExists());
+		auto* expression = manager.getExpressionParamSet();
+		std::string json = R"({"expressionData":{"yExpressionLayered":")" + layered.bytes + R"("}})";
+		JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+		CHECK(reader.match('{'));
+		STRCMP_EQUAL("expressionData", reader.readNextTagOrAttributeName());
+		parameter_test::failAllocationAfter(attempts);
+		expression->readFromFile(reader, manager.getExpressionParamSetSummary(), 32);
+		parameter_test::resetAllocator();
+		Error error = reader.takeReportedError();
+		CHECK(error == Error::NONE || error == Error::INSUFFICIENT_RAM);
+		CHECK(error != Error::NONE || expression->params[1].nodeCount() == 2);
+		reported += static_cast<size_t>(error != Error::NONE);
+	}
+	for (size_t attempts = 0; attempts < 20; ++attempts) {
+		ParamManager manager;
+		CHECK(manager.setupWithPatching() == Error::NONE);
+		PatchCableSet& cables = *manager.getPatchCableSet();
+		ParamDescriptor destination;
+		destination.setToHaveParamOnly(deluge::modulation::params::LOCAL_LPF_FREQ);
+		int32_t route = addRoute(cables, PatchSource::ENVELOPE_1, destination, 1 << 28);
+		CHECK(cables.getParam(route)->setNodeAtPos(0, 1 << 27, false) >= 0);
+		CHECK(cables.getParam(route)->setNodeAtPos(16, 1 << 29, true) >= 0);
+		CapturedJsonSerializer written;
+		cables.writePatchCablesToFile(written, true);
+		std::string json = "{" + written.bytes + "}";
+		JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+		CHECK(reader.match('{'));
+		STRCMP_EQUAL("patchCables", reader.readNextTagOrAttributeName());
+		ParamManager loaded;
+		CHECK(loaded.setupWithPatching() == Error::NONE);
+		PatchCableSet& read = *loaded.getPatchCableSet();
+		parameter_test::failAllocationAfter(attempts);
+		read.readPatchCablesFromFile(reader, 32);
+		parameter_test::resetAllocator();
+		Error error = reader.takeReportedError();
+		AutoParam* curve = read.getParam(route);
+		CHECK(error != Error::NONE || (curve != nullptr && curve->nodeCount() == 2));
+		reported += static_cast<size_t>(error != Error::NONE);
+	}
+	CHECK(reported >= 2);
 }
 
 // A string this firmware doesn't read, from a later version or corrupt, is read past, so the parameters after it load.

@@ -1155,6 +1155,7 @@ void AutoParam::deleteNodesWithinRegion(ModelStackWithAutoParam const* modelStac
 
 void AutoParam::holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWithAutoParam const* modelStack) {
 	int64_t offset = getOffsetAtPos(pos, modelStack);
+	int64_t live_before = getCurveValue();
 	setValueForRegion(pos, length, resolveOffset(offset), modelStack);
 	// A write over the whole loop leaves no nodes, and can delete a route.
 	if (length >= static_cast<uint32_t>(modelStack->getLoopLength())) {
@@ -1163,6 +1164,11 @@ void AutoParam::holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWith
 	int32_t i = nodes.search(static_cast<int32_t>(pos), GREATER_OR_EQUAL);
 	if (i < nodes.getNumElements() && nodes.getElement(i)->pos == static_cast<int32_t>(pos)) {
 		nodes.getElement(i)->offset = offset;
+		// The write sets the live value when playback is in the region, or stopped. Give it the node's whole offset
+		// too, so playback and the stored step agree when the clip value changes.
+		if (isAutomated() && getCurveValue() != live_before) {
+			setCurveValue(offset);
+		}
 	}
 }
 
@@ -2043,12 +2049,18 @@ addNewNodeAt0IfNecessary:
 
 	// Or if no nodes afterwards
 	else {
+		// The current value lives with the nodes, so deleting or stealing them would drop it to the clip value. Keep
+		// what's playing, as the clip value.
+		int32_t held = getCurrentValue();
 		if (action) {
 			action->recordParamChangeIfNotAlreadySnapshotted(modelStack, true); // Steal
 		}
 		nodes.empty(); // Delete them - either if no action, or if the above chose not to steal them.
 		clearAutomationOffset();
 		resetInterpolationIncrement(); // In case we were interpolating.
+		if (getCurrentValue() != held) {
+			setCurrentValueBasicForSetup(held);
+		}
 	}
 }
 

@@ -98,8 +98,12 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
 Values are two's complement. The first value is the unclamped clip value; each node's
 offset is from the clip value, clamped as the parameter's own value is. A curve's current
 value isn't saved: playback sets it from the curve, and a loaded curve starts at its
-value at the loop start. Nodes at or past the timeline limit a loader reads up to are
-dropped.
+value at the loop start. A MIDI clip's CC instead starts at its clip value, as the legacy format loads it,
+so the first value playback reaches is sent even when it's the curve's start. Nodes at or past the timeline
+limit a loader reads up to are dropped. A curve a loader can't hold every node of, without memory, fails the
+song's load: readers which return no error report it to the deserializer, which the load checks once the file
+is read. A song saves each route's polarity from the cable whose curve it copies, before writing any of that
+route, so MIDI input run by the write can't pair one cable's polarity with another's strength.
 
 A clip's fixed parameters are written in `layeredPatchedParams` and
 `layeredUnpatchedParams` tags, with one attribute per parameter keyed by
@@ -273,7 +277,9 @@ nothing, doesn't write it. Writing a region over the whole loop, or recording in
 than the recorder's clearing window, deletes automation then sets the value, and notifies once the value is in
 place, so a route left without effect isn't deleted with another cable moved under the value. The automation
 editor writes each pad's region once, then looks the route up again, as the write can delete it. The nodes it
-re-creates either side of an edited pad keep their whole values, which may lie past the parameter's range.
+re-creates either side of an edited pad keep their whole values, which may lie past the parameter's range, as
+does the current value when it comes from one of them. Shortening a clip past all but one of a curve's nodes
+deletes the curve and keeps the value playing as the clip value.
 Song saving does not change the song baseline. Preset saving temporarily records
 the exact values serialized (16 bytes per entry on ARM, holding a route's polarity, plus array capacity), then
 releases that snapshot. This prevents automation advancing during SD IO from
@@ -402,9 +408,9 @@ permits. Automated routes retain their curves, even with a zero scalar. Expressi
 parameters have no preset baseline and are excluded. A reset is one undoable
 action; undoing a song reset also restores the tempo clock. Every value it changes is
 snapshotted first, and a reset which couldn't be undone, for lack of memory or while
-recording the arrangement, is refused before any value changes. A snapshot must hold
-every automation node. Undo deletes a route or CC the reset recreated, and restores
-the polarity of a route it deleted.
+recording the arrangement, is refused before any value changes, as is one without memory for the baselines it
+resets to. A snapshot must hold every automation node. Undo deletes a route or CC the reset recreated, failing
+without memory to rebuild the patching rather than leaving it, and restores the polarity of a route it deleted.
 
 The song's `GlobalEffectableForSong` owns its baseline. New songs capture their
 initialized values; loaded songs capture their saved, resolved song scalars after
@@ -470,8 +476,11 @@ destination tables of every patch cable set a linked edit, a recall, undo or a p
 to or delete routes from (about 800 bytes each, held until the operation ends), so rebuilding none can fail
 midway. A reserved set rebuilds into the same full-size tables, shortened to fit when the reservation ends.
 Deleting a cable without memory to rebuild the patching keeps it, playing nothing if it has no effect. A sound
-template reserves its cables' patching before changing anything, so its deletions can't fail. Undo reserves for
-every clip its edits give a route to or take one from, failing before any change without the memory. A linked MIDI CC edit makes room for the CC in every clip
+template reserves its cables' patching before changing anything, so its deletions can't fail, and with Track
+Link checks that the routes it adds fit, together, in every clip sharing the sound. Undo and redo reserve, before
+any consequence of the action reverts (`Consequence::reservePatching`), for every clip its edits give a route to
+or take one from, holding the reservation until the whole action has reverted, and fail before any change
+without the memory. A linked MIDI CC edit makes room for the CC in every clip
 before creating it in any. A linked MIDI CC edit is recorded for undo only once
 every clip has the CC, so one without memory for it leaves the redo history. Setting an unchanged shared
 value still creates the route or MIDI CC in clips which lack it.
@@ -509,7 +518,9 @@ when no pad is held or selected. This uses the same control routing as regular
 clip view: clip value normally, shared baseline with Track Link enabled, and
 clip-local automation during recording. Holding/selecting a pad still edits its
 automation region. The graph retains the relative curve and moves with scalar
-edits; stopped readouts and LEDs show the scalar being edited.
+edits; stopped readouts and LEDs show the scalar being edited. A turn which leaves the knob position unchanged,
+e.g. past the end of the range, writes nothing, so a value saturated past the range keeps its hidden part. A
+patch route's knob position shows the strength rendering plays, even where its layered value exceeds it.
 
 MIDI Follow feedback reports the layer an incoming CC edits: the linked preset
 layer with Track Link on, otherwise the clip scalar. Only automation feedback

@@ -335,6 +335,12 @@ void MIDIParamCollection::notifyParamValueModified(ModelStackWithAutoParam const
 	}
 }
 
+Error MIDIParamCollection::readLayeredParam(AutoParam& param, Deserializer& reader, int32_t readAutomationUpToPos) {
+	Error error = param.readLayeredFromFile(reader, readAutomationUpToPos);
+	param.clearAutomationOffset();
+	return error;
+}
+
 bool MIDIParamCollection::mayParamInterpolate(int32_t paramId) {
 	return true;
 }

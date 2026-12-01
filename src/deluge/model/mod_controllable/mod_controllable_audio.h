@@ -51,7 +51,7 @@ public:
 	ModControllableAudio();
 	virtual ~ModControllableAudio();
 	virtual void cloneFrom(ModControllableAudio* other);
-	void bindPresetValues(ParamManager* manager) override;
+	bool bindPresetValues(ParamManager* manager) override;
 	bool isBoundToPresetValues(ParamManager* manager) override;
 	[[nodiscard]] bool isQuantizedStuttering() const override { return stutterer.isQuantizedStutter(this); }
 	int32_t* reuseZeroPresetPatchCable(Song* song, uint32_t id);

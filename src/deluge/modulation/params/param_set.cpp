@@ -288,8 +288,10 @@ void ParamSet::readParam(Deserializer& reader, ParamCollectionSummary* summary, 
 
 void ParamSet::readLayeredParam(Deserializer& reader, ParamCollectionSummary* summary, int32_t p,
                                 int32_t readAutomationUpToPos) {
-	// As for readParam(), a lack of memory leaves just the nodes that fitted.
-	params[p].readLayeredFromFile(reader, readAutomationUpToPos);
+	// Without memory for all its nodes, the song fails to load, rather than losing the curve.
+	if (params[p].readLayeredFromFile(reader, readAutomationUpToPos) == Error::INSUFFICIENT_RAM) {
+		reader.reportError(Error::INSUFFICIENT_RAM);
+	}
 	if (params[p].isAutomated()) {
 		paramHasAutomationNow(summary, p);
 	}

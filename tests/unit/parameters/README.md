@@ -43,7 +43,10 @@ tests. No parameter, manager or collection algorithm is copied into the tests.
   automation live sets the playback clock's tick and has the song play its clips
   (`mocks/sound_services.h`) for the length of the recording. The automation editor itself isn't
   built; its region writes go through the production `ParamCollection::setRegionValue()`, which
-  the tests call as the editor does.
+  the tests call as the editor does. Neither is `sound.cpp`, so a sound template's check that its routes fit in
+  every linked clip is tested through the production `Output::linkedRoutesFit()` it calls, and a MIDI clip's
+  loading of a CC through `MIDIParamCollection::readLayeredParam()`, which `instrument_clip.cpp` calls. The
+  test clips have a loop length of 32 ticks, which `Clip` leaves to whatever creates it.
   `mocks/ui_objects.cpp` gives the UI, session and MIDI follow objects, which the logger compares
   by address, placeholders nothing reads.
 - `parameter_io_tests.cpp` compiles the production JSON/XML deserializers and shared

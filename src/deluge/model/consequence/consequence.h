@@ -23,6 +23,7 @@
 class InstrumentClip;
 class Song;
 class ModelStack;
+class PatchingReservation;
 
 class Consequence {
 public:
@@ -40,6 +41,12 @@ public:
 
 	virtual void prepareForDestruction(int32_t whichQueueActionIn, Song* song) {}
 	virtual Error revert(TimeType time, ModelStack* modelStack) = 0;
+	// Called for every consequence of an action before any reverts: reserves the patching of each patch cable set
+	// the revert will add a route to or delete one from, so no revert of the action fails midway for that memory.
+	// False without the memory.
+	virtual bool reservePatching(TimeType /*time*/, ModelStack* /*modelStack*/, PatchingReservation& /*reservation*/) {
+		return true;
+	}
 	Consequence* next;
 	uint8_t type;
 };

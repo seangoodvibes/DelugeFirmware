@@ -35,6 +35,7 @@
 #include "model/note/note.h"
 #include "model/song/clip_iterators.h"
 #include "model/song/song.h"
+#include "modulation/patch/patch_cable_set.h"
 #include "processing/engines/audio_engine.h"
 #include "storage/audio/audio_file_manager.h"
 #include "util/functions.h"
@@ -118,6 +119,15 @@ void Action::addConsequence(Consequence* consequence) {
 // Returns error code
 Error Action::revert(TimeType time, ModelStack* modelStack) {
 	Consequence* thisConsequence = firstConsequence;
+
+	// Held until every consequence has reverted, so a later one needs no memory an earlier one's patching gave back.
+	// Made before anything changes, so failing leaves the action as it was.
+	PatchingReservation reservation;
+	for (Consequence* cons = thisConsequence; cons != nullptr; cons = cons->next) {
+		if (!cons->reservePatching(time, modelStack, reservation)) {
+			return Error::INSUFFICIENT_RAM;
+		}
+	}
 
 	// If we're a record-arrangement-from-session Action, there's a trick - we know that whether we're being undone or
 	// redone, this will involve clearing the arrangement to the right of a certain pos. So we'll do that, and we'll

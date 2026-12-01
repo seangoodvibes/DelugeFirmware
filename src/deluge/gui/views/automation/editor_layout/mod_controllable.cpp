@@ -713,6 +713,10 @@ bool AutomationEditorLayoutModControllable::automationModEncoderActionForSelecte
 			int32_t knobPos = getAutomationParameterKnobPos(modelStackWithParam, squareStart);
 
 			int32_t newKnobPos = calculateAutomationKnobPosForModEncoderTurn(modelStackWithParam, knobPos, offset);
+			// As for an unselected pad: rewriting an unmoved step would lose any part of it past the range.
+			if (newKnobPos == knobPos) {
+				return false;
+			}
 
 			// use default interpolation settings
 			initInterpolation();
@@ -753,6 +757,11 @@ void AutomationEditorLayoutModControllable::automationModEncoderActionForUnselec
 			int32_t knob_pos = modelStackWithParam->paramCollection->paramValueToKnobPos(value, modelStackWithParam);
 
 			int32_t new_knob_pos = calculateAutomationKnobPosForModEncoderTurn(modelStackWithParam, knob_pos, offset);
+			// A turn past the end of the range moves nothing. Writing the displayed value back would lose any part of
+			// the value hidden past the range, e.g. a clip strength saturated by a raised shared baseline.
+			if (new_knob_pos == knob_pos) {
+				return;
+			}
 
 			int32_t newValue =
 			    modelStackWithParam->paramCollection->knobPosToParamValue(new_knob_pos, modelStackWithParam);

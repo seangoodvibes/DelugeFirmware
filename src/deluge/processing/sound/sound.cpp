@@ -3153,15 +3153,52 @@ void Sound::calculateEffectiveVolume() {
 	volumeNeutralValueForUnison = (float)134217728 / sqrtf(numUnison);
 }
 
+// With Track Link, the routes a template adds where the edited clip lacks them are linked edits, which create them in
+// every clip sharing the sound. Whether they fit in all of those, reserving their patching.
+bool Sound::templateRoutesFit(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
+                              PatchingReservation& reservation) const {
+	using deluge::SoundTemplate;
+	// The DX7 and sample templates delete the edited clip's cables first, and leave the sound subtractive.
+	bool empties = soundTemplate == SoundTemplate::DX7 || soundTemplate == SoundTemplate::SAMPLE;
+	PatchCableSet* cables = modelStack->paramManager->getPatchCableSet();
+	std::array<int32_t, 2> ids{};
+	size_t count = 0;
+	auto add = [&](PatchSource s, int32_t p) {
+		ParamDescriptor destination;
+		destination.setToHaveParamOnly(p);
+		if (empties || cables->getPatchCableIndex(s, destination) == 255) {
+			ParamDescriptor route;
+			route.setToHaveParamAndSource(p, s);
+			ids[count++] = static_cast<int32_t>(route.data);
+		}
+	};
+	switch (soundTemplate) {
+	case SoundTemplate::ADSR:
+	case SoundTemplate::DRUM:
+	case SoundTemplate::DX7:
+		for (auto [source, p, userAmount] : defaultExpressionCables(empties ? SynthMode::SUBTRACTIVE : synthMode)) {
+			add(source, p);
+		}
+		break;
+	case SoundTemplate::SAMPLE:
+		add(PatchSource::VELOCITY, params::LOCAL_VOLUME);
+		break;
+	case SoundTemplate::MPE:
+		break;
+	}
+	return Output::linkedRoutesFit(modelStack, std::span(ids).first(count), empties ? cables : nullptr, reservation);
+}
+
 void Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings* modelStack) {
 	using deluge::SoundTemplate;
 	using deluge::modulation::EnvelopeFollow;
 	using deluge::modulation::EnvelopeMode;
 
-	// Deleting and adding cables rebuilds the patching. Memory for that first, so the template applies whole or not
-	// at all.
+	// Deleting and adding cables rebuilds the patching. Memory for that, and with Track Link room in every clip for
+	// the routes added, first, so the template applies whole or not at all.
 	PatchingReservation reservation;
-	if (!reservation.add(modelStack->paramManager->getPatchCableSet())) {
+	if (!reservation.add(modelStack->paramManager->getPatchCableSet())
+	    || !templateRoutesFit(soundTemplate, modelStack, reservation)) {
 		display->displayError(Error::INSUFFICIENT_RAM);
 		return;
 	}

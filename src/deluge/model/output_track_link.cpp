@@ -144,15 +144,6 @@ public:
 			reverted_early = false;
 			return Error::NONE;
 		}
-		// Memory to rebuild the patching of every clip and backup any change of the action will give a route to or
-		// take one from, before changing anything, so neither a creation nor a deletion fails midway.
-		PatchingReservation reservation;
-		for (Consequence* cons = this; cons != nullptr; cons = cons->next) {
-			if (cons->type == PRESET_PARAM_CHANGE
-			    && !static_cast<PresetParamChange*>(cons)->reservePatching(song, reservation)) {
-				return Error::INSUFFICIENT_RAM;
-			}
-		}
 		// The changes still to revert follow this one. Each deletes the routes it added before any restores one,
 		// so a route can take a slot another change of the action frees.
 		for (Consequence* cons = this; cons != nullptr; cons = cons->next) {
@@ -175,14 +166,15 @@ public:
 		return revertNow(song);
 	}
 
-private:
-	// Reserves patching for each clip and backup where the snapshot and the current routes differ.
-	PLACE_SDRAM_TEXT bool reservePatching(Song* song, PatchingReservation& reservation) const {
+	// Memory to rebuild the patching of every clip and backup this change gives a route to or takes one from, where
+	// the snapshot and the current routes differ. The action holds it until all its changes have reverted.
+	PLACE_SDRAM_TEXT bool reservePatching(TimeType /*time*/, ModelStack* model_stack,
+	                                      PatchingReservation& reservation) override {
 		if (kind != Kind::PATCH_CABLE || !routes.known()) {
 			return true;
 		}
 		Error error = visitOutputParameters(
-		    output, song, owner, kind, id,
+		    output, model_stack->song, owner, kind, id,
 		    [&](ModelStackWithParamId* stack, Clip*) {
 			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
 			    const RouteState* state = routes.find(cables);
@@ -193,6 +185,7 @@ private:
 		return error == Error::NONE;
 	}
 
+private:
 	PLACE_SDRAM_TEXT Error revertNow(Song* song) {
 		released = false;
 		RouteSnapshot now;
@@ -469,6 +462,31 @@ PLACE_SDRAM_TEXT Error Output::recallLinkedRoute(ModelStackWithParamId const* mo
 		return Error::NONE;
 	}
 	return output->setPresetParameter(modelStack->song, owner, Kind::PATCH_CABLE, modelStack->paramId, value);
+}
+
+PLACE_SDRAM_TEXT bool Output::linkedRoutesFit(ModelStackWithThreeMainThings const* modelStack,
+                                              std::span<const int32_t> ids, PatchCableSet const* emptied,
+                                              PatchingReservation& reservation) {
+	Output* output = ParamCollection::getLinkedOutput(modelStack);
+	if (output == nullptr || ids.empty()) {
+		return true;
+	}
+	// Every route goes to the same clips and backups, so one visit checks them all.
+	Error error = visitOutputParameters(
+	    output, modelStack->song, modelStack->modControllable, Kind::PATCH_CABLE, ids.front(),
+	    [&](ModelStackWithParamId* stack, Clip*) {
+		    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+		    bool empties = cables == emptied;
+		    int32_t needed = 0;
+		    for (int32_t id : ids) {
+			    needed += static_cast<int32_t>(empties || cables->getClipValueStorage(id) == nullptr);
+		    }
+		    int32_t used = empties ? 0 : cables->numPatchCables;
+		    bool fits = needed == 0 || (used + needed <= kMaxNumPatchCables && reservation.add(cables));
+		    return fits ? Error::NONE : Error::INSUFFICIENT_RAM;
+	    },
+	    true);
+	return error == Error::NONE;
 }
 
 PLACE_SDRAM_TEXT void Output::rebasePresetHistory(ModControllable* owner, Kind kind, int32_t id, int64_t difference) {

@@ -47,6 +47,7 @@ class TimelineCounter;
 class Clip;
 class GlobalEffectableForClip;
 class ModelStackWithThreeMainThings;
+class PatchingReservation;
 class ModelStackWithSoundFlags;
 class ModelStackWithModControllable;
 
@@ -262,6 +263,8 @@ public:
 	/// filter, tuning and cables a new kit row has. Uses the param manager in `modelStack`. You must update mod knob
 	/// levels after calling this
 	void applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings* modelStack);
+	bool templateRoutesFit(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
+	                       PatchingReservation& reservation) const;
 
 	virtual bool isDrum() { return false; }
 	void setupAsSample(ParamManagerForTimeline* paramManager);

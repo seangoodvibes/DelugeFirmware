@@ -750,11 +750,11 @@ public:
 			return Error::NONE;
 		}
 		if (time == BEFORE) {
-			if (cable) {
-				static_cast<PatchCableSet*>(collection)->deleteRoute(stack, stack->paramId);
-			}
-			else {
+			if (!cable) {
 				static_cast<MIDIParamCollection*>(collection)->deleteParam(stack->paramId);
+			}
+			else if (!static_cast<PatchCableSet*>(collection)->deleteRoute(stack, stack->paramId)) {
+				return Error::INSUFFICIENT_RAM;
 			}
 			return Error::NONE;
 		}
@@ -767,6 +767,19 @@ public:
 		scalar->setValue(scalar->getPresetValue());
 		notifyResetValue(collection, param_stack, 0, false);
 		return Error::NONE;
+	}
+
+	// A route the reset created: undo deletes it and redo creates it again, each rebuilding its set's patching.
+	PLACE_SDRAM_TEXT bool reservePatching(TimeType /*time*/, ModelStack* /*modelStack*/,
+	                                      PatchingReservation& reservation) override {
+		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+		auto* recorded = reinterpret_cast<ModelStackWithParamId*>(model_stack_memory_.data());
+		if (!created_ || (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(*recorded))) {
+			return true;
+		}
+		auto* collection = recorded->paramCollection;
+		return collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE
+		       || reservation.add(static_cast<PatchCableSet*>(collection));
 	}
 
 private:
@@ -926,7 +939,10 @@ PLACE_SDRAM_TEXT Error ParamManager::resetValuesToPreset(ModelStackWithThreeMain
 		return Error::NONE;
 	}
 	using deluge::modulation::params::Kind;
-	modelStack->modControllable->bindPresetValues(this);
+	// Without the baselines, each would read as zero, so the reset would zero every value.
+	if (!modelStack->modControllable->bindPresetValues(this)) {
+		return Error::INSUFFICIENT_RAM;
+	}
 	for (auto* summary = summaries; summary->paramCollection != nullptr; ++summary) {
 		auto* collection = summary->paramCollection;
 		auto kind = collection->getParamKind();

@@ -186,13 +186,13 @@ bool ModControllableAudio::isBoundToPresetValues(ParamManager* manager) {
 	return false;
 }
 
-PLACE_SDRAM_TEXT void ModControllableAudio::bindPresetValues(ParamManager* manager) {
+PLACE_SDRAM_TEXT bool ModControllableAudio::bindPresetValues(ParamManager* manager) {
 	PresetValues* presets = ensurePresets();
 	if (presets == nullptr) {
 		// Without storage every baseline reads as zero. The manager may still be bound to another owner's
 		// baselines, which could be freed, so detach it.
 		detachPresetValues(manager);
-		return;
+		return false;
 	}
 	for (auto* summary = manager->summaries; summary->paramCollection != nullptr; ++summary) {
 		auto* collection = summary->paramCollection;
@@ -208,6 +208,7 @@ PLACE_SDRAM_TEXT void ModControllableAudio::bindPresetValues(ParamManager* manag
 			bindFixedPresets(static_cast<ParamSet*>(collection), presets->unpatched.data(), presets->unpatchedKnown);
 		}
 	}
+	return true;
 }
 
 int32_t ModControllableAudio::getPresetValue(params::Kind kind, int32_t id) const {

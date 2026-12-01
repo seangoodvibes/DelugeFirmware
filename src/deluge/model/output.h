@@ -25,6 +25,7 @@
 #include "util/d_string.h"
 #include <cstdint>
 #include <optional>
+#include <span>
 
 class InstrumentClip;
 class Song;
@@ -47,6 +48,9 @@ class ParamManager;
 class Serializer;
 class Deserializer;
 class PresetSaveValues;
+class PatchCableSet;
+class PatchingReservation;
+class ModelStackWithThreeMainThings;
 enum class Polarity : uint8_t;
 
 inline const char* outputTypeToString(OutputType type) {
@@ -151,6 +155,11 @@ public:
 	// A control recalling a linked route's shared strength, e.g. a MIDI knob sent its position, creates the route
 	// in clips lacking it, at the full strength the position approximates.
 	static Error recallLinkedRoute(ModelStackWithParamId const* modelStack);
+	// Whether linked edits, as a sound template makes, can create each of the routes ids in every clip and backup
+	// sharing the edited clip's output which lacks it, reserving the patching of each. The routes of emptied, the
+	// edited clip's cables, are deleted first, so it needs room for all of them. True without Track Link.
+	static bool linkedRoutesFit(ModelStackWithThreeMainThings const* modelStack, std::span<const int32_t> ids,
+	                            PatchCableSet const* emptied, PatchingReservation& reservation);
 	// A preset save moved this baseline by difference. Undo records hold absolute baselines, so shift
 	// those for this parameter by the same amount: undoing a linked edit then still moves the baseline
 	// as much as the edit did. A record keeps any part its baseline can't hold as an offset shift.

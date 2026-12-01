@@ -625,25 +625,28 @@ claimPatchCable:
 	return 255;
 }
 
-PLACE_SDRAM_TEXT void PatchCableSet::deleteRoute(ModelStackWithParamCollection const* modelStack, int32_t paramId) {
+PLACE_SDRAM_TEXT bool PatchCableSet::deleteRoute(ModelStackWithParamCollection const* modelStack, int32_t paramId) {
 	PatchSource source = PatchSource::NOT_AVAILABLE;
 	ParamDescriptor destination;
 	dissectParamId(paramId, &destination, &source);
 	uint8_t c = getPatchCableIndex(source, destination);
 	if (c == 255) {
-		return;
+		return true;
 	}
 	// Patching writes further fields, such as a param ID, onto the stack it's given, so give it a full-sized copy.
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	copyModelStack(memory.data(), modelStack, sizeof(ModelStackWithParamCollection));
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-	deletePatchCable(reinterpret_cast<ModelStackWithParamCollection*>(memory.data()), c);
+	if (!deletePatchCable(reinterpret_cast<ModelStackWithParamCollection*>(memory.data()), c)) {
+		return false;
+	}
 	if (!modelStack->timelineCounterIsSet()
 	    || static_cast<Clip*>(modelStack->getTimelineCounter())->isActiveOnOutput()) {
 		static_cast<Sound*>(modelStack->modControllable)
 		    ->recalculatePatchingToParam(destination.getJustTheParam(),
 		                                 static_cast<ParamManagerForTimeline*>(modelStack->paramManager));
 	}
+	return true;
 }
 
 bool PatchCableSet::deletePatchCable(ModelStackWithParamCollection const* modelStack, uint8_t c) {
@@ -1074,8 +1077,12 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 					tempParam.readFromFile(reader, readAutomationUpToPos);
 				}
 				else if (strcmp(tagName, "amountLayered") == 0) {
-					has_layered_value =
-					    tempParam.readLayeredFromFile(reader, readAutomationUpToPos) != Error::FILE_UNSUPPORTED;
+					Error error = tempParam.readLayeredFromFile(reader, readAutomationUpToPos);
+					has_layered_value = error != Error::FILE_UNSUPPORTED;
+					// Without memory for all its nodes, the song fails to load, rather than losing the curve.
+					if (error == Error::INSUFFICIENT_RAM) {
+						reader.reportError(error);
+					}
 				}
 				else if (!strcmp(tagName, "rangeAdjustable")) { // Files before V3.2 had this
 					rangeAdjustable = reader.readTagOrAttributeValueInt();
@@ -1107,9 +1114,11 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 									tempRangeParam.readFromFile(reader, readAutomationUpToPos);
 								}
 								else if (strcmp(tagName, "amountLayered") == 0) {
-									has_layered_range =
-									    tempRangeParam.readLayeredFromFile(reader, readAutomationUpToPos)
-									    != Error::FILE_UNSUPPORTED;
+									Error error = tempRangeParam.readLayeredFromFile(reader, readAutomationUpToPos);
+									has_layered_range = error != Error::FILE_UNSUPPORTED;
+									if (error == Error::INSUFFICIENT_RAM) {
+										reader.reportError(error);
+									}
 								}
 								else if (!strcmp(tagName, "polarity")) {
 									rangePolarity = stringToPolarity(reader.readTagOrAttributeValue());
@@ -1130,6 +1139,10 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 								// And write this range-adjusting cable's details
 								patchCables[numPatchCables].from = rangeSource;
 								patchCables[numPatchCables].param.cloneFrom(&tempRangeParam, true);
+								// Copying the curve needs memory too.
+								if (patchCables[numPatchCables].param.nodeCount() != tempRangeParam.nodeCount()) {
+									reader.reportError(Error::INSUFFICIENT_RAM);
+								}
 								patchCables[numPatchCables].polarity = rangePolarity;
 								numPatchCables++;
 							}
@@ -1186,6 +1199,10 @@ doneWithThisRangeCable:
 				patchCables[numPatchCables].from = source;
 				patchCables[numPatchCables].destinationParamDescriptor = destinationParamDescriptor;
 				patchCables[numPatchCables].param.cloneFrom(&tempParam, true);
+				// Copying the curve needs memory too.
+				if (patchCables[numPatchCables].param.nodeCount() != tempParam.nodeCount()) {
+					reader.reportError(Error::INSUFFICIENT_RAM);
+				}
 				patchCables[numPatchCables].polarity = polarity;
 				numPatchCables++;
 			}
@@ -1240,24 +1257,34 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 		    .amount = std::clamp(cable.param.getCurrentValue(), -PatchCable::kMaxStrength, PatchCable::kMaxStrength)};
 	}
 
-	// A route whose primary route has no strength loads as nothing, so a preset save records it at zero.
-	auto write_amount = [&](const Route& route, bool loads_as_nothing = false) {
+	// A song holds the cable's whole state in one string. Write it from a copy made before writing any of the route:
+	// writing can run MIDI input, which may move, replace or delete the cable, and playback, which moves its value.
+	// The polarity written comes from the same cable, so the song never pairs one cable's polarity with another's
+	// strength. Returns whether the copy holds the cable.
+	auto take = [&](const Route& route, AutoParamSnapshot& copy, Polarity& polarity) {
+		polarity = route.polarity;
 		uint8_t c = writeAutomation ? getPatchCableIndex(route.from, route.destination) : 255;
-		// A song holds the cable's whole state in one string. Write it from a copy made before any write: writing can
-		// run MIDI input, which may move the cable or free its curve, and playback, which moves its value.
-		AutoParamSnapshot copy;
-		if (c != 255 && !copy.take(patchCables[c].param, &patchCables[c].clipValue)) {
+		if (c == 255) {
+			return false;
+		}
+		if (!copy.take(patchCables[c].param, &patchCables[c].clipValue)) {
 			// Without memory for the copy, write the amount alone, and fail the save.
 			writer.reportError(Error::INSUFFICIENT_RAM);
-			c = 255;
+			return false;
 		}
+		polarity = patchCables[c].polarity;
+		return true;
+	};
+
+	// A route whose primary route has no strength loads as nothing, so a preset save records it at zero.
+	auto write_amount = [&](const Route& route, AutoParamSnapshot* copy, bool loads_as_nothing = false) {
 		writer.insertCommaIfNeeded();
 		writer.write("\n");
 		writer.printIndents();
-		if (c != 255) {
+		if (copy != nullptr) {
 			writer.writeTagNameAndSeperator("amountLayered");
 			writer.write("\"");
-			copy.param().writeLayeredToFile(writer);
+			copy->param().writeLayeredToFile(writer);
 			writer.write("\"");
 			return;
 		}
@@ -1278,16 +1305,19 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 	// route marked absent, which reads back as none, taking no cable, so recreating the route restores their
 	// automation.
 	auto write_primary = [&](const Route& route, bool placeholder) {
+		AutoParamSnapshot copy;
+		Polarity polarity = route.polarity;
+		bool copied = !placeholder && take(route, copy, polarity);
 		writer.writeOpeningTagBeginning("patchCable", true);
 		writer.writeAttribute("source", sourceToString(route.from));
 		writer.writeAttribute("destination", params::paramNameForFile(params::Kind::UNPATCHED_SOUND,
 		                                                              route.destination.getJustTheParam()));
-		writer.writeAttribute("polarity", polarityToString(route.polarity).data());
+		writer.writeAttribute("polarity", polarityToString(polarity).data());
 		if (placeholder) {
 			writer.writeAttribute("absent", 1);
 		}
 		else {
-			write_amount(route);
+			write_amount(route, copied ? &copy : nullptr);
 		}
 
 		// See if another cable(s) controls the range/depth of this cable
@@ -1303,10 +1333,13 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 					writer.writeArrayStart("depthControlledBy");
 				}
 
+				AutoParamSnapshot depth_copy;
+				Polarity depth_polarity = depth.polarity;
+				bool depth_copied = take(depth, depth_copy, depth_polarity);
 				writer.writeOpeningTagBeginning("patchCable", true);
 				writer.writeAttribute("source", sourceToString(depth.from));
-				writer.writeAttribute("polarity", polarityToString(depth.polarity).data());
-				write_amount(depth, route.amount == 0);
+				writer.writeAttribute("polarity", polarityToString(depth_polarity).data());
+				write_amount(depth, depth_copied ? &depth_copy : nullptr, route.amount == 0);
 				writer.closeTag(true);
 			}
 		}
@@ -1526,6 +1559,8 @@ void PatchCableSet::nudgeNonInterpolatingNodesAtPos(int32_t pos, int32_t offset,
 }
 
 int32_t PatchCableSet::paramValueToKnobPos(int32_t paramValue, ModelStackWithAutoParam* modelStack) {
+	// A layered value can exceed the strength rendering plays, e.g. after a clip value change. Show what plays.
+	paramValue = std::clamp(paramValue, -PatchCable::kMaxStrength, PatchCable::kMaxStrength);
 	return (paramValue >> 23) - 64;
 }
 

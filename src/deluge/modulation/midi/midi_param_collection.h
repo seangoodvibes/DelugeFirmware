@@ -69,6 +69,10 @@ public:
 	                                     ModelStackWithParamCollection* modelStack) override;
 	ModelStackWithAutoParam* getAutoParamFromId(ModelStackWithParamId* modelStack, bool allowCreation = true) override;
 	static int32_t autoparamValueToCC(int32_t newValue);
+	// Reads a MIDI clip parameter's saved layers. Its current value stays its clip value, as a song saved without
+	// layers loads it, rather than the curve's start: what an external synth last received is unknown, so the first
+	// value playback reaches must differ from it to go out.
+	static Error readLayeredParam(AutoParam& param, Deserializer& reader, int32_t readAutomationUpToPos);
 
 	void cloneFrom(ParamCollection* otherParamSet, bool copyAutomation);
 	void beenCloned(bool copyAutomation, int32_t reverseDirectionWithLength) override;
