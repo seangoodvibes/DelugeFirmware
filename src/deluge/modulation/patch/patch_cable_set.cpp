@@ -40,6 +40,7 @@
 #include <array>
 #include <span>
 #include <string.h>
+#include <utility>
 
 namespace params = deluge::modulation::params;
 
@@ -230,7 +231,19 @@ bool PatchingReservation::add(PatchCableSet* set) {
 	if (!allocateDestinations(tables)) {
 		return false;
 	}
-	entries_[count_++] = {.set = set, .tables = tables, .installed = false};
+	entries_[count_++] = {.set = set, .tables = tables, .installed = false, .routes = 0};
+	return true;
+}
+
+bool PatchingReservation::addRoute(PatchCableSet* set) {
+	if (!add(set)) {
+		return false;
+	}
+	Entry* entry = find(set);
+	if (set->numPatchCables + entry->routes >= kMaxNumPatchCables) {
+		return false;
+	}
+	++entry->routes;
 	return true;
 }
 
@@ -975,7 +988,9 @@ void PatchCableSet::beenCloned(bool copyAutomation, int32_t reverseDirectionWith
 	// The source's ramps stay with it.
 	forgetRampSteps();
 	int32_t c;
-	for (c = 0; c < numUsablePatchCables; c++) {
+	// Every cable, including one patching can't use now, e.g. a route controlling the depth of a route a linked clear
+	// removed, which becomes usable again once the route returns.
+	for (c = 0; std::cmp_less(c, numPatchCables); c++) {
 		patchCables[c].param.rebindClipValueAfterMove(&patchCables[c].clipValue);
 		patchCables[c].param.beenCloned(copyAutomation, reverseDirectionWithLength);
 	}
@@ -1335,15 +1350,21 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 		for (int32_t d = 0; d < num_routes; d++) {
 			const Route& depth = routes[d];
 			if (depth.destination == paramDescriptor) {
+				AutoParamSnapshot depth_copy;
+				Polarity depth_polarity = depth.polarity;
+				Taken taken = take(depth, depth_copy, depth_polarity);
+				// A song doesn't keep a route gone since the routes were taken, e.g. deleted by MIDI input the write
+				// ran: written from what was taken, it would load without its curve.
+				if (taken == Taken::GONE) {
+					continue;
+				}
+				bool depth_copied = taken == Taken::COPY;
 				if (!anyDepthControllingCablesFound) {
 					anyDepthControllingCablesFound = true;
 					writer.writeOpeningTagEnd();
 					writer.writeArrayStart("depthControlledBy");
 				}
 
-				AutoParamSnapshot depth_copy;
-				Polarity depth_polarity = depth.polarity;
-				bool depth_copied = take(depth, depth_copy, depth_polarity) == Taken::COPY;
 				writer.writeOpeningTagBeginning("patchCable", true);
 				writer.writeAttribute("source", sourceToString(depth.from));
 				writer.writeAttribute("polarity", polarityToString(depth_polarity).data());

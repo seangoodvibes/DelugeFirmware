@@ -811,18 +811,22 @@ TEST(TrackLinkTests, AMidiCcLoadsAtItsClipValueSoItsFirstValueIsSent) {
 	CHECK(cc->param.grabValueFromPos(0, 32));
 	CHECK_EQUAL(100 << 24, cc->param.getCurrentValue());
 	// Nothing has been sent since loading, so the first playback start sends every automated CC's value, even one
-	// which hasn't changed, e.g. a first node equal to the clip value. (Sending needs the MIDI instrument, which
-	// the tests don't build, so the curve goes first.)
+	// which hasn't changed, e.g. a first node equal to the clip value. A start which can't send, e.g. of a clip
+	// whose output plays another, or a muted one, leaves them to the next. (Sending needs the MIDI instrument,
+	// which the tests don't build.)
 	CHECK(ccs->sendsEveryValueOnPlay());
-	cc->param.deleteAutomationBasicForSetup();
 	Song song;
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
-	ccs->setPlayPos(
-	    0,
-	    setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &song, &owner, &clip, &clip.paramManager)
-	        ->addParamCollectionSummary(clip.paramManager.getMIDIParamCollectionSummary()),
-	    false);
-	CHECK_FALSE(ccs->sendsEveryValueOnPlay());
+	{
+		MIDIParamCollection::InactiveClipsSilent silent(true);
+		ccs->setPlayPos(
+		    0,
+		    setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &song, &owner, &clip, &clip.paramManager)
+		        ->addParamCollectionSummary(clip.paramManager.getMIDIParamCollectionSummary()),
+		    false);
+	}
+	CHECK(ccs->sendsEveryValueOnPlay());
+	cc->param.deleteAutomationBasicForSetup();
 }
 
 // A MIDI preset save which can't give every clip lacking a CC the CC, without memory, gives it to none.
@@ -854,6 +858,45 @@ TEST(TrackLinkTests, AMidiPresetSaveWithoutMemoryForACcGivesItToNoClip) {
 	CHECK(b.paramManager.getMIDIParamCollection()->params.getParamFromCC(74) == nullptr);
 	CHECK(c.paramManager.getMIDIParamCollection()->params.getParamFromCC(74) == nullptr);
 	currentSong = nullptr;
+}
+
+// A MIDI preset save of several CCs makes room for all of them in every clip lacking them before creating any, so
+// without memory for the last, a clip gains none.
+TEST(TrackLinkTests, AMidiPresetSaveOfSeveralCcsWithoutMemoryGivesAClipNone) {
+	Song song;
+	LinkedMidiOwner owner;
+	LinkedOutput output(&owner);
+	LinkedClip a(&output);
+	LinkedClip b(&output);
+	int32_t index = 0;
+	for (LinkedClip* clip : {&a, &b}) {
+		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
+		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
+	}
+	MIDIParamCollection* saved_ccs = a.paramManager.getMIDIParamCollection();
+	MIDIParamCollection* other_ccs = b.paramManager.getMIDIParamCollection();
+	for (int32_t cc : {74, 75}) {
+		CHECK(saved_ccs->params.getOrCreateParamFromCC(cc) != nullptr);
+	}
+	// Clip b has room for one more CC, not two.
+	for (int32_t cc : {1, 10, 11, 12, 13, 14, 15}) {
+		CHECK(other_ccs->params.getOrCreateParamFromCC(cc) != nullptr);
+	}
+	currentSong = &song;
+	PresetSaveValues saved;
+	for (int32_t cc : {74, 75}) {
+		PresetSaveValues::record(saved_ccs, cc, 1 << 29);
+	}
+	// Growing an array tries a smaller size when the first fails.
+	parameter_test::failAllocationsAfter(0, 2);
+	Error error = output.captureSavedPreset(&song, &a, saved);
+	parameter_test::resetAllocator();
+	currentSong = nullptr;
+	CHECK(error == Error::INSUFFICIENT_RAM);
+	CHECK(other_ccs->params.getParamFromCC(74) == nullptr);
+	CHECK(other_ccs->params.getParamFromCC(75) == nullptr);
+	CHECK_EQUAL(0, owner.baselines.at(74));
+	CHECK_EQUAL(0, owner.baselines.at(75));
 }
 
 // A linked MIDI edit without memory for a clip's CC changes nothing, including the redo history.
@@ -1126,6 +1169,36 @@ TEST(TrackLinkTests, ResettingWithoutMemoryForTheBaselinesChangesNothing) {
 	CHECK_EQUAL(1 << 29, volume->getValue());
 }
 
+// Baselines taken after a bind failed for memory, e.g. setting up a new song, may be values edited since. Resetting
+// to them would keep the edits, so the reset is refused instead.
+TEST(TrackLinkTests, ResettingToBaselinesTakenLateIsRefused) {
+	LinkedWorld world;
+	LinkedSound owner;
+	LinkedOutput output{&owner};
+	LinkedClip clip{&output};
+	CHECK(clip.paramManager.setupUnpatched() == Error::NONE);
+	constexpr int32_t p = params::UNPATCHED_VOLUME;
+	ClipParamValue* volume = clip.paramManager.getUnpatchedParamSet()->getClipValueStorage(p);
+	volume->setValue(111);
+	parameter_test::failAllocationAfter(0);
+	CHECK_FALSE(owner.bindPresetValues(&clip.paramManager));
+	parameter_test::resetAllocator();
+	volume->setValue(222);
+
+	Action* action =
+	    actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED, ActionOrigin::RESET_PARAM_VALUES);
+	if (action == nullptr) {
+		FAIL("No action for the reset");
+		return;
+	}
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack =
+	    setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &owner, &clip, &clip.paramManager);
+	CHECK(clip.paramManager.resetValuesToPreset(stack, *action, false) == Error::INSUFFICIENT_RAM);
+	actionLogger.closeAction(ActionType::MISC);
+	CHECK_EQUAL(222, volume->getValue());
+}
+
 // Undoing a reset which recreated a route deletes it again or, without memory to rebuild the clip's patching, fails
 // and says so: never succeeds leaving the route at its full strength.
 TEST(TrackLinkTests, UndoingAResetWithoutMemoryRemovesTheRouteOrFails) {
@@ -1188,6 +1261,47 @@ TEST(TrackLinkTests, UndoingAResetWithoutMemoryRestoresADeletedRouteOrFails) {
 		CHECK(!undone || restored != nullptr);
 		CHECK(!undone || (restored != nullptr && restored->getValue() == kStrength));
 	}
+}
+// Undoing a reset which deleted a clip's own route needs a free cable slot to restore it, which, e.g., a preset save
+// may have filled since. Without one the undo is refused, keeping the history, rather than succeeding without the
+// route.
+TEST(TrackLinkTests, UndoingAResetWithoutASlotForADeletedRouteIsRefused) {
+	LinkedWorld world;
+	for (int32_t i = 0; i < kMaxNumPatchCables - 1; ++i) {
+		CHECK(world.setLinked(otherRoute(i), kStrength) == Error::NONE);
+	}
+	world.output.trackLink = false;
+	world.addRoute(world.a, kRoute, kStrength);
+	const int32_t lost = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	world.addRoute(world.b, lost, kStrength);
+	LinkedWorld::forgetUndo();
+	Action* action =
+	    actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED, ActionOrigin::RESET_PARAM_VALUES);
+	if (action == nullptr) {
+		FAIL("No action for the reset");
+		return;
+	}
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.b,
+	                                                             &world.b.paramManager);
+	CHECK(world.b.paramManager.resetValuesToPreset(stack, *action, false) == Error::NONE);
+	CHECK(world.b.paramManager.resetValuesToPreset(stack, *action, true) == Error::NONE);
+	actionLogger.closeAction(ActionType::MISC);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, lost));
+	Action* reset = actionLogger.firstAction[BEFORE];
+
+	// Saving clip a's preset gives every clip its route, filling the slot the reset freed in clip b.
+	PresetSaveValues saved;
+	DiscardingJsonSerializer writer;
+	LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(writer, false);
+	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
+
+	parameter_test::displayed_error = Error::NONE;
+	CHECK_FALSE(actionLogger.revert(BEFORE, false, false));
+	CHECK(parameter_test::displayed_error != Error::NONE);
+	CHECK(actionLogger.firstAction[BEFORE] == reset);
+	CHECK(actionLogger.firstAction[AFTER] == nullptr);
 }
 // A sound template adds its routes through linked edits, after deleting the edited clip's cables. They're checked
 // together before it changes anything: a clip with room for one of them but not both stops the template, rather than
@@ -1607,6 +1721,68 @@ TEST(TrackLinkTests, ARouteClearedDuringASongSaveKeepsItsDepthRoutes) {
 	if (curve != nullptr) {
 		curve->deleteAutomationBasicForSetup();
 	}
+}
+
+// Duplicating a clip copies the curve of every route, including one controlling the depth of a route a linked clear
+// removed, which patching can't use until the route returns.
+TEST(TrackLinkTests, DuplicatingAClipKeepsTheDepthCurveOfAClearedRoute) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	ParamDescriptor depth_destination;
+	depth_destination.setToHaveParamAndSource(params::LOCAL_LPF_FREQ, PatchSource::LFO_GLOBAL_2);
+	const int32_t depth = PatchCableSet::getParamId(depth_destination, PatchSource::ENVELOPE_1);
+	world.addRoute(world.a, depth, kStrength);
+	PatchCableSet& source = LinkedWorld::cables(world.a.paramManager);
+	CHECK(source.getParam(depth)->setNodeAtPos(0, 1 << 27, false) >= 0);
+	CHECK(source.getParam(depth)->setNodeAtPos(16, 1 << 29, true) >= 0);
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+
+	CHECK(world.b.paramManager.cloneParamCollectionsFrom(&world.a.paramManager, true, true) == Error::NONE);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	AutoParam* copied = LinkedWorld::cables(world.b.paramManager).getParam(depth);
+	CHECK(copied != nullptr);
+	CHECK_EQUAL(2, copied != nullptr ? copied->nodeCount() : 0);
+	CHECK_EQUAL(2, source.getParam(depth)->nodeCount());
+}
+
+// A route controlling another's depth which is deleted while a song saves, e.g. by MIDI input the write runs, isn't
+// saved: written from what was taken before, it would load without its curve.
+TEST(TrackLinkTests, ADepthRouteDeletedDuringASongSaveIsntSaved) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.addRoute(world.a, kRoute, kStrength);
+	ParamDescriptor depth_destination;
+	depth_destination.setToHaveParamAndSource(params::LOCAL_LPF_FREQ, PatchSource::LFO_GLOBAL_2);
+	const int32_t depth = PatchCableSet::getParamId(depth_destination, PatchSource::ENVELOPE_1);
+	world.addRoute(world.a, depth, kStrength);
+	AutoParam* curve = LinkedWorld::cables(world.a.paramManager).getParam(depth);
+	CHECK(curve != nullptr);
+	if (curve == nullptr) {
+		return;
+	}
+	CHECK(curve->setNodeAtPos(0, 1 << 27, false) >= 0);
+	CHECK(curve->setNodeAtPos(16, 1 << 29, true) >= 0);
+
+	CapturingJsonSerializer written;
+	bool deleted = false;
+	written.on_write = [&] {
+		if (!deleted) {
+			deleted = true;
+			world.deleteRoute(world.a, depth);
+		}
+	};
+	LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(written, true);
+	CHECK(deleted);
+	std::string json = "{" + written.bytes + "}";
+	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+	CHECK(reader.match('{'));
+	STRCMP_EQUAL("patchCables", reader.readNextTagOrAttributeName());
+	ParamManager loaded;
+	CHECK(loaded.setupWithPatching() == Error::NONE);
+	loaded.getPatchCableSet()->readPatchCablesFromFile(reader, 32);
+	CHECK(loaded.getPatchCableSet()->getClipValueStorage(depth) == nullptr);
+	CHECK(loaded.getPatchCableSet()->getClipValueStorage(kRoute) != nullptr);
 }
 
 // Pasting over every node of a curve frees the nodes, which hold the curve's current value. The value is kept, so a

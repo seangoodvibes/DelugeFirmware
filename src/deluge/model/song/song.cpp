@@ -2225,23 +2225,8 @@ loadOutput:
 
 			ModelStackWithTimelineCounter* modelStackWithTimelineCounter = modelStack->addTimelineCounter(thisClip);
 
-			// Correct different non-synced rates of old song files
-			// In a perfect world, we'd do this for Kits, MIDI and CV too
-			// Before claiming the output, which takes a baseline from the first clip bound to it. The synth's own rate,
-			// which may already be the baseline, was converted as it was read (Sound::readFromFile()).
-			if (song_firmware_version < FirmwareVersion::official({1, 5, 0, "pretest"})
-			    && thisClip->type == ClipType::INSTRUMENT) {
-				auto* instrument_clip = static_cast<InstrumentClip*>(thisClip);
-				OutputType output_type =
-				    thisClip->output != nullptr ? thisClip->output->type : instrument_clip->outputTypeWhileLoading;
-				if (output_type == OutputType::SYNTH && instrument_clip->arpSettings.mode != ArpMode::OFF
-				    && instrument_clip->arpSettings.syncLevel == SYNC_LEVEL_NONE) {
-					ParamManagerForTimeline* thisParamManager = &thisClip->paramManager;
-					thisParamManager->getPatchedParamSet()->params[params::GLOBAL_ARP_RATE].shiftValues((1 << 30)
-					                                                                                    + (1 << 28));
-				}
-			}
-
+			// An old song's unsynced arpeggiator rates were converted as they were read: a clip's own in
+			// InstrumentClip::readFromFile(), a synth's in Sound::readFromFile().
 			Error error = thisClip->claimOutput(modelStackWithTimelineCounter);
 			if (error != Error::NONE) {
 				return error;

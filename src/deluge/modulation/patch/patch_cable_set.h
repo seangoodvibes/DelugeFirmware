@@ -56,6 +56,9 @@ public:
 	PatchingReservation& operator=(PatchingReservation&&) = delete;
 	// False without memory for the set's tables. A set an enclosing reservation holds needs nothing more.
 	bool add(PatchCableSet* set);
+	// As add(), for an operation which will create a route in the set: also false if, with the routes reserved
+	// already, it has no free cable slot.
+	bool addRoute(PatchCableSet* set);
 
 private:
 	friend class PatchCableSet;
@@ -63,6 +66,7 @@ private:
 		PatchCableSet* set;
 		std::array<Destination*, 2> tables;
 		bool installed;
+		int32_t routes;
 	};
 	static Entry* find(const PatchCableSet* set);
 	Entry* entries_{nullptr};

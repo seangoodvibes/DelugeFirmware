@@ -943,6 +943,11 @@ PLACE_SDRAM_TEXT Error ParamManager::resetValuesToPreset(ModelStackWithThreeMain
 	if (!modelStack->modControllable->bindPresetValues(this)) {
 		return Error::INSUFFICIENT_RAM;
 	}
+	// Baselines taken after a bind failed for memory, e.g. setting up a new song, may be values edited since, which
+	// resetting to would keep the edits.
+	if (modelStack->modControllable->presetValuesMayBeLate()) {
+		return Error::INSUFFICIENT_RAM;
+	}
 	for (auto* summary = summaries; summary->paramCollection != nullptr; ++summary) {
 		auto* collection = summary->paramCollection;
 		auto kind = collection->getParamKind();

@@ -98,9 +98,10 @@ void MIDIParamCollection::beenCloned(bool copyAutomation, int32_t reverseDirecti
 
 void MIDIParamCollection::setPlayPos(uint32_t pos, ModelStackWithParamCollection* modelStack, bool reversed) {
 
-	// Each automated CC notifies its value here, changed or not. The first start after a load sends them all.
+	// Each automated CC notifies its value here, changed or not. The first start after a load which can send them,
+	// e.g. not muted, sends them all.
 	sending_every_value_ = unsent_since_load_;
-	unsent_since_load_ = false;
+	sent_every_value_ = false;
 	// Bend param is the only one which is actually gonna maybe want to set up some interpolation -
 	// but for the other ones we still need to initialize them and crucially make sure automation overriding is
 	// switched off
@@ -112,6 +113,7 @@ void MIDIParamCollection::setPlayPos(uint32_t pos, ModelStackWithParamCollection
 		ParameterPlaybackScope scope(param->data(), nullptr);
 		param->setPlayPos(pos, modelStackWithAutoParam, reversed);
 	}
+	unsent_since_load_ = unsent_since_load_ && !sent_every_value_;
 	sending_every_value_ = false;
 
 	ParamCollection::setPlayPos(pos, modelStack, reversed);
@@ -327,6 +329,7 @@ void MIDIParamCollection::notifyParamValueModified(ModelStackWithAutoParam const
 	        modelStack->song->isOutputActiveInArrangement(static_cast<MIDIInstrument*>(modelStack->modControllable)),
 	        clip_active)) {
 		auto new_v = newValue;
+		sent_every_value_ = sent_every_value_ || sending_every_value_;
 		bool current_value_changed = sending_every_value_
 		                             || modelStack->modControllable->valueChangedEnoughToMatter(
 		                                 oldValue, new_v, getParamKind(), modelStack->paramId);

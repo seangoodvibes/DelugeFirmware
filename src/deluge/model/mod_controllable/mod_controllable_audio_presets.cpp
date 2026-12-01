@@ -190,8 +190,9 @@ PLACE_SDRAM_TEXT bool ModControllableAudio::bindPresetValues(ParamManager* manag
 	PresetValues* presets = ensurePresets();
 	if (presets == nullptr) {
 		// Without storage every baseline reads as zero. The manager may still be bound to another owner's
-		// baselines, which could be freed, so detach it.
+		// baselines, which could be freed, so detach it. Baselines taken later may hold edits made meanwhile.
 		detachPresetValues(manager);
+		presets_late_ = true;
 		return false;
 	}
 	for (auto* summary = manager->summaries; summary->paramCollection != nullptr; ++summary) {

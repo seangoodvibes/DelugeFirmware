@@ -53,6 +53,7 @@ public:
 	virtual void cloneFrom(ModControllableAudio* other);
 	bool bindPresetValues(ParamManager* manager) override;
 	bool isBoundToPresetValues(ParamManager* manager) override;
+	[[nodiscard]] bool presetValuesMayBeLate() const override { return presets_late_; }
 	[[nodiscard]] bool isQuantizedStuttering() const override { return stutterer.isQuantizedStutter(this); }
 	int32_t* reuseZeroPresetPatchCable(Song* song, uint32_t id);
 	int32_t* getPresetValueStorage(deluge::modulation::params::Kind kind, int32_t id) override;
@@ -72,6 +73,7 @@ private:
 		bool hasPatchCables = false;
 	};
 	PresetValues* presets_ = nullptr;
+	bool presets_late_ = false;
 	PresetValues* ensurePresets();
 	// Reads a song's route baselines into presets, or, without them, past them.
 	static void readPresetPatchCables(Deserializer& reader, PresetValues* presets);

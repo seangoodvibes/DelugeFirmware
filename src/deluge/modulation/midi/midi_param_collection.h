@@ -102,4 +102,6 @@ private:
 	bool unsent_since_load_ = false;
 	// While playback starts after a load: every value an automated CC takes is sent.
 	bool sending_every_value_ = false;
+	// Whether that start sent anything: one which can't, e.g. with the output muted, leaves them all to the next.
+	bool sent_every_value_ = false;
 };

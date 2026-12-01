@@ -2879,6 +2879,19 @@ doReadBendRange:
 		reader.exitTag();
 	}
 	reader.match('}'); // Close values object.
+
+	// Correct different non-synced rates of old song files
+	// In a perfect world, we'd do this for Kits, MIDI and CV too
+	// Converted as they're read, as a synth's own are (Sound::readFromFile()), before claiming the output binds them to
+	// a baseline. A clip without parameters of its own takes the synth's below, already converted.
+	if (song_firmware_version
+	        < FirmwareVersion::official({.major = 1, .minor = 5, .patch = 0, .pre_release = "pretest"})
+	    && (output != nullptr ? output->type : outputTypeWhileLoading) == OutputType::SYNTH
+	    && paramManager.containsAnyMainParamCollections() && arpSettings.mode != ArpMode::OFF
+	    && arpSettings.syncLevel == SYNC_LEVEL_NONE) {
+		paramManager.getPatchedParamSet()->params[params::GLOBAL_ARP_RATE].shiftValues((1 << 30) + (1 << 28));
+	}
+
 	// Some stuff for song files before V2.0, where the Instrument would have been loaded at this point
 
 	// For song files from before V2.0, where Instruments were stored within the Clip (which was called a Track back

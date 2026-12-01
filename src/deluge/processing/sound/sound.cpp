@@ -3186,6 +3186,11 @@ bool Sound::templateRoutesFit(deluge::SoundTemplate soundTemplate, ModelStackWit
 	case SoundTemplate::MPE:
 		break;
 	}
+	// The edited clip needs a cable slot for each route it lacks, with Track Link or without.
+	int32_t used = empties ? 0 : cables->numPatchCables;
+	if (used + static_cast<int32_t>(count) > kMaxNumPatchCables) {
+		return false;
+	}
 	return Output::linkedRoutesFit(modelStack, std::span(ids).first(count), empties ? cables : nullptr, reservation);
 }
 
@@ -3634,8 +3639,9 @@ Error Sound::readFromFile(Deserializer& reader, ModelStackWithModControllable* m
 		}
 
 		// Before 1.5, an unsynced arp rate's number meant a different rate, which a song converts as it loads. A
-		// synth's clips convert theirs in Song::readFromFile(). Convert the synth's own here, as it's read, like the
-		// conversions above, before backing it up takes it as the baseline of its clips' values.
+		// synth's clips convert theirs as they're read (InstrumentClip::readFromFile()). Convert the synth's own here,
+		// as it's read, like the conversions above, before backing it up takes it as the baseline of its clips' values.
+		// A clip without parameters of its own takes these, converted already.
 		if (song_firmware_version
 		        < FirmwareVersion::official({.major = 1, .minor = 5, .patch = 0, .pre_release = "pretest"})
 		    && !isDrum() && modelStack->song == preLoadedSong && !preLoadedSongIsComplete && arpSettings != nullptr

@@ -415,6 +415,25 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 // baselines, so a failure leaves no route behind and every baseline unchanged.
 enum class SavePass { CHECK, PREPARE, APPLY };
 
+// Makes room for every saved CC in each clip and backup lacking it, before any is created, so a failure creates none.
+PLACE_SDRAM_TEXT Error reserveSavedCcs(Output* output, Song* song, ModControllable* owner,
+                                       std::span<const int32_t> ids) {
+	if (ids.empty()) {
+		return Error::NONE;
+	}
+	return visitOutputParameters(
+	    output, song, owner, Kind::MIDI, ids.front(),
+	    [&](ModelStackWithParamId* stack, Clip*) {
+		    auto* ccs = static_cast<MIDIParamCollection*>(stack->paramCollection);
+		    int32_t missing = 0;
+		    for (int32_t id : ids) {
+			    missing += static_cast<int32_t>(ccs->getClipValueStorage(id) == nullptr);
+		    }
+		    return missing == 0 || ccs->params.reserve(missing) ? Error::NONE : Error::INSUFFICIENT_RAM;
+	    },
+	    true);
+}
+
 PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModControllable* owner, ParamManager* manager,
                                            PresetSaveValues& saved, SavePass pass, PatchingReservation& reservation) {
 	owner->bindPresetValues(manager);
@@ -450,7 +469,15 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 				}
 			}
 		}
-		else if (kind != Kind::MIDI) {
+		else if (kind == Kind::MIDI) {
+			if (pass == SavePass::CHECK) {
+				Error error = reserveSavedCcs(output, song, owner, std::span<const int32_t>(saved_ids).first(count));
+				if (error != Error::NONE) {
+					return error;
+				}
+			}
+		}
+		else {
 			count = static_cast<ParamSet*>(collection)->getNumParams();
 		}
 		if (pass == SavePass::CHECK) {

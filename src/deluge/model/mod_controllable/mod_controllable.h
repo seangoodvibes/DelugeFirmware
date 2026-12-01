@@ -46,6 +46,9 @@ public:
 	virtual bool bindPresetValues(ParamManager* /*manager*/) { return true; }
 	// Whether binding the manager to this owner's baselines would change nothing.
 	virtual bool isBoundToPresetValues(ParamManager* /*manager*/) { return true; }
+	// Whether the baselines may have been taken from values edited since they should have been: binding once failed
+	// for memory, so a later bind took the values as they were then.
+	[[nodiscard]] virtual bool presetValuesMayBeLate() const { return false; }
 	// A quantized stutter centres the stutter rate's clip value while it runs.
 	[[nodiscard]] virtual bool isQuantizedStuttering() const { return false; }
 	virtual int32_t* getPresetValueStorage(deluge::modulation::params::Kind /*kind*/, int32_t /*id*/) {

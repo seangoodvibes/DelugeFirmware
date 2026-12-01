@@ -49,7 +49,8 @@ bool ConsequenceParamChange::reservePatching(TimeType /*time*/, ModelStack* /*mo
 	    || collection->getClipValueStorage(stack.paramId) != nullptr) {
 		return true;
 	}
-	return reservation.add(static_cast<PatchCableSet*>(collection));
+	// A free cable slot too, which, e.g., a preset save may have filled since.
+	return reservation.addRoute(static_cast<PatchCableSet*>(collection));
 }
 
 Error ConsequenceParamChange::revert(TimeType time, ModelStack* modelStackWithSong) {
