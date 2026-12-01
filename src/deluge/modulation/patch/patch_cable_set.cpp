@@ -189,7 +189,7 @@ bool allocateDestinations(std::array<Destination*, 2>& tables) {
 }
 } // namespace
 
-PatchingReservation::PatchingReservation() : previous_(active) {
+PatchingReservation::PatchingReservation() : previous_(active), serial_(next_serial++) {
 	active = this;
 }
 
@@ -288,10 +288,12 @@ void PatchCableSet::fitReservedDestinations() {
 namespace {
 // Cables patching can't use now, e.g. controlling the depth of a route a linked clear removed, aren't flagged as
 // automated, but keep their curves for when they're usable again. An edit of the clip's timeline changes theirs too.
+// One an edit flagged since, e.g. undoing the deletion of its automation, the flagged pass visits instead.
 template <typename Visit>
-void forEachDormantCurve(PatchCableSet& cables, Visit const& visit) {
+void forEachDormantCurve(PatchCableSet& cables, uint32_t const* automated, Visit const& visit) {
 	for (int32_t c = cables.numUsablePatchCables; std::cmp_less(c, cables.numPatchCables); ++c) {
-		if (cables.patchCables[c].param.isAutomated()) {
+		bool flagged = (automated[c >> 5] & (uint32_t{1} << (c & 31))) != 0;
+		if (!flagged && cables.patchCables[c].param.isAutomated()) {
 			visit(c);
 		}
 	}
@@ -529,15 +531,25 @@ goAgainWithoutIncrement:
 	modelStack->summary->resetInterpolationRecord(kNumUnsignedIntegersToRepPatchCables - 1);
 
 	bool newly_playing = false;
+	TimelineCounter* timeline = modelStack->getTimelineCounterAllowNull();
+	bool following = timeline != nullptr && playbackHandler.isEitherClockActive() && timeline->isPlayingAutomationNow();
 	for (int32_t c = 0; c < numUsablePatchCables; c++) {
 
 		if (patchCables[c].param.isAutomated()) {
 			flagCable(modelStack->summary->whichParamsAreAutomated, c);
 
 			int32_t param_id = getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from);
-			newly_playing = newly_playing
-			                || std::ranges::find(std::span(playing).first(num_playing), param_id)
-			                       == std::span(playing).first(num_playing).end();
+			bool starts_playing = std::ranges::find(std::span(playing).first(num_playing), param_id)
+			                      == std::span(playing).first(num_playing).end();
+			newly_playing = newly_playing || starts_playing;
+			if (starts_playing && following) {
+				// Its curve may have passed nodes while playback wasn't following it, so take it up from where
+				// playback is, as starting playback does.
+				ParameterPlaybackScope scope(patchCables[c].param.data(), &resolvedStrengths_.at(c));
+				patchCables[c].param.setPlayPos(modelStack->getLastProcessedPos(),
+				                                modelStack->addAutoParam(param_id, &patchCables[c].param),
+				                                modelStack->isCurrentlyPlayingReversed());
+			}
 			if (patchCables[c].param.hasInterpolationIncrement(
 			        shouldInterpolateWithFloat(modelStack->addParamId(param_id)))) {
 				flagCable(modelStack->summary->whichParamsAreInterpolating, c);
@@ -546,7 +558,7 @@ goAgainWithoutIncrement:
 	}
 	// Curves of cables patching can't use now aren't played, but edits of the clip's timeline still visit them.
 	bool dormant = false;
-	forEachDormantCurve(*this, [&](int32_t) { dormant = true; });
+	forEachDormantCurve(*this, modelStack->summary->whichParamsAreAutomated, [&](int32_t) { dormant = true; });
 	modelStack->summary->whichParamsAreAutomated[kDormantCurvesWord] = static_cast<uint32_t>(dormant);
 	// Automation playback wasn't following, e.g. of a route controlling the depth of one restored: its next node may
 	// come before the event playback expects next.
@@ -914,7 +926,7 @@ void PatchCableSet::generateRepeats(ModelStackWithParamCollection* modelStack, u
 
 	FOR_EACH_PARAM_END
 
-	forEachDormantCurve(*this,
+	forEachDormantCurve(*this, modelStack->summary->whichParamsAreAutomated,
 	                    [&](int32_t c) { patchCables[c].param.generateRepeats(oldLength, newLength, shouldPingpong); });
 }
 
@@ -936,7 +948,7 @@ void PatchCableSet::appendParamCollection(ModelStackWithParamCollection* modelSt
 
 	FOR_EACH_PARAM_END
 
-	forEachDormantCurve(*otherPatchCableSet, [&](int32_t c) {
+	forEachDormantCurve(*otherPatchCableSet, otherModelStack->summary->whichParamsAreAutomated, [&](int32_t c) {
 		const PatchCable& other = otherPatchCableSet->patchCables[c];
 		int32_t i = getPatchCableIndex(other.from, other.destinationParamDescriptor);
 		if (i != 255) {
@@ -973,7 +985,7 @@ void PatchCableSet::trimToLength(uint32_t newLength, ModelStackWithParamCollecti
 
 	FOR_EACH_PARAM_END
 
-	forEachDormantCurve(*this, [&](int32_t c) {
+	forEachDormantCurve(*this, modelStack->summary->whichParamsAreAutomated, [&](int32_t c) {
 		int32_t param_id = getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from);
 		patchCables[c].param.trimToLength(newLength, action, modelStack->addAutoParam(param_id, &patchCables[c].param));
 	});
@@ -992,7 +1004,8 @@ void PatchCableSet::shiftHorizontally(ModelStackWithParamCollection* modelStack,
 	FOR_EACH_FLAGGED_PARAM(modelStack->summary->whichParamsAreAutomated)
 	patchCables[c].param.shiftHorizontally(amount, effectiveLength);
 	FOR_EACH_PARAM_END
-	forEachDormantCurve(*this, [&](int32_t c) { patchCables[c].param.shiftHorizontally(amount, effectiveLength); });
+	forEachDormantCurve(*this, modelStack->summary->whichParamsAreAutomated,
+	                    [&](int32_t c) { patchCables[c].param.shiftHorizontally(amount, effectiveLength); });
 }
 
 AutoParam* PatchCableSet::getParam(ModelStackWithParamCollection const* modelStack, PatchSource s,
@@ -1641,7 +1654,7 @@ void PatchCableSet::nudgeNonInterpolatingNodesAtPos(int32_t pos, int32_t offset,
 
 	FOR_EACH_PARAM_END
 
-	forEachDormantCurve(*this, [&](int32_t c) {
+	forEachDormantCurve(*this, modelStack->summary->whichParamsAreAutomated, [&](int32_t c) {
 		int32_t param_id = getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from);
 		patchCables[c].param.nudgeNonInterpolatingNodesAtPos(pos, offset, lengthBeforeLoop, action,
 		                                                     modelStack->addAutoParam(param_id, &patchCables[c].param));

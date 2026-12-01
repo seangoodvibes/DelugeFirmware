@@ -43,14 +43,18 @@ rebinds automation to the destination scalar array after the existing memcpy.
 Clones without automation retain the source's effective value as their clip value. Cloning a clip's routes copies
 every route's curve, including one patching can't use now, e.g. controlling the depth of a route a linked clear
 removed. Such a dormant curve is still repeated, trimmed, shifted and appended with the clip's others, and
-restoring its primary route during playback schedules its next node at once.
+restoring its primary route during playback takes its curve up from where playback is, as starting playback does,
+and schedules its next node at once. A dormant curve an edit has flagged as automated since, e.g. undoing the
+deletion of the clip's automation, is visited once, with the flagged cables.
 Converting an old file's values, such as an arpeggiator rate, a volume compensated for
 resonance or aftertouch read as channel pressure, converts an automated parameter's clip value
 with its nodes, so removing the automation leaves the converted value. An old song's
 arpeggiator rate converts as it's read, like the other conversions, before its output takes a baseline from it: a
 clip's own in `InstrumentClip::readFromFile()` and a synth's, which may become the baseline, in
-`Sound::readFromFile()`. A clip taking its synth's parameters takes them converted already, as does an old clip whose
-own parameters, cloned from its synth's, omit the rate.
+`Sound::readFromFile()`. Each converts by its own arpeggiator settings. A clip whose rate it takes from its synth or
+another clip, without one of its own, notes whether that one converted it, and converts it only if its own settings
+need it and the source's didn't. Where the source converted a rate the clip's settings wouldn't have, it keeps the
+converted rate, which only an unsynced arpeggiator plays.
 
 With Track Link off, normal front-panel gold-knob and parameter-menu edits change
 the clip value outside live automation recording, even when the parameter already
@@ -422,8 +426,10 @@ doesn't touch, as tempo automation may have moved it since. Every value it chang
 snapshotted first, and a reset which couldn't be undone, for lack of memory or while
 recording the arrangement, is refused before any value changes, as is one without memory for the baselines it
 resets to, or whose baselines may hold edits: taken after an earlier bind failed for memory, e.g. setting up a new
-song or loading a MIDI clip, until a preset save sets them all again. A snapshot must hold every automation node. Undo deletes a route or CC the reset recreated, failing
-without memory to rebuild the patching rather than leaving it, and restores the polarity of a route it deleted.
+song or loading a MIDI clip, until a preset save sets them all again. A clone of the output, e.g. one an audio
+overdub creates, takes whether its baselines may be late, and marks them late when it can't hold them. A snapshot
+must hold every automation node. Undo deletes a route or CC the reset recreated, failing without memory to rebuild
+the patching rather than leaving it, and restores the polarity of a route it deleted.
 
 The song's `GlobalEffectableForSong` owns its baseline. New songs capture their
 initialized values; loaded songs capture their saved, resolved song scalars after
@@ -494,17 +500,21 @@ Link checks that the routes it adds fit, together, in every clip sharing the sou
 shared strengths; without Track Link it checks the edited clip has room for them. With Affect Entire, a kit's every
 drum with a row in the clip is checked before any changes. Undo and redo reserve, in
 `ActionLogger::revert()` before any consequence of the action reverts (`Consequence::reservePatching`), for every
-clip its edits give a route to or take one from, including a route a parameter's snapshot restores or a reset's
-redo recreates, which needs a free cable slot too, and crediting the slot of a route the action deletes before
-creating others: one a reset's undo deletes, or one whose snapshot restores no automation, offset or baseline, e.g.
-redoing a reset which exchanged routes. The reservation is held until the whole action has reverted. Without the memory, the undo or redo is refused with nothing
+clip its edits give a route to or take one from, including a route a parameter's snapshot restores, a reset's
+redo recreates or a linked edit's undo or redo restores, which needs a free cable slot too, and crediting the slot
+of a route the action deletes before creating others: one a reset's undo deletes, one whose snapshot restores no
+automation, offset or baseline, e.g. redoing a reset which exchanged routes, or one a linked edit added, which the
+first linked edit of the action to revert deletes for all of them before any restores a route. A reset's redo
+makes room in each clip's CC array for every CC the reset recreated there, which undo deleting the clip's only CC
+frees. The reservation is held until the whole action has reverted. Without the memory, the undo or redo is refused with nothing
 changed, keeping the action and the history where they were. A linked MIDI CC edit makes room for the CC in every clip
 before creating it in any. A linked MIDI CC edit is recorded for undo only once
 every clip has the CC, so one without memory for it leaves the redo history. Setting an unchanged shared
 value still creates the route or MIDI CC in clips which lack it.
 Setting a route's shared value to zero needs no capacity: clips without the route
-already follow a zero baseline. A zero baseline deletes routes left with no effect from the
-owner's backed-up managers too, as they aren't notified like live clips. Each linked-edit
+already follow a zero baseline. It deletes the route from each clip it leaves without effect, reserving memory to
+rebuild their patching first, so it deletes the route from all of them or, without the memory, changes nothing.
+A zero baseline deletes routes left with no effect from the owner's backed-up managers too, as they aren't notified like live clips. Each linked-edit
 undo record notes, before its first edit, which clips and backups have the route, and its
 polarity there. Undo and redo restore exactly that: they recreate the route only where it
 was, give it its polarity wherever it was, and delete one the edit added unless something

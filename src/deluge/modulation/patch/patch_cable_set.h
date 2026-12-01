@@ -62,6 +62,8 @@ public:
 	// As add(), for an operation which will delete a route from the set before those after it create theirs, giving
 	// them its slot.
 	bool removeRoute(PatchCableSet* set);
+	// Distinguishes this reservation from earlier ones, e.g. for an operation which must count something once.
+	[[nodiscard]] uint32_t serial() const { return serial_; }
 
 private:
 	friend class PatchCableSet;
@@ -76,7 +78,9 @@ private:
 	int32_t count_{0};
 	int32_t capacity_{0};
 	PatchingReservation* previous_;
+	uint32_t serial_;
 	inline static PatchingReservation* active = nullptr;
+	inline static uint32_t next_serial = 1;
 };
 
 class PatchCableSet final : public ParamCollection {

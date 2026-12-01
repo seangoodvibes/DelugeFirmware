@@ -47,6 +47,23 @@ ModControllableAudio::PresetValues* ModControllableAudio::ensurePresets() {
 	return presets_;
 }
 
+void ModControllableAudio::clonePresetsFrom(ModControllableAudio const& other) {
+	// Baselines the other took late are late here too.
+	presets_late_ = other.presets_late_;
+	if (other.presets_ != nullptr) {
+		if (PresetValues* presets = ensurePresets(); presets != nullptr) {
+			*presets = *other.presets_;
+		}
+		else {
+			// Baselines taken later may hold edits made meanwhile.
+			presets_late_ = true;
+		}
+	}
+	else if (presets_ != nullptr) {
+		*presets_ = PresetValues{};
+	}
+}
+
 void ModControllableAudio::freePresets() {
 	if (presets_ != nullptr) {
 		presets_->~PresetValues();

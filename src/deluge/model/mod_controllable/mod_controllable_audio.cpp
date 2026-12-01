@@ -145,14 +145,7 @@ std::array<char, 80> patchRouteKey(uint32_t id) {
 } // namespace
 
 void ModControllableAudio::cloneFrom(ModControllableAudio* other) {
-	if (other->presets_ != nullptr) {
-		if (PresetValues* presets = ensurePresets(); presets != nullptr) {
-			*presets = *other->presets_;
-		}
-	}
-	else if (presets_ != nullptr) {
-		*presets_ = PresetValues{};
-	}
+	clonePresetsFrom(*other);
 	lpfMode = other->lpfMode;
 	hpfMode = other->hpfMode;
 	clippingAmount = other->clippingAmount;

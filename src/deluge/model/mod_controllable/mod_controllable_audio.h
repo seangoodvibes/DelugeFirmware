@@ -51,6 +51,8 @@ public:
 	ModControllableAudio();
 	virtual ~ModControllableAudio();
 	virtual void cloneFrom(ModControllableAudio* other);
+	// Copies the other's baselines, and whether they may be late.
+	void clonePresetsFrom(ModControllableAudio const& other);
 	bool bindPresetValues(ParamManager* manager) override;
 	bool isBoundToPresetValues(ParamManager* manager) override;
 	[[nodiscard]] bool presetValuesMayBeLate() const override { return presets_late_; }

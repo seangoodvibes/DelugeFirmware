@@ -3644,7 +3644,7 @@ Error Sound::readFromFile(Deserializer& reader, ModelStackWithModControllable* m
 		// Before 1.5, an unsynced arp rate's number meant a different rate, which a song converts as it loads. A
 		// synth's clips convert theirs as they're read (InstrumentClip::readFromFile()). Convert the synth's own here,
 		// as it's read, like the conversions above, before backing it up takes it as the baseline of its clips' values.
-		// A clip without parameters of its own takes these, converted already.
+		// A clip taking these, without a rate of its own, converts them only if its own arp needs it and this didn't.
 		if (song_firmware_version
 		        < FirmwareVersion::official({.major = 1, .minor = 5, .patch = 0, .pre_release = "pretest"})
 		    && !isDrum() && modelStack->song == preLoadedSong && !preLoadedSongIsComplete && arpSettings != nullptr

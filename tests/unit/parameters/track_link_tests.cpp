@@ -1199,6 +1199,37 @@ TEST(TrackLinkTests, ResettingToBaselinesTakenLateIsRefused) {
 	CHECK_EQUAL(222, volume->getValue());
 }
 
+// A clone of an output, e.g. one an audio overdub creates, takes the other's baselines with whether they may be late,
+// and marks them late when it can't hold them.
+TEST(TrackLinkTests, ACloneTakesWhetherItsBaselinesMayBeLate) {
+	LinkedSound owner;
+	LinkedClip clip{nullptr};
+	CHECK(clip.paramManager.setupUnpatched() == Error::NONE);
+	parameter_test::failAllocationAfter(0);
+	CHECK_FALSE(owner.bindPresetValues(&clip.paramManager));
+	parameter_test::resetAllocator();
+	CHECK(owner.bindPresetValues(&clip.paramManager));
+	CHECK(owner.presetValuesMayBeLate());
+	LinkedSound clone;
+	clone.clonePresetsFrom(owner);
+	CHECK(clone.presetValuesMayBeLate());
+
+	LinkedSound timely;
+	// Declared after the baselines' owner, so destroyed before it while bound to them.
+	LinkedClip bound{nullptr};
+	CHECK(bound.paramManager.setupUnpatched() == Error::NONE);
+	CHECK(timely.bindPresetValues(&bound.paramManager));
+	CHECK_FALSE(timely.presetValuesMayBeLate());
+	LinkedSound unheld;
+	parameter_test::failAllocationAfter(0);
+	unheld.clonePresetsFrom(timely);
+	parameter_test::resetAllocator();
+	CHECK(unheld.presetValuesMayBeLate());
+	LinkedSound held;
+	held.clonePresetsFrom(timely);
+	CHECK_FALSE(held.presetValuesMayBeLate());
+}
+
 // A preset save sets every baseline to a value saved, so the baselines are no longer late and Reset works again.
 TEST(TrackLinkTests, APresetSaveAllowsResettingToBaselinesTakenLate) {
 	LinkedWorld world;
@@ -2111,4 +2142,136 @@ TEST(TrackLinkTests, AnUndoRefusedForMemoryKeepsTheHistory) {
 		CHECK_FALSE(LinkedWorld::hasRoute(clip->paramManager, kRoute));
 	}
 }
+// Restoring a route during playback takes its depth curve up from where playback is, as starting playback does, so
+// a node it passed while the route was gone plays at once, not only from the next node.
+TEST(TrackLinkTests, RestoringARouteDuringPlaybackTakesItsDepthUpFromThePlayPosition) {
+	LinkedWorld world;
+	world.output.makeActive(&world.a);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	ParamDescriptor depth_destination;
+	depth_destination.setToHaveParamAndSource(params::LOCAL_LPF_FREQ, PatchSource::LFO_GLOBAL_2);
+	const int32_t depth = PatchCableSet::getParamId(depth_destination, PatchSource::ENVELOPE_1);
+	world.addRoute(world.a, depth, kStrength);
+	PatchCableSet& cables = LinkedWorld::cables(world.a.paramManager);
+	CHECK(cables.getParam(depth)->setNodeAtPos(0, 1 << 27, false) >= 0);
+	CHECK(cables.getParam(depth)->setNodeAtPos(16, 1 << 29, false) >= 0);
+	cables.getParam(depth)->grabValueFromPos(0, 32);
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	// Another lane's next event is at tick 24.
+	auto* fixed = world.a.paramManager.getPatchedParamSet();
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	CHECK(fixed->params[p].setNodeAtPos(0, 0, false) >= 0);
+	CHECK(fixed->params[p].setNodeAtPos(24, 0, false) >= 0);
+	fixed->paramHasAutomationNow(world.a.paramManager.getPatchedParamSetSummary(), p);
+
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a,
+	                                                             &world.a.paramManager);
+	world.a.lastProcessedPos = 0;
+	world.a.paramManager.setPlayPos(0, stack, false);
+	world.a.paramManager.processCurrentPos(stack, 0, false);
+	CHECK_EQUAL(24, world.a.paramManager.ticksTilNextEvent);
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	parameter_test::clips_active = true;
+	struct EndPlayback {
+		EndPlayback() = default;
+		EndPlayback(const EndPlayback&) = delete;
+		EndPlayback& operator=(const EndPlayback&) = delete;
+		EndPlayback(EndPlayback&&) = delete;
+		EndPlayback& operator=(EndPlayback&&) = delete;
+		~EndPlayback() {
+			playbackHandler.playbackState = 0;
+			parameter_test::clips_active = false;
+		}
+	} playback;
+	world.a.lastProcessedPos = 18;
+	world.a.paramManager.processCurrentPos(stack, 18, false);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.a.lastProcessedPos = 19;
+	world.a.paramManager.processCurrentPos(stack, 1, false);
+	CHECK_EQUAL(1 << 29, cables.getParam(depth)->getValueAtPos(19, 32));
+	CHECK_EQUAL(1 << 29, cables.getParam(depth)->getCurrentValue());
+	cables.getParam(depth)->deleteAutomationBasicForSetup();
+	fixed->params[p].deleteAutomationBasicForSetup();
+}
+
+// Undoing a linked clear needs a free cable slot for the route in each clip it restores it to. A clip whose slots a
+// preset save has filled since refuses the undo, keeping the action and the earlier history.
+TEST(TrackLinkTests, UndoingALinkedClearWithoutASlotForTheRouteIsRefused) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.fill(world.b);
+	const int32_t replacement = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, replacement));
+	world.addRoute(world.a, replacement, kStrength);
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	Action* earlier = actionLogger.firstAction[BEFORE];
+	CHECK(earlier != nullptr);
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	CHECK(actionLogger.firstAction[BEFORE] != earlier);
+	CHECK(actionLogger.firstAction[BEFORE]->nextAction == earlier);
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	PresetSaveValues saved;
+	DiscardingJsonSerializer writer;
+	LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(writer, false);
+	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
+	parameter_test::displayed_error = Error::NONE;
+	Action* clear = actionLogger.firstAction[BEFORE];
+	CHECK_FALSE(actionLogger.revert(BEFORE, false, false));
+	CHECK(parameter_test::displayed_error == Error::INSUFFICIENT_RAM);
+	CHECK(actionLogger.firstAction[BEFORE] == clear);
+	CHECK(clear->nextAction == earlier);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+}
+
+// A curve patching can't use now, which undoing the deletion of the clip's automation flags as automated, is
+// shifted with the clip once, by the flagged cables' pass, not again as a dormant curve.
+TEST(TrackLinkTests, ShiftingAClipMovesARestoredDormantCurveOnce) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	ParamDescriptor dest;
+	dest.setToHaveParamAndSource(params::LOCAL_LPF_FREQ, PatchSource::LFO_GLOBAL_2);
+	const int32_t depth = PatchCableSet::getParamId(dest, PatchSource::ENVELOPE_1);
+	world.addRoute(world.a, depth, kStrength);
+	auto& cables = LinkedWorld::cables(world.a.paramManager);
+	CHECK(cables.getParam(depth)->setNodeAtPos(0, 1 << 27, false) >= 0);
+	CHECK(cables.getParam(depth)->setNodeAtPos(16, 1 << 29, false) >= 0);
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	LinkedWorld::forgetUndo();
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a,
+	                                                             &world.a.paramManager);
+	Action* action = actionLogger.getNewAction(ActionType::AUTOMATION_DELETE, ActionAddition::NOT_ALLOWED);
+	CHECK(action != nullptr);
+	world.a.paramManager.deleteAllAutomation(action, stack);
+	CHECK_EQUAL(0, cables.getParam(depth)->nodeCount());
+	LinkedWorld::undo();
+	CHECK_EQUAL(2, cables.getParam(depth)->nodeCount());
+	world.a.paramManager.shiftHorizontally(stack, 4, 32);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	// Shifting four ticks moves the low step from tick zero to tick four.
+	CHECK_EQUAL(1 << 27, cables.getParam(depth)->getValueAtPos(6, 32));
+	CHECK_EQUAL(1 << 27, cables.getParam(depth)->getValueAtPos(8, 32));
+}
+
+// A linked clear deletes the route from every clip it leaves without effect, or, without memory to rebuild their
+// patching, changes nothing: never leaves a clip's slot taken by a route at zero strength.
+TEST(TrackLinkTests, ALinkedClearWithoutMemoryDeletesTheRouteEverywhereOrNowhere) {
+	for (size_t after = 0; after < 24; ++after) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		world.fill(world.b);
+		actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+		parameter_test::failAllocationAfter(after);
+		Error cleared = world.setLinked(kRoute, 0);
+		parameter_test::resetAllocator();
+		const bool should_remain = cleared != Error::NONE;
+		for (LinkedClip* clip : world.clips()) {
+			CHECK_EQUAL(should_remain, LinkedWorld::hasRoute(clip->paramManager, kRoute));
+		}
+		CHECK_EQUAL(should_remain ? kStrength : 0, world.linkedValue(kRoute));
+	}
+}
+
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

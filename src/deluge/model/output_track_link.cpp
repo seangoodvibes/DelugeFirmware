@@ -128,6 +128,8 @@ public:
 	bool released{false};
 	// Reverted ahead of its turn, with the first change of its action to revert.
 	bool reverted_early{false};
+	// Which reservation has counted the deletions of the routes this change added.
+	uint32_t deletions_counted{0};
 	PresetParamChange(Output* output, ModControllable* owner, Kind kind, int32_t id, int32_t value)
 	    : output(output), owner(owner), kind(kind), id(id), value(value) {
 		type = PRESET_PARAM_CHANGE;
@@ -167,25 +169,52 @@ public:
 	}
 
 	// Memory to rebuild the patching of every clip and backup this change gives a route to or takes one from, where
-	// the snapshot and the current routes differ. The action holds it until all its changes have reverted.
+	// the snapshot and the current routes differ, and a free cable slot for each route it restores. The first change
+	// of the action to revert deletes the routes it and every later change added before any restores one
+	// (revert()), so those deletions are counted first, freeing their slots. The action holds the reservation until
+	// all its changes have reverted.
 	PLACE_SDRAM_TEXT bool reservePatching(TimeType /*time*/, ModelStack* model_stack,
 	                                      PatchingReservation& reservation) override {
+		for (Consequence* cons = this; cons != nullptr; cons = cons->next) {
+			auto* change = static_cast<PresetParamChange*>(cons);
+			if (cons->type == PRESET_PARAM_CHANGE && change->deletions_counted != reservation.serial()) {
+				change->deletions_counted = reservation.serial();
+				if (!change->reserveRoutes(model_stack->song, reservation, false)) {
+					return false;
+				}
+			}
+		}
+		return reserveRoutes(model_stack->song, reservation, true);
+	}
+
+private:
+	// Reserves, in every clip and backup where the snapshot and the current routes differ, either the routes the
+	// change restores, each needing a free slot, or those releaseAddedRoutes() deletes, each freeing one.
+	PLACE_SDRAM_TEXT bool reserveRoutes(Song* song, PatchingReservation& reservation, bool restored) const {
 		if (kind != Kind::PATCH_CABLE || !routes.known()) {
 			return true;
 		}
 		Error error = visitOutputParameters(
-		    output, model_stack->song, owner, kind, id,
+		    output, song, owner, kind, id,
 		    [&](ModelStackWithParamId* stack, Clip*) {
 			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
 			    const RouteState* state = routes.find(cables);
-			    bool changes = state != nullptr && state->exists != (cables->getClipValueStorage(id) != nullptr);
-			    return !changes || reservation.add(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
+			    auto* scalar = cables->getClipValueStorage(id);
+			    if (state == nullptr || state->exists == (scalar != nullptr) || state->exists != restored) {
+				    return Error::NONE;
+			    }
+			    if (restored) {
+				    return reservation.addRoute(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
+			    }
+			    // As deleteAddedRoutes(): a route given an offset or automation since stays.
+			    AutoParam* param = cables->getParam(id);
+			    bool deletes = param != nullptr && scalar->getOffset() == 0 && !param->isAutomated();
+			    return !deletes || reservation.removeRoute(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
 		    },
 		    true);
 		return error == Error::NONE;
 	}
 
-private:
 	PLACE_SDRAM_TEXT Error revertNow(Song* song) {
 		released = false;
 		RouteSnapshot now;
@@ -391,6 +420,35 @@ PLACE_SDRAM_TEXT bool reserveRoutePatching(PatchingReservation& reservation, Out
 	    true);
 	return error == Error::NONE;
 }
+// Memory to rebuild the patching of each clip and backup whose route a linked clear deletes: one without an offset
+// or automation, which a zero baseline leaves without effect.
+PLACE_SDRAM_TEXT bool reserveClearedRoutePatching(PatchingReservation& reservation, Output* output, Song* song,
+                                                  ModControllable* owner, int32_t id) {
+	Error error = visitOutputParameters(
+	    output, song, owner, Kind::PATCH_CABLE, id,
+	    [&](ModelStackWithParamId* stack, Clip*) {
+		    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+		    auto* scalar = cables->getClipValueStorage(id);
+		    AutoParam* param = scalar != nullptr ? cables->getParam(id) : nullptr;
+		    bool deletes = param != nullptr && scalar->getOffset() == 0 && !param->isAutomated();
+		    return !deletes || reservation.add(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
+	    },
+	    true);
+	return error == Error::NONE;
+}
+// For a linked edit of a route: each clip lacking the route needs a cable slot, and memory to rebuild its patching,
+// checked for all of them first so a failure leaves no clip with a new route. Clearing the route deletes it from each
+// clip it leaves without effect, which rebuilds those clips' patching, so that's reserved first too, so the clear
+// deletes it from all or none.
+PLACE_SDRAM_TEXT bool reserveRouteEdit(PatchingReservation& reservation, Output* output, Song* song,
+                                       ModControllable* owner, int32_t id, bool materialize, bool clears) {
+	if (materialize
+	    && (!cablesHaveRoomFor(output, song, owner, id)
+	        || !reserveRoutePatching(reservation, output, song, owner, id))) {
+		return false;
+	}
+	return !clears || reserveClearedRoutePatching(reservation, output, song, owner, id);
+}
 // Whether any clip or backup lacks the parameter, so a linked edit would create it.
 PLACE_SDRAM_TEXT bool anyLacks(Output* output, Song* song, ModControllable* owner, Kind kind, int32_t id) {
 	Error error = visitOutputParameters(
@@ -536,11 +594,9 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 		// A route without a baseline slot already has a zero baseline, so clearing it needs no slot.
 		return Error::NONE;
 	}
-	// Each clip lacking the route needs a cable slot, and memory to rebuild its patching, checked for all of them
-	// first so a failure leaves no clip with a new route.
 	PatchingReservation reservation;
-	if (kind == Kind::PATCH_CABLE && materialize
-	    && (!cablesHaveRoomFor(this, song, owner, id) || !reserveRoutePatching(reservation, this, song, owner, id))) {
+	if (kind == Kind::PATCH_CABLE
+	    && !reserveRouteEdit(reservation, this, song, owner, id, materialize, value == 0 && offset_shift == 0)) {
 		return Error::INSUFFICIENT_RAM;
 	}
 	auto* preset = owner->getPresetValueStorage(kind, id);

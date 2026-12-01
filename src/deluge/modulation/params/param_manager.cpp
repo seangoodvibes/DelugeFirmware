@@ -770,7 +770,8 @@ public:
 	}
 
 	// A route the reset created: undo deletes it, freeing its slot, and redo creates it again, needing one, each
-	// rebuilding its set's patching.
+	// rebuilding its set's patching. A MIDI CC the reset created: redo needs room for it in the clip's CC array,
+	// which undo deleting its only CC frees.
 	PLACE_SDRAM_TEXT bool reservePatching(TimeType time, ModelStack* /*modelStack*/,
 	                                      PatchingReservation& reservation) override {
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -779,6 +780,9 @@ public:
 			return true;
 		}
 		auto* collection = recorded->paramCollection;
+		if (collection->getParamKind() == deluge::modulation::params::Kind::MIDI) {
+			return time == BEFORE || reserveMidiCcs(static_cast<MIDIParamCollection*>(collection));
+		}
 		if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE) {
 			return true;
 		}
@@ -791,6 +795,23 @@ public:
 	}
 
 private:
+	// Room for every CC of the collection which this and the later entries of the action create again, so the
+	// first of them to reserve makes room for all.
+	PLACE_SDRAM_TEXT bool reserveMidiCcs(MIDIParamCollection* ccs) const {
+		int32_t missing = 0;
+		for (Consequence const* cons = this; cons != nullptr; cons = cons->next) {
+			if (cons->type != RESET_PARAM_ENTRY) {
+				continue;
+			}
+			auto const* entry = static_cast<ConsequenceResetEntry const*>(cons);
+			// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+			auto const* stack = reinterpret_cast<ModelStackWithParamId const*>(entry->model_stack_memory_.data());
+			missing += static_cast<int32_t>(entry->created_ && stack->paramCollection == ccs
+			                                && ccs->getClipValueStorage(stack->paramId) == nullptr);
+		}
+		return missing == 0 || ccs->params.reserve(missing);
+	}
+
 	alignas(ModelStackWithParamId) std::array<char, MODEL_STACK_MAX_SIZE> model_stack_memory_{};
 	bool created_;
 	Polarity polarity_;
