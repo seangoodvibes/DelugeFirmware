@@ -44,12 +44,14 @@
 #include "model/instrument/kit.h"
 #include "model/song/clip_iterators.h"
 #include "model/song/song.h"
+#include "modulation/patch/patch_cable_set.h"
 #include "playback/mode/arrangement.h"
 #include "playback/mode/playback_mode.h"
 #include "playback/mode/session.h"
 #include "playback/playback_handler.h"
 #include "processing/engines/audio_engine.h"
 #include "util/functions.h"
+#include <array>
 #include <new>
 #include <string.h>
 
@@ -366,6 +368,18 @@ bool ActionLogger::revert(TimeType time, bool updateVisually, bool doNavigation)
 		// If we're in a UI mode, and reverting this Action would mean changing UI, we have to disallow that.
 		if (toRevert->view != getRootUI() && !isNoUIModeActive()) {
 			return false;
+		}
+
+		// Memory each consequence's revert needs, held until every one has reverted, so none fails midway for it.
+		// Reserved before anything changes: without it, the action and the history stay as they were.
+		PatchingReservation reservation;
+		{
+			std::array<char, MODEL_STACK_MAX_SIZE> model_stack_memory{};
+			if (!toRevert->reservePatching(time, setupModelStackWithSong(model_stack_memory.data(), currentSong),
+			                               reservation)) {
+				display->displayError(Error::INSUFFICIENT_RAM);
+				return false;
+			}
 		}
 
 		firstAction[time] = firstAction[time]->nextAction;

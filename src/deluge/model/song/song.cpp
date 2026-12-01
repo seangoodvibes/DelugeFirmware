@@ -2227,7 +2227,8 @@ loadOutput:
 
 			// Correct different non-synced rates of old song files
 			// In a perfect world, we'd do this for Kits, MIDI and CV too
-			// Before claiming the output, which takes a baseline from the first clip bound to it.
+			// Before claiming the output, which takes a baseline from the first clip bound to it. The synth's own rate,
+			// which may already be the baseline, was converted as it was read (Sound::readFromFile()).
 			if (song_firmware_version < FirmwareVersion::official({1, 5, 0, "pretest"})
 			    && thisClip->type == ClipType::INSTRUMENT) {
 				auto* instrument_clip = static_cast<InstrumentClip*>(thisClip);
@@ -2414,8 +2415,11 @@ skipInstance:
 	AudioEngine::routineWithClusterLoading();
 
 	// Capture after file migration and tempo reconciliation. Relative automation
-	// remains bound to the song scalar; loading establishes a fresh zero offset.
-	globalEffectable.bindPresetValues(&paramManager);
+	// remains bound to the song scalar; loading establishes a fresh zero offset. Without memory to hold the
+	// baselines, fail the load: capturing them later would take whatever the song's values were then.
+	if (!globalEffectable.bindPresetValues(&paramManager)) {
+		return Error::INSUFFICIENT_RAM;
+	}
 	return Error::NONE;
 }
 

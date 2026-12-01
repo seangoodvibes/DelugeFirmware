@@ -46,7 +46,14 @@ inline volatile uint32_t parameterVerifyRampStores = 0;
 }
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 #endif
+// Nonzero while the only parameter values changing are a copy's which nothing else reads, e.g. one taken to write a
+// file. Announcing those would make every collection resolve its render values again.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+inline uint32_t parameter_changes_unannounced = 0;
 inline void parameterValuesChanged() {
+	if (parameter_changes_unannounced != 0) {
+		return;
+	}
 #ifdef PARAMETER_RESOLVED_VERIFY
 	parameterVerifyBumps = parameterVerifyBumps + 1;
 #endif
@@ -56,12 +63,26 @@ inline void parameterValuesChanged() {
 	}
 }
 inline void parameterBaselinesChanged() {
+	if (parameter_changes_unannounced != 0) {
+		return;
+	}
 	// Zero marks a curve value as unchecked, so skip it when wrapping.
 	if (++parameter_baseline_epoch == 0) {
 		parameter_baseline_epoch = 1;
 	}
 	parameterValuesChanged();
 }
+
+// Changes made while one exists aren't announced. Only for changes to a copy nothing else reads.
+class UnannouncedParameterChanges {
+public:
+	UnannouncedParameterChanges() { ++parameter_changes_unannounced; }
+	~UnannouncedParameterChanges() { --parameter_changes_unannounced; }
+	UnannouncedParameterChanges(const UnannouncedParameterChanges&) = delete;
+	UnannouncedParameterChanges& operator=(const UnannouncedParameterChanges&) = delete;
+	UnannouncedParameterChanges(UnannouncedParameterChanges&&) = delete;
+	UnannouncedParameterChanges& operator=(UnannouncedParameterChanges&&) = delete;
+};
 
 // The full difference between two signed 32-bit parameter values needs 33 bits.
 // Represent the clip offset as the difference of two int32 endpoints. This retains

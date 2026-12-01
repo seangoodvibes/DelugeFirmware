@@ -98,6 +98,9 @@ void MIDIParamCollection::beenCloned(bool copyAutomation, int32_t reverseDirecti
 
 void MIDIParamCollection::setPlayPos(uint32_t pos, ModelStackWithParamCollection* modelStack, bool reversed) {
 
+	// Each automated CC notifies its value here, changed or not. The first start after a load sends them all.
+	sending_every_value_ = unsent_since_load_;
+	unsent_since_load_ = false;
 	// Bend param is the only one which is actually gonna maybe want to set up some interpolation -
 	// but for the other ones we still need to initialize them and crucially make sure automation overriding is
 	// switched off
@@ -109,6 +112,7 @@ void MIDIParamCollection::setPlayPos(uint32_t pos, ModelStackWithParamCollection
 		ParameterPlaybackScope scope(param->data(), nullptr);
 		param->setPlayPos(pos, modelStackWithAutoParam, reversed);
 	}
+	sending_every_value_ = false;
 
 	ParamCollection::setPlayPos(pos, modelStack, reversed);
 }
@@ -323,8 +327,9 @@ void MIDIParamCollection::notifyParamValueModified(ModelStackWithAutoParam const
 	        modelStack->song->isOutputActiveInArrangement(static_cast<MIDIInstrument*>(modelStack->modControllable)),
 	        clip_active)) {
 		auto new_v = newValue;
-		bool current_value_changed = modelStack->modControllable->valueChangedEnoughToMatter(
-		    oldValue, new_v, getParamKind(), modelStack->paramId);
+		bool current_value_changed = sending_every_value_
+		                             || modelStack->modControllable->valueChangedEnoughToMatter(
+		                                 oldValue, new_v, getParamKind(), modelStack->paramId);
 		if (current_value_changed) {
 			MIDIInstrument* instrument = (MIDIInstrument*)modelStack->modControllable;
 			int32_t midiOutputFilter = instrument->getChannel();
@@ -338,6 +343,7 @@ void MIDIParamCollection::notifyParamValueModified(ModelStackWithAutoParam const
 Error MIDIParamCollection::readLayeredParam(AutoParam& param, Deserializer& reader, int32_t readAutomationUpToPos) {
 	Error error = param.readLayeredFromFile(reader, readAutomationUpToPos);
 	param.clearAutomationOffset();
+	unsent_since_load_ = true;
 	return error;
 }
 

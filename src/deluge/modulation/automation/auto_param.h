@@ -81,8 +81,10 @@ public:
 	// Sets a region to the parameter's value at its start, keeping the whole of it in the region's first node, which
 	// a value clamped to the parameter's range would lose.
 	void holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWithAutoParam const* modelStack);
+	// liveOffset, if given, is the whole offset the live value takes if the write sets it, e.g. when value is it
+	// clamped.
 	void setValueForRegion(uint32_t pos, uint32_t length, int32_t value, ModelStackWithAutoParam const* modelStack,
-	                       ActionType actionType = ActionType::NOTE_EDIT);
+	                       ActionType actionType = ActionType::NOTE_EDIT, int64_t const* liveOffset = nullptr);
 	// Each returns whether the current value changed. step receives the value before the tick, and
 	// the value after it when it changed.
 	// Interpolation does not announce its changes: slot, if given, receives the new render value.

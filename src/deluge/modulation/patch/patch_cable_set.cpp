@@ -1260,20 +1260,24 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 	// A song holds the cable's whole state in one string. Write it from a copy made before writing any of the route:
 	// writing can run MIDI input, which may move, replace or delete the cable, and playback, which moves its value.
 	// The polarity written comes from the same cable, so the song never pairs one cable's polarity with another's
-	// strength. Returns whether the copy holds the cable.
+	// strength.
+	enum class Taken : uint8_t { COPY, AMOUNT, GONE };
 	auto take = [&](const Route& route, AutoParamSnapshot& copy, Polarity& polarity) {
 		polarity = route.polarity;
-		uint8_t c = writeAutomation ? getPatchCableIndex(route.from, route.destination) : 255;
+		if (!writeAutomation) {
+			return Taken::AMOUNT;
+		}
+		uint8_t c = getPatchCableIndex(route.from, route.destination);
 		if (c == 255) {
-			return false;
+			return Taken::GONE;
 		}
 		if (!copy.take(patchCables[c].param, &patchCables[c].clipValue)) {
 			// Without memory for the copy, write the amount alone, and fail the save.
 			writer.reportError(Error::INSUFFICIENT_RAM);
-			return false;
+			return Taken::AMOUNT;
 		}
 		polarity = patchCables[c].polarity;
-		return true;
+		return Taken::COPY;
 	};
 
 	// A route whose primary route has no strength loads as nothing, so a preset save records it at zero.
@@ -1307,7 +1311,11 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 	auto write_primary = [&](const Route& route, bool placeholder) {
 		AutoParamSnapshot copy;
 		Polarity polarity = route.polarity;
-		bool copied = !placeholder && take(route, copy, polarity);
+		Taken taken = placeholder ? Taken::GONE : take(route, copy, polarity);
+		bool copied = taken == Taken::COPY;
+		// A route gone since the routes were taken, e.g. cleared by MIDI input the write ran, is written as a
+		// placeholder too, so the routes controlling its depth keep their curves.
+		placeholder = taken == Taken::GONE;
 		writer.writeOpeningTagBeginning("patchCable", true);
 		writer.writeAttribute("source", sourceToString(route.from));
 		writer.writeAttribute("destination", params::paramNameForFile(params::Kind::UNPATCHED_SOUND,
@@ -1335,7 +1343,7 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 
 				AutoParamSnapshot depth_copy;
 				Polarity depth_polarity = depth.polarity;
-				bool depth_copied = take(depth, depth_copy, depth_polarity);
+				bool depth_copied = take(depth, depth_copy, depth_polarity) == Taken::COPY;
 				writer.writeOpeningTagBeginning("patchCable", true);
 				writer.writeAttribute("source", sourceToString(depth.from));
 				writer.writeAttribute("polarity", polarityToString(depth_polarity).data());

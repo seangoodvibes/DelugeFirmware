@@ -1887,7 +1887,9 @@ void View::sendMidiFollowFeedback(ModelStackWithAutoParam* modelStackWithParam, 
 	if (midiFollow.isFeedbackEnabled()) {
 		// check if we're dealing with a clip context param (don't send feedback for song params)
 		if (isClipContext()) {
-			if (modelStackWithParam && modelStackWithParam->autoParam) {
+			// A route the clip lacks has no autoParam, e.g. a linked edit's, which creates it after: its edit is
+			// still one parameter's, so it mustn't resend every learned CC.
+			if (modelStackWithParam != nullptr && modelStackWithParam->paramCollection != nullptr) {
 				params::Kind kind = modelStackWithParam->paramCollection->getParamKind();
 				int32_t ccNumber = midiFollow.getCCFromParam(kind, modelStackWithParam->paramId);
 				if (ccNumber != MIDI_CC_NONE) {

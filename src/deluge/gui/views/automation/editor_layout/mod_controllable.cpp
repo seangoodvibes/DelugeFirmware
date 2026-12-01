@@ -1256,16 +1256,20 @@ void AutomationEditorLayoutModControllable::handleAutomationMultiPadPress(
 		// reset interpolation settings to default
 		initInterpolation();
 
-		// set value for beginning pad press at the very first node position within that pad
-		setAutomationParameterValue(modelStackWithParam, firstPadValue - kKnobPosOffset, firstPadLeftEdge, firstPadX,
-		                            effectiveLength, xScroll, xZoom);
-
-		// set value for ending pad press at the very last node position within that pad
 		int32_t squareStart = std::min(effectiveLength, secondPadRightEdge) - kParamNodeWidth;
-		// A write which deletes the route, e.g. zero over the whole loop, leaves nothing more to write.
-		if (modelStackWithParam->autoParam != nullptr) {
-			setAutomationParameterValue(modelStackWithParam, secondPadValue - kKnobPosOffset, squareStart, secondPadX,
-			                            effectiveLength, xScroll, xZoom);
+		// An encoder turn has already written the endpoint it moved, and leaves the other as it is: rewriting that
+		// from its knob position would lose any part of its value past the range.
+		if (!modEncoderAction) {
+			// set value for beginning pad press at the very first node position within that pad
+			setAutomationParameterValue(modelStackWithParam, firstPadValue - kKnobPosOffset, firstPadLeftEdge,
+			                            firstPadX, effectiveLength, xScroll, xZoom);
+
+			// set value for ending pad press at the very last node position within that pad
+			// A write which deletes the route, e.g. zero over the whole loop, leaves nothing more to write.
+			if (modelStackWithParam->autoParam != nullptr) {
+				setAutomationParameterValue(modelStackWithParam, secondPadValue - kKnobPosOffset, squareStart,
+				                            secondPadX, effectiveLength, xScroll, xZoom);
+			}
 		}
 
 		// converting variables to float for more accurate interpolation calculation

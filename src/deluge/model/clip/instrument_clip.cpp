@@ -3062,7 +3062,8 @@ expressionParam:
 				}
 				else if (strcmp(tagName, "valueLayered") == 0) {
 					if (param != nullptr) {
-						Error error = MIDIParamCollection::readLayeredParam(*param, reader, readAutomationUpToPos);
+						Error error = paramManager.getMIDIParamCollection()->readLayeredParam(*param, reader,
+						                                                                      readAutomationUpToPos);
 						if (error == Error::INSUFFICIENT_RAM) {
 							return error;
 						}

@@ -471,6 +471,21 @@ PLACE_SDRAM_TEXT bool Output::linkedRoutesFit(ModelStackWithThreeMainThings cons
 	if (output == nullptr || ids.empty()) {
 		return true;
 	}
+	// A shared strength needs a baseline slot too: the route's own, a free one, or a zero one another route gives up.
+	// Deleting the edited clip's cables frees none.
+	const PatchCablePresetValues& baselines =
+	    static_cast<ModControllableAudio*>(modelStack->modControllable)->getPresetPatchCableValues();
+	auto listed = [&](uint32_t id) { return std::ranges::find(ids, static_cast<int32_t>(id)) != ids.end(); };
+	int32_t slots = kMaxNumPatchCables - baselines.count;
+	for (const auto& entry : std::span(baselines.entries).first(baselines.count)) {
+		slots += static_cast<int32_t>(entry.value == 0 && !listed(entry.id));
+	}
+	for (int32_t id : ids) {
+		slots -= static_cast<int32_t>(baselines.find(id) == &PatchCablePresetValues::zero);
+	}
+	if (slots < 0) {
+		return false;
+	}
 	// Every route goes to the same clips and backups, so one visit checks them all.
 	Error error = visitOutputParameters(
 	    output, modelStack->song, modelStack->modControllable, Kind::PATCH_CABLE, ids.front(),

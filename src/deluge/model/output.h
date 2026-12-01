@@ -157,7 +157,8 @@ public:
 	static Error recallLinkedRoute(ModelStackWithParamId const* modelStack);
 	// Whether linked edits, as a sound template makes, can create each of the routes ids in every clip and backup
 	// sharing the edited clip's output which lacks it, reserving the patching of each. The routes of emptied, the
-	// edited clip's cables, are deleted first, so it needs room for all of them. True without Track Link.
+	// edited clip's cables, are deleted first, so it needs room for all of them. Each route also needs a slot in the
+	// owner's table of shared strengths. True without Track Link.
 	static bool linkedRoutesFit(ModelStackWithThreeMainThings const* modelStack, std::span<const int32_t> ids,
 	                            PatchCableSet const* emptied, PatchingReservation& reservation);
 	// A preset save moved this baseline by difference. Undo records hold absolute baselines, so shift

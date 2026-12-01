@@ -262,7 +262,12 @@ public:
 	/// default expression cables (removed for MPE, where the envelopes do their job), and for SAMPLE the oscillators,
 	/// filter, tuning and cables a new kit row has. Uses the param manager in `modelStack`. You must update mod knob
 	/// levels after calling this
-	void applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings* modelStack);
+	// Returns whether it applied: without memory, or with Track Link room in every clip, for the cables it changes, it
+	// changes nothing.
+	bool applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings* modelStack);
+	// Whether the template fits, reserving the patching it rebuilds, e.g. for every drum of a kit before any changes.
+	bool templateFits(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
+	                  PatchingReservation& reservation) const;
 	bool templateRoutesFit(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
 	                       PatchingReservation& reservation) const;
 

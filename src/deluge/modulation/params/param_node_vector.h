@@ -176,8 +176,11 @@ private:
 		if (vector != nullptr) {
 			vector->value.invalidate();
 		}
-		// Gaining or losing a curve changes the parameter's value.
-		parameterValuesChanged();
+		// Gaining or losing a curve changes the parameter's value. Having none before or after, e.g. as constructed,
+		// changes nothing.
+		if (vector != nullptr || peek() != nullptr) {
+			parameterValuesChanged();
+		}
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 		vectorAndBinding_ = reinterpret_cast<uintptr_t>(vector) | (vectorAndBinding_ & kBindingTag);
 	}

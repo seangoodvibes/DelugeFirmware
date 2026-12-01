@@ -26,6 +26,8 @@ class ConsequenceParamChange final : public Consequence {
 public:
 	ConsequenceParamChange(ModelStackWithAutoParam const* modelStack, bool stealData);
 	Error revert(TimeType time, ModelStack* modelStackWithSong) override;
+	// Restoring a patch route which has gone, e.g. one a reset deleted, creates it, rebuilding its set's patching.
+	bool reservePatching(TimeType time, ModelStack* modelStackWithSong, PatchingReservation& reservation) override;
 
 	union {
 		char modelStackMemory[MODEL_STACK_MAX_SIZE];

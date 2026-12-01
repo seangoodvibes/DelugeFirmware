@@ -23,6 +23,7 @@
 #include "modulation/midi/midi_param_collection.h"
 #include "modulation/params/param_collection.h"
 #include "modulation/params/param_node_vector.h"
+#include "modulation/patch/patch_cable_set.h"
 #include "util/functions.h"
 #include <new>
 
@@ -33,6 +34,22 @@ ConsequenceParamChange::ConsequenceParamChange(ModelStackWithAutoParam const* mo
 	paramsBelongToNoteRow = (noteRow != nullptr && modelStack->paramManager == &noteRow->paramManager);
 
 	modelStack->autoParam->captureState(state, stealData);
+}
+
+bool ConsequenceParamChange::reservePatching(TimeType /*time*/, ModelStack* /*modelStackWithSong*/,
+                                             PatchingReservation& reservation) {
+	// The stack is the union's active member.
+	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
+	ModelStackWithParamId& stack = modelStack;
+	if (paramsBelongToNoteRow && !refreshNoteRowPointers(stack)) {
+		return true; // The NoteRow is gone, and these params with it
+	}
+	ParamCollection* collection = stack.paramCollection;
+	if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE
+	    || collection->getClipValueStorage(stack.paramId) != nullptr) {
+		return true;
+	}
+	return reservation.add(static_cast<PatchCableSet*>(collection));
 }
 
 Error ConsequenceParamChange::revert(TimeType time, ModelStack* modelStackWithSong) {

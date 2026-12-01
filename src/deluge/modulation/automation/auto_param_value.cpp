@@ -18,11 +18,9 @@
 #include "modulation/automation/auto_param_data.h"
 #include "modulation/params/param_node.h"
 
-AutoParamData::AutoParamData() {
-	init();
-	setCurrentValueBasicForSetup(0);
-	resetInterpolationIncrement();
-}
+// A new parameter has a standalone value of zero and no curve, so it changes no value anything reads, and announces
+// nothing.
+AutoParamData::AutoParamData() = default;
 
 void AutoParamData::init() {
 	nodes.init();

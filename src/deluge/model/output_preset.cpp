@@ -57,6 +57,20 @@ PLACE_SDRAM_TEXT Error materializePresetParameter(Output* output, Song* song, Mo
 			return error;
 		}
 	}
+	else if (kind == Kind::MIDI) {
+		// Creating a CC needs room in each clip's CC array. Make it in every manager first, so a failure creates none.
+		Error error = visitOutputParameters(
+		    output, song, owner, kind, id,
+		    [&](ModelStackWithParamId* stack, Clip*) {
+			    auto* ccs = static_cast<MIDIParamCollection*>(stack->paramCollection);
+			    bool room = ccs->getClipValueStorage(id) != nullptr || ccs->params.reserve(1);
+			    return room ? Error::NONE : Error::INSUFFICIENT_RAM;
+		    },
+		    true);
+		if (error != Error::NONE) {
+			return error;
+		}
+	}
 	return visitOutputParameters(
 	    output, song, owner, kind, id,
 	    [&](ModelStackWithParamId* stack, Clip*) {

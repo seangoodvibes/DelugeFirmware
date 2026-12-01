@@ -1155,8 +1155,9 @@ void AutoParam::deleteNodesWithinRegion(ModelStackWithAutoParam const* modelStac
 
 void AutoParam::holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWithAutoParam const* modelStack) {
 	int64_t offset = getOffsetAtPos(pos, modelStack);
-	int64_t live_before = getCurveValue();
-	setValueForRegion(pos, length, resolveOffset(offset), modelStack);
+	// The live value, if the write sets it, gets the whole offset too, so playback and the stored step agree when the
+	// clip value changes.
+	setValueForRegion(pos, length, resolveOffset(offset), modelStack, ActionType::NOTE_EDIT, &offset);
 	// A write over the whole loop leaves no nodes, and can delete a route.
 	if (length >= static_cast<uint32_t>(modelStack->getLoopLength())) {
 		return;
@@ -1164,16 +1165,12 @@ void AutoParam::holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWith
 	int32_t i = nodes.search(static_cast<int32_t>(pos), GREATER_OR_EQUAL);
 	if (i < nodes.getNumElements() && nodes.getElement(i)->pos == static_cast<int32_t>(pos)) {
 		nodes.getElement(i)->offset = offset;
-		// The write sets the live value when playback is in the region, or stopped. Give it the node's whole offset
-		// too, so playback and the stored step agree when the clip value changes.
-		if (isAutomated() && getCurveValue() != live_before) {
-			setCurveValue(offset);
-		}
 	}
 }
 
 void AutoParam::setValueForRegion(uint32_t pos, uint32_t length, int32_t value,
-                                  ModelStackWithAutoParam const* modelStack, ActionType actionType) {
+                                  ModelStackWithAutoParam const* modelStack, ActionType actionType,
+                                  int64_t const* liveOffset) {
 
 	int32_t old_value = getCurrentValue();
 	bool automatedBefore = isAutomated();
@@ -1251,7 +1248,12 @@ void AutoParam::setValueForRegion(uint32_t pos, uint32_t length, int32_t value,
 		if (mostRecentI == firstI) {
 			resetInterpolationIncrement();
 yesChangeCurrentValue:
-			setCurrentValueBasicForSetup(value);
+			if (liveOffset != nullptr) {
+				setCurveValue(*liveOffset);
+			}
+			else {
+				setCurrentValueBasicForSetup(value);
+			}
 		}
 		else {
 			view.notifyParamAutomationOccurred(modelStack->paramManager);

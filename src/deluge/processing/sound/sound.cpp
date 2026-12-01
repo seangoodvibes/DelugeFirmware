@@ -3189,7 +3189,15 @@ bool Sound::templateRoutesFit(deluge::SoundTemplate soundTemplate, ModelStackWit
 	return Output::linkedRoutesFit(modelStack, std::span(ids).first(count), empties ? cables : nullptr, reservation);
 }
 
-void Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings* modelStack) {
+bool Sound::templateFits(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
+                         PatchingReservation& reservation) const {
+	return reservation.add(modelStack->paramManager->getPatchCableSet())
+	       && templateRoutesFit(soundTemplate, modelStack, reservation);
+}
+
+// One case per template, each a list of the values it sets.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+bool Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings* modelStack) {
 	using deluge::SoundTemplate;
 	using deluge::modulation::EnvelopeFollow;
 	using deluge::modulation::EnvelopeMode;
@@ -3197,10 +3205,9 @@ void Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThr
 	// Deleting and adding cables rebuilds the patching. Memory for that, and with Track Link room in every clip for
 	// the routes added, first, so the template applies whole or not at all.
 	PatchingReservation reservation;
-	if (!reservation.add(modelStack->paramManager->getPatchCableSet())
-	    || !templateRoutesFit(soundTemplate, modelStack, reservation)) {
+	if (!templateFits(soundTemplate, modelStack, reservation)) {
 		display->displayError(Error::INSUFFICIENT_RAM);
-		return;
+		return false;
 	}
 
 	// Changing modes, oscillators and cables under sounding notes isn't worth the edge cases - Synth Mode does the same
@@ -3372,6 +3379,7 @@ void Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThr
 		break;
 	}
 	}
+	return true;
 }
 
 // May change mod knob functions. You must update mod knob levels after calling this
@@ -3623,6 +3631,16 @@ Error Sound::readFromFile(Deserializer& reader, ModelStackWithModControllable* m
 	if (paramManager.containsAnyMainParamCollections()) {
 		if (song_firmware_version < FirmwareVersion::official({1, 2, 0})) {
 			compensateVolumeForResonance(modelStack->addParamManager(&paramManager));
+		}
+
+		// Before 1.5, an unsynced arp rate's number meant a different rate, which a song converts as it loads. A
+		// synth's clips convert theirs in Song::readFromFile(). Convert the synth's own here, as it's read, like the
+		// conversions above, before backing it up takes it as the baseline of its clips' values.
+		if (song_firmware_version
+		        < FirmwareVersion::official({.major = 1, .minor = 5, .patch = 0, .pre_release = "pretest"})
+		    && !isDrum() && modelStack->song == preLoadedSong && !preLoadedSongIsComplete && arpSettings != nullptr
+		    && arpSettings->mode != ArpMode::OFF && arpSettings->syncLevel == SYNC_LEVEL_NONE) {
+			paramManager.getPatchedParamSet()->params[params::GLOBAL_ARP_RATE].shiftValues((1 << 30) + (1 << 28));
 		}
 
 		possiblySetupDefaultExpressionPatching(&paramManager);
