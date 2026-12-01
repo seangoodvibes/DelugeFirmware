@@ -157,35 +157,43 @@ TEST(ParameterSaveTests, APresetRecordsADepthRouteOfARouteWithoutStrengthAtZero)
 }
 
 // A route can lose its primary route, e.g. to a linked clear, while a route controlling its depth keeps automation.
-// A song keeps the depth route under a primary route at zero, so reloading keeps its curve.
+// A song keeps the depth route under its primary route marked absent, which reloads as no route, taking no cable, so
+// a clip with every other cable slot used keeps the curve too.
 TEST(ParameterSaveTests, ASongKeepsADepthRouteWhosePrimaryRouteIsMissing) {
-	ParamManager manager;
-	CHECK(manager.setupWithPatching() == Error::NONE);
-	PatchCableSet& cables = *manager.getPatchCableSet();
-	ParamDescriptor destination;
-	destination.setToHaveParamOnly(deluge::modulation::params::LOCAL_LPF_FREQ);
-	ParamDescriptor depth_destination = destination;
-	depth_destination.addSource(PatchSource::LFO_GLOBAL_2);
-	int32_t depth = addRoute(cables, PatchSource::ENVELOPE_1, depth_destination, 1 << 28);
-	CHECK(cables.getParam(depth)->setNodeAtPos(0, 1 << 27, false) >= 0);
-	CHECK(cables.getParam(depth)->setNodeAtPos(16, 1 << 29, true) >= 0);
+	for (bool full : {false, true}) {
+		ParamManager manager;
+		CHECK(manager.setupWithPatching() == Error::NONE);
+		PatchCableSet& cables = *manager.getPatchCableSet();
+		ParamDescriptor destination;
+		destination.setToHaveParamOnly(deluge::modulation::params::LOCAL_LPF_FREQ);
+		ParamDescriptor depth_destination = destination;
+		depth_destination.addSource(PatchSource::LFO_GLOBAL_2);
+		int32_t depth = addRoute(cables, PatchSource::ENVELOPE_1, depth_destination, 1 << 28);
+		CHECK(cables.getParam(depth)->setNodeAtPos(0, 1 << 27, false) >= 0);
+		CHECK(cables.getParam(depth)->setNodeAtPos(16, 1 << 29, true) >= 0);
+		for (int32_t p = deluge::modulation::params::LOCAL_OSC_A_VOLUME;
+		     full && cables.numPatchCables < kMaxNumPatchCables; ++p) {
+			ParamDescriptor other;
+			other.setToHaveParamOnly(p);
+			addRoute(cables, PatchSource::VELOCITY, other, 1 << 26);
+		}
 
-	CapturedJsonSerializer written;
-	cables.writePatchCablesToFile(written, true);
-	std::string json = "{" + written.bytes + "}";
-	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
-	CHECK(reader.match('{'));
-	STRCMP_EQUAL("patchCables", reader.readNextTagOrAttributeName());
-	ParamManager loaded;
-	CHECK(loaded.setupWithPatching() == Error::NONE);
-	PatchCableSet& read = *loaded.getPatchCableSet();
-	read.readPatchCablesFromFile(reader, 32);
-	AutoParam* curve = read.getParam(depth);
-	CHECK(curve != nullptr);
-	CHECK_EQUAL(2, curve != nullptr ? curve->nodeCount() : 0);
-	int32_t primary = PatchCableSet::getParamId(destination, PatchSource::LFO_GLOBAL_2);
-	CHECK(read.getClipValueStorage(primary) != nullptr);
-	CHECK_EQUAL(0, read.getClipValueStorage(primary) != nullptr ? read.getClipValueStorage(primary)->getValue() : -1);
+		CapturedJsonSerializer written;
+		cables.writePatchCablesToFile(written, true);
+		std::string json = "{" + written.bytes + "}";
+		JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+		CHECK(reader.match('{'));
+		STRCMP_EQUAL("patchCables", reader.readNextTagOrAttributeName());
+		ParamManager loaded;
+		CHECK(loaded.setupWithPatching() == Error::NONE);
+		PatchCableSet& read = *loaded.getPatchCableSet();
+		read.readPatchCablesFromFile(reader, 32);
+		CHECK_EQUAL(cables.numPatchCables, read.numPatchCables);
+		AutoParam* curve = read.getParam(depth);
+		CHECK(curve != nullptr);
+		CHECK_EQUAL(2, curve != nullptr ? curve->nodeCount() : 0);
+		CHECK(read.getClipValueStorage(PatchCableSet::getParamId(destination, PatchSource::LFO_GLOBAL_2)) == nullptr);
+	}
 }
 
 TEST(ParameterSaveTests, MidiCurveEditedDuringSaveIsWrittenFromOneCopy) {

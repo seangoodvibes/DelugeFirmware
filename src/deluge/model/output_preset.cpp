@@ -36,18 +36,13 @@ using deluge::modulation::params::Kind;
 
 namespace {
 // Create the parameter in every clip and backed-up manager which lacks it, at the baseline with no offset,
-// so it follows the baseline. This changes no value. A route created takes the polarity the saved clip has it with.
+// so it follows the baseline. This changes no value. A route created takes the polarity saved, as written to the file.
 PLACE_SDRAM_TEXT Error materializePresetParameter(Output* output, Song* song, ModControllable* owner, Kind kind,
-                                                  int32_t id, int32_t baseline, ParamManager* saved = nullptr) {
+                                                  int32_t id, int32_t baseline,
+                                                  std::optional<Polarity> polarity = std::nullopt) {
 	PatchSource source = PatchSource::NOT_AVAILABLE;
 	ParamDescriptor destination;
 	PatchCableSet::dissectParamId(id, &destination, &source);
-	PatchCableSet* saved_cables = nullptr;
-	uint8_t saved_cable = 255;
-	if (kind == Kind::PATCH_CABLE && saved != nullptr) {
-		saved_cables = saved->getPatchCableSet();
-		saved_cable = saved_cables != nullptr ? saved_cables->getPatchCableIndex(source, destination) : 255;
-	}
 	if (kind == Kind::PATCH_CABLE) {
 		// Creating a route fails only at the cable limit. Check every manager first, so a failure creates none.
 		Error error = visitOutputParameters(
@@ -73,11 +68,11 @@ PLACE_SDRAM_TEXT Error materializePresetParameter(Output* output, Song* song, Mo
 		    }
 		    if (!existed) {
 			    stack->paramCollection->getClipValueStorage(id)->setValue(baseline);
-			    if (saved_cable != 255) {
+			    if (polarity.has_value()) {
 				    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
 				    uint8_t c = cables->getPatchCableIndex(source, destination);
 				    // Rendering reads the polarity directly, so no patching setup is needed.
-				    cables->patchCables[c].polarity = saved_cables->patchCables[saved_cable].polarity;
+				    cables->patchCables[c].polarity = *polarity;
 			    }
 		    }
 		    return Error::NONE;
@@ -115,7 +110,8 @@ PLACE_SDRAM_TEXT void shiftClipHistory(const ParamCollection* collection, int32_
 // following the baseline. A route created without its baseline moving isn't announced, so active clips recalculate
 // their patching to it.
 PLACE_SDRAM_TEXT Error materializeUnchangedParameter(Output* output, Song* song, ModControllable* owner, Kind kind,
-                                                     int32_t id, int32_t baseline, ParamManager* saved = nullptr) {
+                                                     int32_t id, int32_t baseline,
+                                                     std::optional<Polarity> polarity = std::nullopt) {
 	Error missing = visitOutputParameters(
 	    output, song, owner, kind, id,
 	    [&](ModelStackWithParamId* stack, Clip*) {
@@ -125,7 +121,7 @@ PLACE_SDRAM_TEXT Error materializeUnchangedParameter(Output* output, Song* song,
 	if (missing == Error::NONE) {
 		return Error::NONE;
 	}
-	Error error = materializePresetParameter(output, song, owner, kind, id, baseline, saved);
+	Error error = materializePresetParameter(output, song, owner, kind, id, baseline, polarity);
 	if (error == Error::NONE && kind == Kind::PATCH_CABLE) {
 		output->recalculateActivePatching(song, owner, id);
 	}
@@ -246,13 +242,15 @@ PLACE_SDRAM_TEXT Error Output::announcePresetParameterChange(Song* song, ModCont
 }
 
 PLACE_SDRAM_TEXT Error Output::rebasePresetParameter(Song* song, ModControllable* owner, Kind kind, int32_t id,
-                                                     int32_t value, ParamManager* saved) {
+                                                     int32_t value, ParamManager* saved,
+                                                     std::optional<Polarity> polarity) {
 	int32_t* preset = nullptr;
 	if (kind == Kind::PATCH_CABLE) {
 		auto* audio = static_cast<ModControllableAudio*>(owner);
 		// Without a slot, a route already has the zero baseline.
 		if (*audio->getPresetPatchCableValues().find(id) == value) {
-			return value != 0 ? materializeUnchangedParameter(this, song, owner, kind, id, value, saved) : Error::NONE;
+			return value != 0 ? materializeUnchangedParameter(this, song, owner, kind, id, value, polarity)
+			                  : Error::NONE;
 		}
 		preset = owner->getPresetValueStorage(kind, id);
 		if (preset == nullptr) {
@@ -270,7 +268,7 @@ PLACE_SDRAM_TEXT Error Output::rebasePresetParameter(Song* song, ModControllable
 		return kind == Kind::MIDI ? materializeUnchangedParameter(this, song, owner, kind, id, value) : Error::NONE;
 	}
 	if (kind != Kind::PATCH_CABLE || value != 0) {
-		Error error = materializePresetParameter(this, song, owner, kind, id, previous, saved);
+		Error error = materializePresetParameter(this, song, owner, kind, id, previous, polarity);
 		if (error != Error::NONE) {
 			return error;
 		}
@@ -342,10 +340,11 @@ PLACE_SDRAM_TEXT Error clearUnsavedPatchCables(Output* output, Song* song, ModCo
 }
 
 // Applying a save creates each route it changes in every other manager lacking it, after deleting those it clears.
-// Check each manager has room for all of them before changing anything, so a failure leaves no change behind.
+// Check each manager has room for all of them, and reserve memory to rebuild the patching of each manager gaining or
+// losing a route, before changing anything, so a failure leaves no change behind.
 PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControllable* owner,
                                           const ParamCollection* cables, std::span<const int32_t> ids,
-                                          PresetSaveValues& saved) {
+                                          PresetSaveValues& saved, PatchingReservation& reservation) {
 	const auto& table = static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues();
 	std::array<int32_t, kMaxNumPatchCables> created{};
 	size_t num_created = 0;
@@ -355,9 +354,6 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 		if (value.has_value() && *value != 0) {
 			created.at(num_created++) = id;
 		}
-	}
-	if (num_created == 0) {
-		return Error::NONE;
 	}
 	// The routes clearUnsavedPatchCables() clears first. Each manager other than the saved one deletes those it has
 	// with no offset or automation, which frees their slots for the created routes.
@@ -369,10 +365,13 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 			cleared.at(num_cleared++) = id;
 		}
 	}
+	if (num_created == 0 && num_cleared == 0) {
+		return Error::NONE;
+	}
 	auto routes = std::span(created).first(num_created);
 	auto freed_routes = std::span(cleared).first(num_cleared);
 	return visitOutputParameters(
-	    output, song, owner, Kind::PATCH_CABLE, routes.front(),
+	    output, song, owner, Kind::PATCH_CABLE, num_created != 0 ? routes.front() : freed_routes.front(),
 	    [&](ModelStackWithParamId* stack, Clip*) {
 		    auto* set = static_cast<PatchCableSet*>(stack->paramCollection);
 		    int32_t missing = 0;
@@ -388,7 +387,12 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 				        static_cast<int32_t>(param != nullptr && scalar->getOffset() == 0 && !param->isAutomated());
 			    }
 		    }
-		    return set->numPatchCables + missing - freed > kMaxNumPatchCables ? Error::INSUFFICIENT_RAM : Error::NONE;
+		    if (set->numPatchCables + missing - freed > kMaxNumPatchCables) {
+			    return Error::INSUFFICIENT_RAM;
+		    }
+		    bool clears = std::ranges::any_of(freed_routes, [&](int32_t id) { return set->getParam(id) != nullptr; });
+		    bool reserved = (missing == 0 && !clears) || reservation.add(set);
+		    return reserved ? Error::NONE : Error::INSUFFICIENT_RAM;
 	    },
 	    true);
 }
@@ -398,7 +402,7 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 enum class SavePass { CHECK, PREPARE, APPLY };
 
 PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModControllable* owner, ParamManager* manager,
-                                           PresetSaveValues& saved, SavePass pass) {
+                                           PresetSaveValues& saved, SavePass pass, PatchingReservation& reservation) {
 	owner->bindPresetValues(manager);
 	if (pass == SavePass::APPLY) {
 		Error error = clearUnsavedPatchCables(output, song, owner, manager, saved);
@@ -426,7 +430,7 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 		if (kind == Kind::PATCH_CABLE) {
 			if (pass == SavePass::CHECK) {
 				Error error = checkRouteCapacity(output, song, owner, collection,
-				                                 std::span<const int32_t>(saved_ids).first(count), saved);
+				                                 std::span<const int32_t>(saved_ids).first(count), saved, reservation);
 				if (error != Error::NONE) {
 					return error;
 				}
@@ -448,7 +452,8 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 				continue;
 			}
 			Error error = pass == SavePass::APPLY
-			                  ? output->rebasePresetParameter(song, owner, kind, id, *value, manager)
+			                  ? output->rebasePresetParameter(song, owner, kind, id, *value, manager,
+			                                                  saved.findPolarity(collection, id))
 			                  : output->preparePresetParameter(song, owner, kind, id, *value);
 			if (error != Error::NONE) {
 				return error;
@@ -460,8 +465,11 @@ PLACE_SDRAM_TEXT Error captureSavedManager(Output* output, Song* song, ModContro
 } // namespace
 
 PLACE_SDRAM_TEXT Error Output::captureSavedPreset(Song* song, Clip* clip, PresetSaveValues& saved) {
+	// Held through every pass, so rebuilding a manager's patching can't fail once anything has changed.
+	PatchingReservation reservation;
 	auto capture = [&](SavePass pass) {
-		Error error = captureSavedManager(this, song, toModControllable(), &clip->paramManager, saved, pass);
+		Error error =
+		    captureSavedManager(this, song, toModControllable(), &clip->paramManager, saved, pass, reservation);
 		if (error != Error::NONE || type != OutputType::KIT) {
 			return error;
 		}
@@ -475,7 +483,8 @@ PLACE_SDRAM_TEXT Error Output::captureSavedPreset(Song* song, Clip* clip, Preset
 				row = song->findNoteRowForDrum(kit, drum);
 			}
 			if (row != nullptr) {
-				error = captureSavedManager(this, song, static_cast<SoundDrum*>(drum), &row->paramManager, saved, pass);
+				error = captureSavedManager(this, song, static_cast<SoundDrum*>(drum), &row->paramManager, saved, pass,
+				                            reservation);
 				if (error != Error::NONE) {
 					return error;
 				}
@@ -495,8 +504,9 @@ PLACE_SDRAM_TEXT Error Output::captureSavedPreset(Song* song, Clip* clip, Preset
 
 PLACE_SDRAM_TEXT Error Output::captureSavedDrumPreset(Song* song, SoundDrum* drum, ParamManager* manager,
                                                       PresetSaveValues& saved) {
+	PatchingReservation reservation;
 	for (SavePass pass : {SavePass::CHECK, SavePass::PREPARE, SavePass::APPLY}) {
-		Error error = captureSavedManager(this, song, drum, manager, saved, pass);
+		Error error = captureSavedManager(this, song, drum, manager, saved, pass, reservation);
 		if (error != Error::NONE) {
 			return error;
 		}

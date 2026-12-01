@@ -3,6 +3,7 @@
 // playback and nothing to load; every other one fails if called.
 #include "CppUTest/TestHarness.h"
 #include "dsp/granular/GranularProcessor.h"
+#include "gui/l10n/l10n.h"
 #include "gui/ui/sound_editor.h"
 #include "gui/ui/ui.h"
 #include "gui/views/arranger_view.h"
@@ -11,9 +12,11 @@
 #include "gui/views/session_view.h"
 #include "gui/views/timeline_view.h"
 #include "gui/views/view.h"
+#include "hid/buttons.h"
 #include "hid/display/display.h"
 #include "io/midi/midi_device_manager.h"
 #include "io/midi/midi_follow.h"
+#include "mocks/sound_services.h"
 #include "model/clip/instrument_clip.h"
 #include "model/clip/instrument_clip_minder.h"
 #include "model/fx/stutterer.h"
@@ -208,8 +211,23 @@ Clip* Song::getSyncScalingClip() {
 	unexpectedService();
 }
 bool Song::isClipActive(Clip const* /*clip*/) const {
+	if (!parameter_test::clips_active) {
+		unexpectedService();
+	}
+	return true;
+}
+namespace deluge::l10n {
+// Popups the tests reach, e.g. for deleted automation, aren't shown.
+char const* get(String /*string*/) {
 	unexpectedService();
 }
+} // namespace deluge::l10n
+namespace Buttons {
+// Recording automation live with shift held deletes it instead; the tests don't hold shift.
+bool isShiftButtonPressed() {
+	return false;
+}
+} // namespace Buttons
 void Song::setClipLength(Clip* /*clip*/, uint32_t /*newLength*/, Action* /*action*/, bool /*mayReSyncClip*/) {
 	unexpectedService();
 }

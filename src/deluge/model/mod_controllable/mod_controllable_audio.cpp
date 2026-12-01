@@ -117,23 +117,6 @@ void writePresetParams(Serializer& writer, const char* tag, params::Kind kind, c
 	writer.closeTag();
 }
 
-template <size_t N>
-void readPresetParams(Deserializer& reader, const char* tag, params::Kind kind, std::array<int32_t, N>* values,
-                      std::bitset<N>* known) {
-	params::ParamType first = kind == params::Kind::PATCHED ? 0 : params::UNPATCHED_START;
-	if (known != nullptr) {
-		known->reset();
-	}
-	readNamedParameterObject(reader, tag, [&](char const* name, Deserializer& value) {
-		params::ParamType id = params::fileKeyToParam(kind, name);
-		auto p = static_cast<size_t>(id - first);
-		if (known != nullptr && id != util::to_underlying(params::GLOBAL_NONE) && id >= first && p < N) {
-			(*values)[p] = value.readTagOrAttributeValueInt();
-			known->set(p);
-		}
-	});
-}
-
 // A patch route's baseline name: its destination, then its sources from the nearest to the destination. A route has a
 // baseline only if the preset has it.
 std::array<char, 80> patchRouteKey(uint32_t id) {
@@ -159,38 +142,6 @@ std::array<char, 80> patchRouteKey(uint32_t id) {
 	return key;
 }
 
-// The route a name from patchRouteKey() names, or 0, which names none.
-uint32_t patchRouteFromKey(char const* name) {
-	std::array<char, 80> key{};
-	size_t length = strlen(name);
-	if (length >= key.size()) {
-		return 0;
-	}
-	memcpy(key.data(), name, length);
-	std::array<char*, 3> parts{key.data(), nullptr, nullptr};
-	size_t num_parts = 1;
-	for (size_t i = 0; i < length; ++i) {
-		if (key[i] == '.') {
-			if (num_parts == parts.size()) {
-				return 0;
-			}
-			key[i] = 0;
-			parts[num_parts++] = &key[i + 1];
-		}
-	}
-	if (num_parts < 2) {
-		return 0;
-	}
-	params::ParamType param = params::fileStringToParam(params::Kind::UNPATCHED_SOUND, parts[0], true);
-	ParamDescriptor route{};
-	if (num_parts == 2) {
-		route.setToHaveParamAndSource(param, stringToSource(parts[1]));
-	}
-	else {
-		route.setToHaveParamAndTwoSources(param, stringToSource(parts[1]), stringToSource(parts[2]));
-	}
-	return PatchCableSet::isValidParamId(route.data) ? route.data : 0;
-}
 } // namespace
 
 void ModControllableAudio::cloneFrom(ModControllableAudio* other) {
@@ -987,40 +938,8 @@ Error ModControllableAudio::readTagFromFile(Deserializer& reader, char const* ta
 
 	int32_t p;
 
-	if (strcmp(tagName, "presetPatchCables") == 0) {
-		PresetValues* presets = ensurePresets();
-		if (presets != nullptr) {
-			presets->patchCables.count = 0;
-		}
-		// A route the preset doesn't have has no baseline, which reads as zero.
-		readNamedParameterObject(reader, "presetPatchCables", [&](char const* name, Deserializer& value) {
-			uint32_t id = patchRouteFromKey(name);
-			if (presets != nullptr && id != 0 && presets->patchCables.count < kMaxNumPatchCables) {
-				presets->patchCables.entries.at(presets->patchCables.count++) = {
-				    .id = id, .value = value.readTagOrAttributeValueInt()};
-			}
-		});
-		if (presets != nullptr) {
-			presets->hasPatchCables = true;
-		}
-		parameterBaselinesChanged();
-		return Error::NONE;
-	}
-	if (strcmp(tagName, "presetPatchedParams") == 0 || strcmp(tagName, "presetUnpatchedParams") == 0) {
-		bool patched = strcmp(tagName, "presetPatchedParams") == 0;
-		PresetValues* presets = ensurePresets();
-		if (patched) {
-			readPresetParams(reader, "presetPatchedParams", params::Kind::PATCHED,
-			                 presets != nullptr ? &presets->patched : nullptr,
-			                 presets != nullptr ? &presets->patchedKnown : nullptr);
-		}
-		else {
-			readPresetParams(reader, "presetUnpatchedParams", unpatchedParamKind_,
-			                 presets != nullptr ? &presets->unpatched : nullptr,
-			                 presets != nullptr ? &presets->unpatchedKnown : nullptr);
-		}
-		parameterBaselinesChanged();
-		return Error::NONE;
+	if (Error result = readPresetValuesTag(reader, tagName); result != Error::RESULT_TAG_UNUSED) {
+		return result;
 	}
 
 	if (!strcmp(tagName, "lpfMode")) {

@@ -73,6 +73,8 @@ private:
 	};
 	PresetValues* presets_ = nullptr;
 	PresetValues* ensurePresets();
+	// Reads a song's route baselines into presets, or, without them, past them.
+	static void readPresetPatchCables(Deserializer& reader, PresetValues* presets);
 	void freePresets();
 	static void writeLayeredParamTags(Serializer& writer, ParamManager* paramManager);
 	static bool readLayeredParamTag(Deserializer& reader, char const* tagName, ParamManagerForTimeline* paramManager,
@@ -87,6 +89,9 @@ public:
 	void writeTagsToFile(Serializer& writer, bool savingSong = true);
 	virtual Error readTagFromFile(Deserializer& reader, char const* tagName, ParamManagerForTimeline* paramManager,
 	                              int32_t readAutomationUpToPos, ArpeggiatorSettings* arpSettings, Song* song);
+	// Reads the baselines a song saves for the output: RESULT_TAG_UNUSED for another tag, and INSUFFICIENT_RAM
+	// without memory to hold them, as loading without them would lose them.
+	Error readPresetValuesTag(Deserializer& reader, char const* tagName);
 	void processSRRAndBitcrushing(std::span<StereoSample> buffer, int32_t* postFXVolume, ParamManager* paramManager);
 	static void writeParamAttributesToFile(Serializer& writer, ParamManager* paramManager, bool writeAutomation,
 	                                       int32_t* valuesForOverride = nullptr);

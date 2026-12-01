@@ -10,19 +10,23 @@
 #include "model/model_stack.h"
 #include "model/output.h"
 #include "model/song/song.h"
+#include "modulation/automation/copied_param_automation.h"
 #include "modulation/midi/midi_param.h"
 #include "modulation/midi/midi_param_collection.h"
 #include "modulation/params/param.h"
 #include "modulation/params/param_descriptor.h"
 #include "modulation/params/param_manager.h"
 #include "modulation/patch/patch_cable_set.h"
+#include "playback/playback_handler.h"
 #include "storage/preset_save_values.h"
+#include "storage/storage_manager.h"
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdlib>
 #include <new>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -137,6 +141,12 @@ public:
 	}
 	// NOLINTEND(cppcoreguidelines-avoid-c-arrays)
 	bool cloneOutput(ModelStackWithTimelineCounter* /*modelStack*/) override { unexpected("cloneOutput"); }
+};
+
+// The production JSON writer, discarding what it writes, for a preset write's record of what it saved.
+class DiscardingJsonSerializer final : public JsonSerializer {
+public:
+	void write(char const* /*output*/) override {}
 };
 
 constexpr int32_t routeId(PatchSource source, int32_t param) {
@@ -828,7 +838,8 @@ TEST(TrackLinkTests, ALinkedEditWithoutMemoryToPatchARouteKeepsEachClipsPatching
 	}
 }
 
-// A preset save gives clips lacking a saved route the polarity the saved clip has it with.
+// A preset save gives clips lacking a saved route the polarity written to the file, even if an edit during the write
+// changed the saved clip's route.
 TEST(TrackLinkTests, SavingAPresetGivesACreatedRouteTheSavedPolarity) {
 	LinkedWorld world;
 	Polarity other = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR ? Polarity::UNIPOLAR
@@ -837,7 +848,13 @@ TEST(TrackLinkTests, SavingAPresetGivesACreatedRouteTheSavedPolarity) {
 	LinkedWorld::setPolarity(world.a.paramManager, kRoute, other);
 
 	PresetSaveValues saved;
-	PresetSaveValues::record(&LinkedWorld::cables(world.a.paramManager), kRoute, kStrength);
+	DiscardingJsonSerializer writer;
+	LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(writer, false);
+	// As MIDI input during the write may: the route is deleted and recreated with its default polarity.
+	world.deleteRoute(world.a, kRoute);
+	world.addRoute(world.a, kRoute, kStrength);
+	CHECK(other != LinkedWorld::polarity(world.a.paramManager, kRoute));
+
 	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
 	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 	CHECK(other == LinkedWorld::polarity(world.b.paramManager, kRoute));
@@ -986,5 +1003,193 @@ TEST(TrackLinkTests, RedoingAResetRecreatesARouteAtItsBaseline) {
 	ClipParamValue* recreated = LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute);
 	CHECK(recreated != nullptr);
 	CHECK_EQUAL(kStrength, recreated != nullptr ? recreated->getValue() : 0);
+}
+namespace {
+// A route's lane, as the automation editor and live recording edit it.
+ModelStackWithAutoParam* routeLane(std::array<char, MODEL_STACK_MAX_SIZE>& memory, LinkedWorld& world, LinkedClip& clip,
+                                   int32_t id) {
+	auto* stack = world.stack(memory, clip, id);
+	return stack->addAutoParam(LinkedWorld::cables(clip.paramManager).getParam(id));
+}
+// A fixed parameter's lane.
+ModelStackWithAutoParam* patchedLane(std::array<char, MODEL_STACK_MAX_SIZE>& memory, LinkedWorld& world,
+                                     LinkedClip& clip, int32_t p) {
+	auto* patched = clip.paramManager.getPatchedParamSet();
+	return setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &clip,
+	                                                      &clip.paramManager)
+	    ->addParamCollectionAndId(patched, clip.paramManager.getPatchedParamSetSummary(), p)
+	    ->addAutoParam(&patched->params[p]);
+}
+} // namespace
+
+// Zero written over the whole loop deletes an unautomated route, which can move another cable into its place. The
+// automation editor's write looks the route up again, so it writes no more to a route which is gone.
+TEST(TrackLinkTests, WritingZeroOverTheWholeLoopReportsTheRouteGone) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.a.loopLength = 12;
+	const int32_t velocity = routeId(PatchSource::VELOCITY, params::LOCAL_LPF_FREQ);
+	world.addRoute(world.a, kRoute, kStrength);
+	world.addRoute(world.a, velocity, kStrength);
+
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = routeLane(memory, world, world.a, kRoute);
+	CHECK_FALSE(ParamCollection::setRegionValue(lane, 0, 12, 0));
+	CHECK(lane->autoParam == nullptr);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	ClipParamValue* other = LinkedWorld::cables(world.a.paramManager).getClipValueStorage(velocity);
+	CHECK(other != nullptr);
+	CHECK_EQUAL(kStrength, other != nullptr ? other->getValue() : 0);
+}
+
+// Recording live into a loop shorter than the recorder's clearing window replaces its automation. The value goes in
+// place before the deletion is notified, so a route left without effect can't move another cable under it.
+TEST(TrackLinkTests, RecordingIntoAShortLoopLeavesOtherRoutes) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.a.loopLength = 3;
+	world.a.armedForRecording = true;
+	const int32_t velocity = routeId(PatchSource::VELOCITY, params::LOCAL_LPF_FREQ);
+	world.addRoute(world.a, kRoute, 0);
+	world.addRoute(world.a, velocity, kStrength);
+	AutoParam* automated = LinkedWorld::cables(world.a.paramManager).getParam(kRoute);
+	CHECK(automated->setNodeAtPos(0, kStrength, false) >= 0);
+	CHECK(automated->setNodeAtPos(1, kStrength * 2, false) >= 0);
+
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	playbackHandler.recording = RecordingMode::NORMAL;
+	playbackHandler.ticksLeftInCountIn = 0;
+	parameter_test::time_per_internal_tick = 1000;
+	parameter_test::clips_active = true;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	automated->setValueForLiveInput(kStrength / 2, routeLane(memory, world, world.a, kRoute), 0);
+	playbackHandler.playbackState = 0;
+	playbackHandler.recording = RecordingMode::OFF;
+	parameter_test::time_per_internal_tick = 0;
+	parameter_test::clips_active = false;
+
+	ClipParamValue* recorded = LinkedWorld::cables(world.a.paramManager).getClipValueStorage(kRoute);
+	CHECK(recorded != nullptr);
+	CHECK_EQUAL(kStrength / 2, recorded != nullptr ? recorded->getValue() : 0);
+	ClipParamValue* other = LinkedWorld::cables(world.a.paramManager).getClipValueStorage(velocity);
+	CHECK(other != nullptr);
+	CHECK_EQUAL(kStrength, other != nullptr ? other->getValue() : 0);
+}
+
+// A curve past a parameter's range, e.g. a sweep reaching the maximum after its clip value was raised, keeps its shape
+// through copy and paste into a clip with the same clip value.
+TEST(TrackLinkTests, PastingACurvePastTheRangeKeepsItsShape) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	constexpr int32_t high = INT32_MAX - (1 << 28);
+	std::array<char, MODEL_STACK_MAX_SIZE> source_memory{};
+	std::array<char, MODEL_STACK_MAX_SIZE> dest_memory{};
+	auto* source = patchedLane(source_memory, world, world.a, p);
+	auto* dest = patchedLane(dest_memory, world, world.b, p);
+	// A sweep from 2^29 above the clip value to 2^29 below it. Raising the clip value moves it past the maximum.
+	CHECK(source->autoParam->setNodeAtPos(0, 1 << 29, false) >= 0);
+	CHECK(source->autoParam->setNodeAtPos(16, -(1 << 29), true) >= 0);
+	world.a.paramManager.getPatchedParamSet()->getClipValueStorage(p)->setValue(high);
+	world.b.paramManager.getPatchedParamSet()->getClipValueStorage(p)->setValue(high);
+
+	CopiedParamAutomation clipboard;
+	source->autoParam->copy(0, 32, &clipboard, false, source);
+	dest->autoParam->paste(0, 32, 1.0F, dest, &clipboard, false);
+	delugeDealloc(clipboard.nodes);
+	for (int32_t pos : {0, 4, 8, 12}) {
+		CHECK_EQUAL(source->autoParam->getValueAtPos(pos, 32), dest->autoParam->getValueAtPos(pos, 32));
+	}
+	CHECK_EQUAL(INT32_MAX, dest->autoParam->getValueAtPos(4, 32));
+	source->autoParam->deleteAutomationBasicForSetup();
+	dest->autoParam->deleteAutomationBasicForSetup();
+}
+
+// Clearing a linked route without memory to rebuild a clip's patching keeps that clip's cables as they were, rather
+// than deleting another.
+TEST(TrackLinkTests, ClearingARouteWithoutMemoryKeepsOtherRoutes) {
+	const int32_t velocity = routeId(PatchSource::VELOCITY, params::LOCAL_LPF_RESONANCE);
+	for (size_t attempts = 0; attempts < 40; ++attempts) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		world.addRoute(world.a, velocity, kStrength);
+		LinkedWorld::forgetUndo();
+		parameter_test::failAllocationsAfter(attempts, 1);
+		static_cast<void>(world.setLinked(kRoute, 0));
+		parameter_test::resetAllocator();
+		ClipParamValue* other = LinkedWorld::cables(world.a.paramManager).getClipValueStorage(velocity);
+		CHECK(other != nullptr);
+		CHECK_EQUAL(kStrength, other != nullptr ? other->getValue() : 0);
+	}
+}
+
+// Recalling a linked route without memory for some clip's patching creates it in none.
+TEST(TrackLinkTests, RecallingARouteWithoutMemoryCreatesItInNoClip) {
+	for (size_t attempts = 0; attempts < 40; ++attempts) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		world.deleteRoute(world.b, kRoute);
+		world.deleteRoute(world.c, kRoute);
+		LinkedWorld::forgetUndo();
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		parameter_test::failAllocationsAfter(attempts, 1);
+		Error error = Output::recallLinkedRoute(world.stack(memory, world.a, kRoute));
+		parameter_test::resetAllocator();
+		bool b = LinkedWorld::hasRoute(world.b.paramManager, kRoute);
+		bool c = LinkedWorld::hasRoute(world.c.paramManager, kRoute);
+		CHECK(b == c);
+		CHECK(error == Error::NONE || !b);
+	}
+}
+
+// A preset save without memory for a clip's patching changes no baseline, so no clip plays part of the preset.
+TEST(TrackLinkTests, SavingAPresetWithoutMemoryForPatchingChangesNothing) {
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	for (size_t attempts = 0; attempts < 40; ++attempts) {
+		LinkedWorld world;
+		world.a.paramManager.getPatchedParamSet()->getClipValueStorage(p)->setValue(kStrength);
+		world.addRoute(world.a, kRoute, kStrength);
+		int32_t before = world.b.paramManager.getPatchedParamSet()->getClipValueStorage(p)->getValue();
+
+		PresetSaveValues saved;
+		PresetSaveValues::record(world.a.paramManager.getPatchedParamSet(), p, kStrength);
+		PresetSaveValues::record(&LinkedWorld::cables(world.a.paramManager), kRoute, kStrength);
+		parameter_test::failAllocationsAfter(attempts, 1);
+		Error error = world.output.captureSavedPreset(&world.song, &world.a, saved);
+		parameter_test::resetAllocator();
+		int32_t after = world.b.paramManager.getPatchedParamSet()->getClipValueStorage(p)->getValue();
+		bool routed = LinkedWorld::hasRoute(world.b.paramManager, kRoute);
+		if (error == Error::NONE) {
+			CHECK_EQUAL(kStrength, after);
+			CHECK(routed);
+		}
+		else {
+			CHECK_EQUAL(before, after);
+			CHECK_FALSE(routed);
+		}
+		actionLogger.deleteAllLogs();
+	}
+}
+
+// A song's synth baselines which can't be held fail the load, rather than loading as zero.
+TEST(TrackLinkTests, LoadingSynthBaselinesWithoutMemoryFails) {
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	std::string json =
+	    std::string(R"({"presetPatchedParams":{")") + params::paramKeyForFile(Kind::PATCHED, p) + R"(":123}})";
+	for (bool memory : {false, true}) {
+		LinkedSound sound;
+		// The reader takes the bytes as unsigned.
+		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+		JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+		CHECK(reader.match('{'));
+		char const* tag = reader.readNextTagOrAttributeName();
+		if (!memory) {
+			parameter_test::failAllocationsAfter(0, 1);
+		}
+		Error error = sound.readPresetValuesTag(reader, tag);
+		parameter_test::resetAllocator();
+		CHECK(error == (memory ? Error::NONE : Error::INSUFFICIENT_RAM));
+		CHECK_EQUAL(memory ? 123 : 0, sound.getPresetValue(Kind::PATCHED, p));
+	}
 }
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

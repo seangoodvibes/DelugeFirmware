@@ -99,6 +99,12 @@ Output* ParamCollection::getLinkedOutput(ModelStackWithParamId const* modelStack
 	return getLinkedOutput(modelStack, modelStack->paramCollection->getParamKind(), modelStack->paramId);
 }
 
+bool ParamCollection::setRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length,
+                                     int32_t value) {
+	modelStack->autoParam->setValueForRegion(pos, length, value, modelStack);
+	return modelStack->paramCollection->getAutoParamFromId(modelStack, false)->autoParam != nullptr;
+}
+
 int32_t ParamCollection::getValueForControl(ModelStackWithParamId const* modelStack) {
 	return getValueForControl(modelStack->paramId, modelStack);
 }

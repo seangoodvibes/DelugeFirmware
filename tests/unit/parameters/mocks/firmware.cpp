@@ -82,7 +82,10 @@ bool PlaybackHandler::isCurrentlyRecording() {
 	unexpectedService();
 }
 uint32_t PlaybackHandler::getTimePerInternalTick() {
-	unexpectedService();
+	if (parameter_test::time_per_internal_tick == 0) {
+		unexpectedService();
+	}
+	return parameter_test::time_per_internal_tick;
 }
 uint32_t PlaybackHandler::getTimePerInternalTickInverse(bool /*unused*/) {
 	unexpectedService();
@@ -99,6 +102,8 @@ void Sound::notifyValueChangeViaLPF(int32_t /*unused*/, bool /*unused*/,
 }
 namespace parameter_test {
 int32_t patching_recalculations = 0;
+uint32_t time_per_internal_tick = 0;
+bool clips_active = false;
 } // namespace parameter_test
 // Rendering isn't run, so a sound only counts its patching recalculations.
 void Sound::recalculatePatchingToParam(uint8_t /*unused*/, ParamManagerForTimeline* /*unused*/) {

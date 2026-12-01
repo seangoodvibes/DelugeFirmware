@@ -72,7 +72,8 @@ Changing a clip scalar shifts its entire curve without rewriting the nodes.
 Interpolation operates on those offsets and clamps only the resolved audible
 value, so a shifted ramp keeps progressing even beyond a parameter limit.
 Unbound temporary parameters and clipboard nodes use a zero reference to retain the existing absolute-value paste
-behavior across different parameter types. Append and stolen-node operations
+behavior across different parameter types. Clipboard nodes hold whole values, unclamped, so a pasted curve past a
+parameter's range keeps its shape. Append and stolen-node operations
 translate between source and destination references to preserve their sound.
 
 
@@ -262,12 +263,17 @@ MIDI CC a clip lacks before changing any baseline, so running out of memory chan
 A preset holds, and records as the baseline, the strength rendering plays, so a layered
 value beyond the playable range is saved at the limit. A route controlling the depth of a
 route saved without strength loads as nothing, so the save records it at zero. A route the save
-creates in another clip takes the polarity the saved clip has it with. A CC the saved clip lacks
+creates in another clip takes the polarity written to the file, which the save records with its strength. A CC the saved clip lacks
 is saved at its baseline, and clips lacking it gain it too. A MIDI preset or song whose CC
-baselines can't be held fails to load. A song keeps a route controlling the depth of a route a
-clip lost, e.g. to a linked clear, under a primary route at zero, so its automation survives.
+baselines can't be held fails to load, as does a song whose synth baselines can't be. A song keeps a route
+controlling the depth of a route a clip lost, e.g. to a linked clear, under that route marked `absent`, which
+loads as no route and takes no cable, so its automation survives. A preset, which would load such a route as
+nothing, doesn't write it. Writing a region over the whole loop, or recording into a loop shorter
+than the recorder's clearing window, deletes automation then sets the value, and notifies once the value is in
+place, so a route left without effect isn't deleted with another cable moved under the value. The automation
+editor writes each pad's region once, then looks the route up again, as the write can delete it.
 Song saving does not change the song baseline. Preset saving temporarily records
-the exact values serialized (12 bytes per entry on ARM plus array capacity), then
+the exact values serialized (16 bytes per entry on ARM, holding a route's polarity, plus array capacity), then
 releases that snapshot. This prevents automation advancing during SD IO from
 changing the new baseline. Entries are keyed by collection address and parameter ID,
 not by the parameter's own address, because file IO runs the audio and MIDI routines,
@@ -457,7 +463,11 @@ edit, which creates it in every clip once all of them have room. With Track Link
 creates on its own, e.g. for an automation lane, follows the shared strength. A learned MIDI knob
 sent its current position recalls a route's full shared strength in every clip lacking it,
 whichever clip receives it. Creating a route without memory to rebuild a clip's patching keeps the
-patching the clip had and fails the edit. A linked MIDI CC edit makes room for the CC in every clip
+patching the clip had and fails the edit. A `PatchingReservation` allocates, before anything changes, the
+destination tables of every patch cable set a linked edit, a recall, undo or a preset save will add routes
+to or delete routes from (about 800 bytes each, held until the operation ends), so rebuilding none can fail
+midway. A reserved set rebuilds into the same full-size tables, shortened to fit when the reservation ends.
+Deleting a cable without memory to rebuild the patching keeps it, playing nothing if it has no effect. A linked MIDI CC edit makes room for the CC in every clip
 before creating it in any. A linked MIDI CC edit is recorded for undo only once
 every clip has the CC, so one without memory for it leaves the redo history. Setting an unchanged shared
 value still creates the route or MIDI CC in clips which lack it.

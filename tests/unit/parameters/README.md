@@ -34,12 +34,16 @@ tests. No parameter, manager or collection algorithm is copied into the tests.
   a clip lacks; that undo leaves no empty routes in backups; that each undo and redo restores the
   polarities its deletion left; and that a control of a route its clip lacks leaves it to the
   linked edit. The clips, output, actions and consequences are the production classes, as are the
-  sound's shared values in `mod_controllable_audio_presets.cpp`. The sound's audio processing uses
+  sound's shared values and the reading of a song's baselines in `mod_controllable_audio_presets.cpp`. The sound's audio processing uses
   NEON, which CI's x86 host lacks, and `song.cpp`, `instrument_clip.cpp`, `note_row.cpp`, `kit.cpp`
   and `sound_drum.cpp` don't build for a 64-bit host either, so `mocks/track_link_firmware.cpp`
   gives the song and sound only their members' defaults, and kit rows and note rows aren't covered. `mocks/firmware_services.cpp` stands in for
   the UI, playback, MIDI and file services those classes reach: the few the tests reach answer as
-  with no UI shown and nothing playing, and every other one fails if called.
+  with no UI shown and nothing playing, and every other one fails if called. A test recording
+  automation live sets the playback clock's tick and has the song play its clips
+  (`mocks/sound_services.h`) for the length of the recording. The automation editor itself isn't
+  built; its region writes go through the production `ParamCollection::setRegionValue()`, which
+  the tests call as the editor does.
   `mocks/ui_objects.cpp` gives the UI, session and MIDI follow objects, which the logger compares
   by address, placeholders nothing reads.
 - `parameter_io_tests.cpp` compiles the production JSON/XML deserializers and shared
@@ -92,7 +96,7 @@ a depth route of a route without strength at zero; `param.cpp` supplies paramete
 `mocks/firmware.cpp` names each source by its number, which reads back as the same source, as
 source names are in `util/functions.cpp`, which needs the firmware's file system and display. A
 song's route controlling the depth of a missing route is written and read back through the
-production JSON writer and reader. Bound-data tests round-trip relative data through the production cloning
+production JSON writer and reader, with every other cable slot used too. Bound-data tests round-trip relative data through the production cloning
 algorithm with independently bound scalars. MIDI tests exercise real entry/vector
 loading and relocation, and the control tests also check a real PatchCable.
 The production JSON writer writes MIDI CCs, keeping its bytes instead of a file, and the

@@ -122,7 +122,10 @@ void AutoParam::setValueForLiveInput(int32_t value, ModelStackWithAutoParam cons
 			// If the Clip is too short to meaningfully record anything / not cause an error
 			int32_t effectiveLength = modelStack->getLoopLength();
 			if (ticksToClear >= effectiveLength) {
-				deleteAutomation(nullptr, modelStack);
+				// Notified once the value is in place, at getOut: notifying now could delete a patch cable left with
+				// no effect, moving another cable into this one's place.
+				automationChanged = isAutomated();
+				deleteAutomation(nullptr, modelStack, false);
 				goto getOut;
 			}
 
@@ -2128,9 +2131,11 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 
 	// Make sure that automation data before the paste region starts and after it ends aligns with what we're about to
 	// put there
-	// The offset a pasted node gets, to compare with the whole offset at each edge.
+	// The offset a pasted node gets, to compare with the whole offset at each edge. The clipboard holds whole values,
+	// so a curve past the parameter's range keeps its shape.
 	auto pasted_offset = [&](const ParamNode& node) {
-		return int64_t{static_cast<int32_t>(isPatchCable ? node.offset >> 1 : node.offset)} - getNodeBase();
+		int64_t value = node.offset;
+		return (isPatchCable ? value >> 1 : value) - getNodeBase();
 	};
 	if (!overwrittingEntireRegion) {
 		// The copied parameter automation always has a node at t=0, if that doesn't match the existing content we need
@@ -2212,7 +2217,7 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 			return;
 		}
 
-		setNodeValue(nodeDest, static_cast<int32_t>(isPatchCable ? nodeSource->offset >> 1 : nodeSource->offset));
+		nodeDest->offset = pasted_offset(*nodeSource);
 		nodeDest->interpolated = nodeSource->interpolated;
 
 		minPos = newPos + 1;
@@ -2267,11 +2272,11 @@ void AutoParam::copy(int32_t startPos, int32_t endPos, CopiedParamAutomation* co
 		if (insertingExtraNodeAtStart) {
 			ParamNode* newNode = &copiedParamAutomation->nodes[n];
 			newNode->pos = 0;
-			newNode->offset = getValueAtPos(startPos, modelStack);
+			newNode->offset = int64_t{getNodeBase()} + getOffsetAtPos(startPos, modelStack);
 			newNode->interpolated = false;
 
 			if (isPatchCable) {
-				newNode->offset = lshiftAndSaturate<1>(static_cast<int32_t>(newNode->offset));
+				newNode->offset = int64_t{newNode->offset} * 2;
 			}
 
 			n++;
@@ -2285,11 +2290,12 @@ void AutoParam::copy(int32_t startPos, int32_t endPos, CopiedParamAutomation* co
 			ParamNode* newNode = &copiedParamAutomation->nodes[n];
 
 			*newNode = *nodeToCopy;
-			newNode->offset = getNodeValue(nodeToCopy);
+			// The whole value, unclamped, so pasting keeps the curve's shape past the parameter's range.
+			newNode->offset = int64_t{getNodeBase()} + nodeToCopy->offset;
 			newNode->pos -= startPos;
 
 			if (isPatchCable) {
-				newNode->offset = lshiftAndSaturate<1>(static_cast<int32_t>(newNode->offset));
+				newNode->offset = int64_t{newNode->offset} * 2;
 			}
 
 			readingNodeI++;

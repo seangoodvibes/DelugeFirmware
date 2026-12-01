@@ -23,9 +23,16 @@
 #include "model/note/note_row.h"
 #include "model/song/clip_iterators.h"
 #include "model/song/song.h"
+#include "modulation/params/param.h"
+#include "modulation/params/param_descriptor.h"
 #include "modulation/params/param_set.h"
 #include "modulation/patch/patch_cable_set.h"
+#include "storage/parameter_value_io.h"
+#include "storage/storage_manager.h"
+#include "util/functions.h"
+#include <array>
 #include <bitset>
+#include <cstring>
 
 namespace params = deluge::modulation::params;
 
@@ -103,6 +110,56 @@ PLACE_SDRAM_TEXT void bindFixedPresets(ParamSet* set, int32_t* baseline, std::bi
 		parameterBaselinesChanged();
 	}
 	set->bindPresetValues(baseline);
+}
+
+template <size_t N>
+void readPresetParams(Deserializer& reader, const char* tag, params::Kind kind, std::array<int32_t, N>* values,
+                      std::bitset<N>* known) {
+	params::ParamType first = kind == params::Kind::PATCHED ? 0 : params::UNPATCHED_START;
+	if (known != nullptr) {
+		known->reset();
+	}
+	readNamedParameterObject(reader, tag, [&](char const* name, Deserializer& value) {
+		params::ParamType id = params::fileKeyToParam(kind, name);
+		auto p = static_cast<size_t>(id - first);
+		if (known != nullptr && id != util::to_underlying(params::GLOBAL_NONE) && id >= first && p < N) {
+			(*values)[p] = value.readTagOrAttributeValueInt();
+			known->set(p);
+		}
+	});
+}
+
+// The route a name from patchRouteKey() names, or 0, which names none.
+uint32_t patchRouteFromKey(char const* name) {
+	std::array<char, 80> key{};
+	size_t length = strlen(name);
+	if (length >= key.size()) {
+		return 0;
+	}
+	memcpy(key.data(), name, length);
+	std::array<char*, 3> parts{key.data(), nullptr, nullptr};
+	size_t num_parts = 1;
+	for (size_t i = 0; i < length; ++i) {
+		if (key[i] == '.') {
+			if (num_parts == parts.size()) {
+				return 0;
+			}
+			key[i] = 0;
+			parts[num_parts++] = &key[i + 1];
+		}
+	}
+	if (num_parts < 2) {
+		return 0;
+	}
+	params::ParamType param = params::fileStringToParam(params::Kind::UNPATCHED_SOUND, parts[0], true);
+	ParamDescriptor route{};
+	if (num_parts == 2) {
+		route.setToHaveParamAndSource(param, stringToSource(parts[1]));
+	}
+	else {
+		route.setToHaveParamAndTwoSources(param, stringToSource(parts[1]), stringToSource(parts[2]));
+	}
+	return PatchCableSet::isValidParamId(route.data) ? route.data : 0;
 }
 } // namespace
 
@@ -227,4 +284,46 @@ PLACE_SDRAM_TEXT int32_t* ModControllableAudio::reuseZeroPresetPatchCable(Song* 
 		detach(backup->paramManager);
 	}
 	return presets_->patchCables.reuseZeroEntry(id);
+}
+
+PLACE_SDRAM_TEXT void ModControllableAudio::readPresetPatchCables(Deserializer& reader, PresetValues* presets) {
+	if (presets != nullptr) {
+		presets->patchCables.count = 0;
+	}
+	// A route the preset doesn't have has no baseline, which reads as zero.
+	readNamedParameterObject(reader, "presetPatchCables", [&](char const* name, Deserializer& value) {
+		uint32_t id = patchRouteFromKey(name);
+		if (presets != nullptr && id != 0 && presets->patchCables.count < kMaxNumPatchCables) {
+			presets->patchCables.entries.at(presets->patchCables.count++) = {
+			    .id = id, .value = value.readTagOrAttributeValueInt()};
+		}
+	});
+	if (presets != nullptr) {
+		presets->hasPatchCables = true;
+	}
+}
+
+PLACE_SDRAM_TEXT Error ModControllableAudio::readPresetValuesTag(Deserializer& reader, char const* tagName) {
+	bool cables = strcmp(tagName, "presetPatchCables") == 0;
+	bool patched = strcmp(tagName, "presetPatchedParams") == 0;
+	if (!cables && !patched && strcmp(tagName, "presetUnpatchedParams") != 0) {
+		return Error::RESULT_TAG_UNUSED;
+	}
+	PresetValues* presets = ensurePresets();
+	if (cables) {
+		readPresetPatchCables(reader, presets);
+	}
+	else if (patched) {
+		readPresetParams(reader, "presetPatchedParams", params::Kind::PATCHED,
+		                 presets != nullptr ? &presets->patched : nullptr,
+		                 presets != nullptr ? &presets->patchedKnown : nullptr);
+	}
+	else {
+		readPresetParams(reader, "presetUnpatchedParams", unpatchedParamKind_,
+		                 presets != nullptr ? &presets->unpatched : nullptr,
+		                 presets != nullptr ? &presets->unpatchedKnown : nullptr);
+	}
+	parameterBaselinesChanged();
+	// Loading without the baselines would lose them, so the load fails.
+	return presets != nullptr ? Error::NONE : Error::INSUFFICIENT_RAM;
 }

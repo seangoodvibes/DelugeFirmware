@@ -36,7 +36,9 @@
 #include "util/algorithm/quick_sorter.h"
 #include "util/d_stringbuf.h"
 #include "util/misc.h"
+#include <algorithm>
 #include <array>
+#include <span>
 #include <string.h>
 
 namespace params = deluge::modulation::params;
@@ -186,10 +188,93 @@ bool allocateDestinations(std::array<Destination*, 2>& tables) {
 }
 } // namespace
 
+PatchingReservation::PatchingReservation() : previous_(active) {
+	active = this;
+}
+
+PatchingReservation::~PatchingReservation() {
+	for (auto& entry : std::span(entries_, count_)) {
+		if (entry.installed) {
+			entry.set->fitReservedDestinations();
+		}
+		else {
+			for (auto* table : entry.tables) {
+				delugeDealloc(table);
+			}
+		}
+	}
+	if (entries_ != nullptr) {
+		delugeDealloc(entries_);
+	}
+	active = previous_;
+}
+
+bool PatchingReservation::add(PatchCableSet* set) {
+	if (find(set) != nullptr) {
+		return true;
+	}
+	if (count_ == capacity_) {
+		int32_t capacity = std::max(8_i32, capacity_ * 2);
+		auto* grown = static_cast<Entry*>(GeneralMemoryAllocator::get().allocLowSpeed(sizeof(Entry) * capacity));
+		if (grown == nullptr) {
+			return false;
+		}
+		std::copy_n(entries_, count_, grown);
+		if (entries_ != nullptr) {
+			delugeDealloc(entries_);
+		}
+		entries_ = grown;
+		capacity_ = capacity;
+	}
+	std::array<Destination*, 2> tables{};
+	if (!allocateDestinations(tables)) {
+		return false;
+	}
+	entries_[count_++] = {.set = set, .tables = tables, .installed = false};
+	return true;
+}
+
+PatchingReservation::Entry* PatchingReservation::find(const PatchCableSet* set) {
+	for (PatchingReservation* reservation = active; reservation != nullptr; reservation = reservation->previous_) {
+		for (auto& entry : std::span(reservation->entries_, reservation->count_)) {
+			if (entry.set == set) {
+				return &entry;
+			}
+		}
+	}
+	return nullptr;
+}
+
+void PatchCableSet::fitReservedDestinations() {
+	for (auto& table : destinations) {
+		if (table == nullptr) {
+			continue;
+		}
+		int32_t count = 0;
+		while (table[count].sources != 0) {
+			++count;
+		}
+		if (count == 0) {
+			delugeDealloc(table);
+			table = nullptr;
+		}
+		else if (count < kMaxNumPatchCables) {
+			GeneralMemoryAllocator::get().shortenRight(table, sizeof(Destination) * (count + 1));
+		}
+	}
+}
+
 bool PatchCableSet::setupPatching(ModelStackWithParamCollection const* modelStack, bool keepPatchingOnFailure) {
 	std::array<Destination*, 2> tables{};
+	// A reserved set takes its reserved tables, then rebuilds into them in place.
+	PatchingReservation::Entry* reserved = PatchingReservation::find(this);
+	bool in_place = reserved != nullptr && reserved->installed;
+	if (reserved != nullptr && !reserved->installed) {
+		tables = reserved->tables;
+		reserved->installed = true;
+	}
 	// Allocated first, so failing changes nothing; only valid while the usable cables keep their places.
-	if (keepPatchingOnFailure && !allocateDestinations(tables)) {
+	else if (!in_place && keepPatchingOnFailure && !allocateDestinations(tables)) {
 		return false;
 	}
 	// Cables may have been added, moved or removed directly. Ramps are held by cable index.
@@ -199,11 +284,15 @@ bool PatchCableSet::setupPatching(ModelStackWithParamCollection const* modelStac
 		bindPresetValues(presetValues_);
 	}
 
-	// Deallocate any old memory
-	freeDestinationMemory(false);
-
-	if (!keepPatchingOnFailure && !allocateDestinations(tables)) {
-		return false;
+	if (in_place) {
+		tables = {destinations[GLOBALITY_LOCAL], destinations[GLOBALITY_GLOBAL]};
+	}
+	else {
+		// Deallocate any old memory
+		freeDestinationMemory(false);
+		if (reserved == nullptr && !keepPatchingOnFailure && !allocateDestinations(tables)) {
+			return false;
+		}
 	}
 	destinations[GLOBALITY_LOCAL] = tables[GLOBALITY_LOCAL];
 	destinations[GLOBALITY_GLOBAL] = tables[GLOBALITY_GLOBAL];
@@ -305,6 +394,15 @@ goAgainWithoutIncrement:
 	// Finish stuff up, for each globality
 	for (int32_t globality = 0; globality < 2; globality++) {
 
+		// A reserved set keeps its full-size tables, empty or not, until the reservation ends.
+		if (reserved != nullptr) {
+			destinations[globality][numDestinations[globality]].sources = 0;
+			destinations[globality][numDestinations[globality]].destinationParamDescriptor.setToNull();
+			if (numDestinations[globality] == 0) {
+				continue;
+			}
+		}
+
 		// If no Destinations here at all, free memory
 		if (!numDestinations[globality]) {
 			delugeDealloc(destinations[globality]);
@@ -315,7 +413,7 @@ goAgainWithoutIncrement:
 		else {
 
 			// Probably shorten memory, from max size which we allocated
-			if (numDestinations[globality] < kMaxNumPatchCables) {
+			if (reserved == nullptr && numDestinations[globality] < kMaxNumPatchCables) {
 				GeneralMemoryAllocator::get().shortenRight(destinations[globality],
 				                                           sizeof(Destination) * (numDestinations[globality] + 1));
 			}
@@ -548,9 +646,14 @@ PLACE_SDRAM_TEXT void PatchCableSet::deleteRoute(ModelStackWithParamCollection c
 	}
 }
 
-void PatchCableSet::deletePatchCable(ModelStackWithParamCollection const* modelStack, uint8_t c) {
+bool PatchCableSet::deletePatchCable(ModelStackWithParamCollection const* modelStack, uint8_t c) {
 	if (c >= numPatchCables) {
-		return; // Could probably happen. (Still?)
+		return true; // Could probably happen. (Still?)
+	}
+	// Rebuilding the patching finds the deleted cable among the unusable ones, so it mustn't fail midway.
+	PatchingReservation reservation;
+	if (!reservation.add(this)) {
+		return false;
 	}
 	// Ramps are held by cable index.
 	storeHeldRamps();
@@ -570,6 +673,7 @@ void PatchCableSet::deletePatchCable(ModelStackWithParamCollection const* modelS
 		}
 	}
 	numPatchCables--;
+	return true;
 }
 
 bool PatchCableSet::patchCableIsUsable(uint8_t c, ModelStackWithThreeMainThings const* modelStack) {
@@ -953,6 +1057,8 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 			bool has_layered_value = false;
 			Polarity polarity = Polarity::BIPOLAR;
 			bool rangeAdjustable = false;
+			// A song marks a route a clip lacks while routes controlling its depth remain: those load, it doesn't.
+			bool absent = false;
 			while (*(tagName = reader.readNextTagOrAttributeName())) {
 				if (!strcmp(tagName, "source")) {
 					source = stringToSource(reader.readTagOrAttributeValue());
@@ -977,10 +1083,14 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 				else if (!strcmp(tagName, "polarity")) {
 					polarity = stringToPolarity(reader.readTagOrAttributeValue());
 				}
+				else if (strcmp(tagName, "absent") == 0) {
+					absent = reader.readTagOrAttributeValueInt() != 0;
+				}
 				else if (!strcmp(tagName, "depthControlledBy")) {
 					reader.match('[');
+					// A present route needs a cable after the routes controlling its depth.
 					while (reader.match('{') && *(tagName = reader.readNextTagOrAttributeName())
-					       && numPatchCables < kMaxNumPatchCables - 1) {
+					       && numPatchCables < kMaxNumPatchCables - (absent ? 0 : 1)) {
 						if (!strcmp(tagName, "patchCable")) {
 							reader.match('{');
 							PatchSource rangeSource = PatchSource::NONE;
@@ -1032,8 +1142,14 @@ doneWithThisRangeCable:
 				reader.match(']');
 				reader.exitTag();
 			}
-			if (source != PatchSource::NONE && !destinationParamDescriptor.isNull()
-			    && (has_layered_value || tempParam.containsSomething(0))) {
+			if (absent && source != PatchSource::NONE && !destinationParamDescriptor.isNull()) {
+				for (int32_t c = numCablesAtStartOfThing; c < numPatchCables; c++) {
+					patchCables[c].destinationParamDescriptor = destinationParamDescriptor;
+					patchCables[c].destinationParamDescriptor.addSource(source);
+				}
+			}
+			else if (source != PatchSource::NONE && !destinationParamDescriptor.isNull()
+			         && (has_layered_value || tempParam.containsSomething(0))) {
 				// Just make sure this cable is allowed in some capacity
 				// Deactivated because maySourcePatchToParam() is a Sound function, and this probably isn't really
 				// necessary anyway
@@ -1153,13 +1269,14 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 		writer.write("\"");
 		if (!writeAutomation) {
 			PresetSaveValues::record(this, getParamId(route.destination, route.from),
-			                         loads_as_nothing ? 0 : route.amount);
+			                         loads_as_nothing ? 0 : route.amount, route.polarity);
 		}
 	};
 
 	// Writes a route to a parameter, with the routes controlling its depth. A placeholder stands in for a route a
 	// clip lost, e.g. to a linked clear, while routes controlling its depth remain: a song keeps them under a primary
-	// route at zero, which reads back like the missing one, so raising it again restores their automation.
+	// route marked absent, which reads back as none, taking no cable, so recreating the route restores their
+	// automation.
 	auto write_primary = [&](const Route& route, bool placeholder) {
 		writer.writeOpeningTagBeginning("patchCable", true);
 		writer.writeAttribute("source", sourceToString(route.from));
@@ -1167,11 +1284,7 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 		                                                              route.destination.getJustTheParam()));
 		writer.writeAttribute("polarity", polarityToString(route.polarity).data());
 		if (placeholder) {
-			writer.insertCommaIfNeeded();
-			writer.write("\n");
-			writer.printIndents();
-			writer.writeTagNameAndSeperator("amountLayered");
-			writer.write("\"1:00000000\"");
+			writer.writeAttribute("absent", 1);
 		}
 		else {
 			write_amount(route);

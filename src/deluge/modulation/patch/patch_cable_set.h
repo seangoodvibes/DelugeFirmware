@@ -41,6 +41,37 @@ struct Destination {
 	uint8_t endCable;
 };
 
+class PatchCableSet;
+
+// Destination tables reserved ahead for the patch cable sets an operation will add routes to or delete routes from,
+// so rebuilding their patching can't fail midway for memory. While it lives, a reserved set rebuilds into one pair of
+// full-size tables, which the reservation shortens to fit when it ends.
+class PatchingReservation {
+public:
+	PatchingReservation();
+	~PatchingReservation();
+	PatchingReservation(const PatchingReservation&) = delete;
+	PatchingReservation& operator=(const PatchingReservation&) = delete;
+	PatchingReservation(PatchingReservation&&) = delete;
+	PatchingReservation& operator=(PatchingReservation&&) = delete;
+	// False without memory for the set's tables. A set an enclosing reservation holds needs nothing more.
+	bool add(PatchCableSet* set);
+
+private:
+	friend class PatchCableSet;
+	struct Entry {
+		PatchCableSet* set;
+		std::array<Destination*, 2> tables;
+		bool installed;
+	};
+	static Entry* find(const PatchCableSet* set);
+	Entry* entries_{nullptr};
+	int32_t count_{0};
+	int32_t capacity_{0};
+	PatchingReservation* previous_;
+	inline static PatchingReservation* active = nullptr;
+};
+
 class PatchCableSet final : public ParamCollection {
 public:
 	PatchCableSet(ParamCollectionSummary* summary);
@@ -51,13 +82,15 @@ public:
 	int32_t getValueForControl(int32_t paramId, ModelStackWithThreeMainThings const* modelStack) override;
 	void bindPresetValues(const PatchCablePresetValues* values);
 	void detachPresetSlot(const int32_t* slot);
-	// False without memory, leaving no patching, or, if keepPatchingOnFailure, the patching as it was.
+	// False without memory, leaving no patching, or, if keepPatchingOnFailure, the patching as it was. A set a
+	// PatchingReservation holds can't fail.
 	bool setupPatching(ModelStackWithParamCollection const* modelStack, bool keepPatchingOnFailure = false);
 	bool doesDestinationDescriptorHaveAnyCables(ParamDescriptor destinationParamDescriptor);
 	uint8_t getPatchCableIndex(PatchSource from, ParamDescriptor destinationParamDescriptor,
 	                           ModelStackWithParamCollection const* modelStack = nullptr,
 	                           bool createIfNotFound = false);
-	void deletePatchCable(ModelStackWithParamCollection const* modelStack, uint8_t c);
+	// False without memory to rebuild the patching, leaving the cable and the patching as they were.
+	bool deletePatchCable(ModelStackWithParamCollection const* modelStack, uint8_t c);
 	// Delete a route and recalculate patching to its destination, for undoing the route's creation.
 	void deleteRoute(ModelStackWithParamCollection const* modelStack, int32_t paramId);
 	bool patchCableIsUsable(uint8_t c, ModelStackWithThreeMainThings const* modelStack);
@@ -157,4 +190,7 @@ private:
 	void swapCables(int32_t c1, int32_t c2);
 	void storeHeldRamps();
 	void freeDestinationMemory(bool destructing);
+	// Shortens tables a reservation held at full size to fit the destinations, freeing empty ones.
+	void fitReservedDestinations();
+	friend class PatchingReservation;
 };
