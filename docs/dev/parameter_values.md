@@ -616,9 +616,13 @@ firmware, these boundaries do not defend against deliberate `const_cast` or
 
 ## Deferred issues
 
-These were found in review and deliberately left for later. Neither is made worse by the parameter layers.
+These were found in review, or while testing this work, and deliberately left for later.
 
-### Rebuilding every clip's patching without memory
+### Behaviour firmware before the parameter layers already has
+
+The parameter layers don't make these worse.
+
+#### Rebuilding every clip's patching without memory
 
 The DX7 and sample templates, and changing a synth's mode, rebuild the patching of every clip sharing the sound
 (`setupPatchingForAllParamManagers()`), as their filter modes decide which cables are usable. Each rebuild frees the
@@ -635,7 +639,66 @@ and `ForDrum()`'s traversal with a reserving pass, before the template or mode c
 it holds a full-size table pair for every clip of the sound at once, up to about 40 KB of fast memory with 50 clips,
 and refuses the template when that isn't available.
 
-### Patch cables shared by a track's clips
+#### Older songs losing automation without memory
+
+Reading a legacy (pre-layered) parameter's curve discards the reader's allocation failure (`ParamSet::readParam()`),
+so a song whose nodes can't all be held loads with the curve shortened or gone and reports success. Saving it then
+makes the loss permanent. The layered readers return the error, failing the load instead.
+
+#### Duplicating a clip without memory
+
+`ParamSet::beenCloned()` ignores each parameter's failure to copy its curve, so a clip duplicated without memory for a
+curve's nodes silently has that parameter unautomated, while the duplication reports success.
+
+#### Copying part of a ramp
+
+Copying a region whose end falls between two nodes keeps the nodes inside it, plus one at its start when none is there
+(`AutoParam::copy()`), but none at its end. Pasting a copy of part of a ramp therefore holds the last copied node's
+value to the end of the region instead of ramping on to the value the curve had there.
+
+#### Pasting automation
+
+- A node a paste inserts before the region, to keep what played there, takes the value at the region's first tick
+  rather than the value at its own tick. For patch cables this was hidden on main by comparing a cable's destination
+  value with the clipboard's doubled cable value.
+- A paste deletes the nodes in the region before inserting the copied ones, so one without memory for them leaves the
+  region empty.
+- An empty paste clears the redo history, as it creates its action before finding nothing to paste.
+
+#### MIDI ramps stopping one CC value short
+
+A MIDI clip decides whether a CC's value changed enough to send by truncating both values to seven bits
+(`MIDIInstrument::valueChangedEnoughToMatter()`), while sending rounds. Two values the detector sees as equal can send
+as different CC values, so a ramp's final step can be suppressed, leaving the external synth one value short until the
+next change. Comparing with the sender's conversion would fix it.
+
+#### JSON song files
+
+Release firmware loads `.Json` song files but never writes them (`writeJsonFlag` is false), so these need hand-made or
+development files:
+
+- A song reloaded from JSON drops its clips, for reasons unrelated to parameters.
+- MIDI CC parameters read from JSON don't open their object (`match('{')`). A fix is on the unpushed local branch
+  `json-midi-loader` (`d9ff04e9bc`).
+- `JsonDeserializer` ends a value at any quote and doesn't handle escapes, and a value which ends early consumes its
+  closing quote without marking the value read, so a malformed value can skip the next parameter.
+- `JsonSerializer::writeAttributeHexBytes()` writes its key unquoted.
+
+#### Undo after saving a song
+
+In testing on the emulator, undo did nothing after the song had been saved between the edit and the undo, for any kind
+of edit, on firmware without the parameter layers too. The cause wasn't investigated.
+
+#### Automation view during recording
+
+While recording automation, nodes the playhead records over after the last knob turn (`AutoParam::processCurrentPos()`)
+aren't shown until the grid next redraws, e.g. when record is pressed, so the shape appears to change then. A fix
+would flag such writes for the parameter shown, and have the automation view's 25 ms timer redraw the pads when
+flagged, at most one grid redraw per 25 ms while recording.
+
+### Design choices put off
+
+#### Patch cables shared by a track's clips
 
 Each clip, and each kit row of a clip, owns its own `PatchCableSet` of up to 32 routes, so clips sharing a sound can
 have different routes. Most of the edge cases Track Link handles come from that: creating a linked route in every clip
@@ -648,3 +711,16 @@ differing routes merged on load, possibly past the 32-route limit, which would t
 clip. Each clip would still need its own patching tables, skipping routes at zero in that clip, so launching a clip
 doesn't allocate on the audio path. A smaller step would keep each clip's set but always give every clip of a sound
 the same routes, as linked edits already do, so unlinked edits change only values.
+
+#### Where baselines are saved
+
+An output's baselines are saved once, on the instrument or sound (`presetPatchedParams`, `presetUnpatchedParams`,
+`presetPatchCables` and `presetMidiValues`), as decimal values, separately from each clip's layered strings. Putting
+the baseline into the clip strings would repeat it in every clip and need a rule for which clip's copy wins on load;
+writing it in the same `1:` hex form as clip values is possible. Left as it is for now.
+
+#### Earliest compatible firmware
+
+Layered songs record `earliestCompatibleFirmware="c1.4.0"`, so community firmware before 1.4.0 refuses them.
+Development builds of 1.4.0 from before the layered format can't be told apart and would try to load them; that's
+accepted.
