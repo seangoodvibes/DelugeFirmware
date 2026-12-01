@@ -73,7 +73,8 @@ Interpolation operates on those offsets and clamps only the resolved audible
 value, so a shifted ramp keeps progressing even beyond a parameter limit.
 Unbound temporary parameters and clipboard nodes use a zero reference to retain the existing absolute-value paste
 behavior across different parameter types. Clipboard nodes hold whole values, unclamped, so a pasted curve past a
-parameter's range keeps its shape. Append and stolen-node operations
+parameter's range keeps its shape. Pasting over every node keeps the curve's current value, which lives with
+the nodes. Append and stolen-node operations
 translate between source and destination references to preserve their sound.
 
 
@@ -271,7 +272,8 @@ loads as no route and takes no cable, so its automation survives. A preset, whic
 nothing, doesn't write it. Writing a region over the whole loop, or recording into a loop shorter
 than the recorder's clearing window, deletes automation then sets the value, and notifies once the value is in
 place, so a route left without effect isn't deleted with another cable moved under the value. The automation
-editor writes each pad's region once, then looks the route up again, as the write can delete it.
+editor writes each pad's region once, then looks the route up again, as the write can delete it. The nodes it
+re-creates either side of an edited pad keep their whole values, which may lie past the parameter's range.
 Song saving does not change the song baseline. Preset saving temporarily records
 the exact values serialized (16 bytes per entry on ARM, holding a route's polarity, plus array capacity), then
 releases that snapshot. This prevents automation advancing during SD IO from
@@ -467,7 +469,9 @@ patching the clip had and fails the edit. A `PatchingReservation` allocates, bef
 destination tables of every patch cable set a linked edit, a recall, undo or a preset save will add routes
 to or delete routes from (about 800 bytes each, held until the operation ends), so rebuilding none can fail
 midway. A reserved set rebuilds into the same full-size tables, shortened to fit when the reservation ends.
-Deleting a cable without memory to rebuild the patching keeps it, playing nothing if it has no effect. A linked MIDI CC edit makes room for the CC in every clip
+Deleting a cable without memory to rebuild the patching keeps it, playing nothing if it has no effect. A sound
+template reserves its cables' patching before changing anything, so its deletions can't fail. Undo reserves for
+every clip its edits give a route to or take one from, failing before any change without the memory. A linked MIDI CC edit makes room for the CC in every clip
 before creating it in any. A linked MIDI CC edit is recorded for undo only once
 every clip has the CC, so one without memory for it leaves the redo history. Setting an unchanged shared
 value still creates the route or MIDI CC in clips which lack it.

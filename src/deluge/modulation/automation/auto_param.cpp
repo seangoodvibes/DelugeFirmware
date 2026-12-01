@@ -1153,6 +1153,19 @@ void AutoParam::deleteNodesWithinRegion(ModelStackWithAutoParam const* modelStac
 	modelStack->paramCollection->notifyParamModifiedInSomeWay(modelStack, old_value, true, true, isAutomated());
 }
 
+void AutoParam::holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWithAutoParam const* modelStack) {
+	int64_t offset = getOffsetAtPos(pos, modelStack);
+	setValueForRegion(pos, length, resolveOffset(offset), modelStack);
+	// A write over the whole loop leaves no nodes, and can delete a route.
+	if (length >= static_cast<uint32_t>(modelStack->getLoopLength())) {
+		return;
+	}
+	int32_t i = nodes.search(static_cast<int32_t>(pos), GREATER_OR_EQUAL);
+	if (i < nodes.getNumElements() && nodes.getElement(i)->pos == static_cast<int32_t>(pos)) {
+		nodes.getElement(i)->offset = offset;
+	}
+}
+
 void AutoParam::setValueForRegion(uint32_t pos, uint32_t length, int32_t value,
                                   ModelStackWithAutoParam const* modelStack, ActionType actionType) {
 
@@ -2116,6 +2129,11 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 		return;
 	}
 
+	// The current automation value lives with the nodes, so deleting them all frees it. Kept, as the value held
+	// between evaluations of the curve.
+	bool held_with_nodes = automatedBefore && hasClipValueBinding();
+	int64_t held_curve_value = held_with_nodes ? getCurveValue() : 0;
+
 	// Save the current value at the start and end of the region w'ere pasting in to, before we start messing with it.
 	// Nodes which keep them hold their whole offsets, which clamped values could lose.
 	int64_t start_offset = getOffsetAtPos(startPos, modelStack);
@@ -2224,6 +2242,9 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 	}
 
 	// TODO: should the current value instantly change if we're playing?
+	if (held_with_nodes && isAutomated()) {
+		setCurveValue(held_curve_value);
+	}
 
 	nodes.testSequentiality("E440");
 

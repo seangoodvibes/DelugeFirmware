@@ -105,6 +105,11 @@ bool ParamCollection::setRegionValue(ModelStackWithAutoParam* modelStack, uint32
 	return modelStack->paramCollection->getAutoParamFromId(modelStack, false)->autoParam != nullptr;
 }
 
+bool ParamCollection::holdRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length) {
+	modelStack->autoParam->holdValueForRegion(pos, length, modelStack);
+	return modelStack->paramCollection->getAutoParamFromId(modelStack, false)->autoParam != nullptr;
+}
+
 int32_t ParamCollection::getValueForControl(ModelStackWithParamId const* modelStack) {
 	return getValueForControl(modelStack->paramId, modelStack);
 }

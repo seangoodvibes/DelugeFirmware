@@ -104,6 +104,7 @@ namespace parameter_test {
 int32_t patching_recalculations = 0;
 uint32_t time_per_internal_tick = 0;
 bool clips_active = false;
+Error displayed_error = Error::NONE;
 } // namespace parameter_test
 // Rendering isn't run, so a sound only counts its patching recalculations.
 void Sound::recalculatePatchingToParam(uint8_t /*unused*/, ParamManagerForTimeline* /*unused*/) {

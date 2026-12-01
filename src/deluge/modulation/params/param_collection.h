@@ -53,6 +53,8 @@ public:
 	// Sets a region of the stack's parameter, then gives the stack the parameter again: a write which leaves a
 	// patch cable or MIDI CC without effect deletes it, which can move another into its place. False if it's gone.
 	static bool setRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length, int32_t value);
+	// As setRegionValue(), setting the region to the parameter's whole value at its start.
+	static bool holdRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length);
 	static bool controlsEditClipValue(ModelStackWithThreeMainThings const* modelStack);
 	// Collections choose which value layer their normal panel controls edit.
 	int32_t getValueForControl(ModelStackWithParamId const* modelStack);

@@ -3158,6 +3158,14 @@ void Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThr
 	using deluge::modulation::EnvelopeFollow;
 	using deluge::modulation::EnvelopeMode;
 
+	// Deleting and adding cables rebuilds the patching. Memory for that first, so the template applies whole or not
+	// at all.
+	PatchingReservation reservation;
+	if (!reservation.add(modelStack->paramManager->getPatchCableSet())) {
+		display->displayError(Error::INSUFFICIENT_RAM);
+		return;
+	}
+
 	// Changing modes, oscillators and cables under sounding notes isn't worth the edge cases - Synth Mode does the same
 	killAllVoices();
 
@@ -3214,7 +3222,10 @@ void Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThr
 	auto deleteCablesIf = [&](auto shouldDelete) {
 		for (int32_t c = 0; c < patchCableSet->numPatchCables;) {
 			if (shouldDelete(patchCableSet->patchCables[c])) {
-				patchCableSet->deletePatchCable(cablesModelStack(), c);
+				// Reserved above, so this can't fail; if it did, the cable would stay and retrying would loop.
+				if (!patchCableSet->deletePatchCable(cablesModelStack(), c)) {
+					return;
+				}
 				c = 0;
 			}
 			else {

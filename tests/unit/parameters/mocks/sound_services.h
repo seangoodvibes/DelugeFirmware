@@ -1,6 +1,7 @@
 #ifndef DELUGE_PARAMETER_TEST_SOUND_SERVICES_H
 #define DELUGE_PARAMETER_TEST_SOUND_SERVICES_H
 
+#include "definitions_cxx.hpp"
 #include <cstdint>
 
 namespace parameter_test {
@@ -11,6 +12,8 @@ extern int32_t patching_recalculations;
 // its clips. Zero and false, outside such a test, make reaching either fail the test.
 extern uint32_t time_per_internal_tick;
 extern bool clips_active;
+// The last error shown, e.g. by the action logger when an undo fails.
+extern Error displayed_error;
 } // namespace parameter_test
 
 #endif // DELUGE_PARAMETER_TEST_SOUND_SERVICES_H

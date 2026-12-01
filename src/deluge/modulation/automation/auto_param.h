@@ -78,6 +78,9 @@ public:
 	                                   int32_t length, bool mayDeleteNodesInLinearRun = true);
 	int32_t processCurrentPos(ModelStackWithAutoParam const* modelStack, bool reversed, bool didPinpong,
 	                          bool mayInterpolate = true, bool mustUpdateValueAtEveryNode = false);
+	// Sets a region to the parameter's value at its start, keeping the whole of it in the region's first node, which
+	// a value clamped to the parameter's range would lose.
+	void holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWithAutoParam const* modelStack);
 	void setValueForRegion(uint32_t pos, uint32_t length, int32_t value, ModelStackWithAutoParam const* modelStack,
 	                       ActionType actionType = ActionType::NOTE_EDIT);
 	// Each returns whether the current value changed. step receives the value before the tick, and

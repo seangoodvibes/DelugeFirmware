@@ -64,7 +64,7 @@ public:
 	void cancelPopup() override { unexpectedService(); }
 	void freezeWithError(char const* /*text*/) override { unexpectedService(); }
 	bool isLayerCurrentlyOnTop(NumericLayer* /*layer*/) override { unexpectedService(); }
-	void displayError(Error /*error*/) override {}
+	void displayError(Error error) override { parameter_test::displayed_error = error; }
 	void removeWorkingAnimation() override { unexpectedService(); }
 	void displayLoadingAnimationText(char const* /*text*/, bool /*delayed*/, bool /*transparent*/) override {
 		unexpectedService();

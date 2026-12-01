@@ -982,9 +982,9 @@ void AutomationEditorLayoutModControllable::setAutomationParameterValue(ModelSta
 
 	// create a node to the left with the current interpolation status
 	int32_t squareNodeLeftStart = squareStart - kParamNodeWidth;
+	// Each keeps the whole of its value, which may lie past the parameter's range.
 	if (squareNodeLeftStart >= 0) {
-		int32_t currentValue = modelStack->autoParam->getValuePossiblyAtPos(squareNodeLeftStart, modelStack);
-		if (!ParamCollection::setRegionValue(modelStack, squareNodeLeftStart, kParamNodeWidth, currentValue)) {
+		if (!ParamCollection::holdRegionValue(modelStack, squareNodeLeftStart, kParamNodeWidth)) {
 			return;
 		}
 	}
@@ -992,8 +992,7 @@ void AutomationEditorLayoutModControllable::setAutomationParameterValue(ModelSta
 	// create a node to the right with the current interpolation status
 	int32_t squareNodeRightStart = squareStart + kParamNodeWidth;
 	if (squareNodeRightStart < effectiveLength) {
-		int32_t currentValue = modelStack->autoParam->getValuePossiblyAtPos(squareNodeRightStart, modelStack);
-		if (!ParamCollection::setRegionValue(modelStack, squareNodeRightStart, kParamNodeWidth, currentValue)) {
+		if (!ParamCollection::holdRegionValue(modelStack, squareNodeRightStart, kParamNodeWidth)) {
 			return;
 		}
 	}
