@@ -90,7 +90,11 @@ private:
 // don't model note rows.
 class LinkedClip final : public Clip {
 public:
-	explicit LinkedClip(Output* clip_output) : Clip(ClipType::AUDIO) { output = clip_output; }
+	explicit LinkedClip(Output* clip_output) : Clip(ClipType::AUDIO) {
+		output = clip_output;
+		// Clip leaves its length to whatever creates it. The tests read curves over 32 ticks.
+		loopLength = 32;
+	}
 	Error clone(ModelStackWithTimelineCounter* /*modelStack*/, bool /*shouldFlattenReversing*/) const override {
 		unexpected("clone");
 	}
