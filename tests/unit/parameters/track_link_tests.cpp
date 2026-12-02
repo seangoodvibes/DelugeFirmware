@@ -3219,4 +3219,297 @@ TEST(TrackLinkTests, UndoingAClipValueEditWhichDeletedARouteRecreatesIt) {
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 }
 
+// A clip value pushed past the range by a linked edit, with automation lowering it in the repeat recorded into, carries
+// into the next repeat as it plays: the whole value with the automation over it would play at the maximum.
+TEST(TrackLinkTests, AnArrangementRepeatStartsWhereTheLastOneEnded) {
+	LinkedSound owner;
+	ParamManagerForTimeline session;
+	ParamManagerForTimeline first_repeat;
+	ParamManagerForTimeline next_repeat;
+	CHECK(session.setupUnpatched() == Error::NONE);
+	auto* original = session.getUnpatchedParamSet();
+	original->kind = Kind::UNPATCHED_GLOBAL;
+	CHECK(owner.bindPresetValues(&session));
+	constexpr auto volume = params::UNPATCHED_VOLUME;
+	original->getClipValueStorage(volume)->setValue(INT32_MAX);
+	auto* shared = owner.getPresetValueStorage(Kind::UNPATCHED_GLOBAL, volume);
+	CHECK(shared != nullptr);
+	if (shared == nullptr) {
+		return;
+	}
+	*shared = kStrength;
+	parameterBaselinesChanged();
+	CHECK(first_repeat.cloneParamCollectionsFrom(&session, true) == Error::NONE);
+	CHECK(next_repeat.cloneParamCollectionsFrom(&session, true) == Error::NONE);
+	CHECK(owner.bindPresetValues(&first_repeat));
+	CHECK(owner.bindPresetValues(&next_repeat));
+	auto* first = first_repeat.getUnpatchedParamSet();
+	auto* next = next_repeat.getUnpatchedParamSet();
+	CHECK(first->params[volume].setNodeAtPos(8, 0, false) >= 0);
+	CHECK(first->params[volume].setNodeAtPos(16, INT32_MAX - kStrength, false) >= 0);
+	first->params[volume].grabValueFromPos(0, 32);
+	CHECK_EQUAL(INT32_MAX - kStrength, first->params[volume].getCurrentValue());
+	CHECK_FALSE(next->params[volume].isAutomated());
+	next->copyOverridingFrom(first);
+	CHECK_EQUAL(first->params[volume].getCurrentValue(), next->params[volume].getCurrentValue());
+}
+
+namespace {
+// A preset saved with a unipolar route, which clip A then makes bipolar and clip B lacks.
+void saveUnipolarRouteMissingFromB(LinkedWorld& world) {
+	world.addRoute(world.a, kRoute, kStrength);
+	LinkedWorld::setPolarity(world.a.paramManager, kRoute, Polarity::UNIPOLAR);
+	{
+		PresetSaveValues saved;
+		DiscardingJsonSerializer writer;
+		LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(writer, false);
+		CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	}
+	CHECK(world.sound.getPresetPatchCableValues().polarity(kRoute) == Polarity::UNIPOLAR);
+	LinkedWorld::setPolarity(world.a.paramManager, kRoute, Polarity::BIPOLAR);
+	world.deleteRoute(world.b, kRoute);
+	LinkedWorld::forgetUndo();
+}
+// A linked edit of the route's strength from clip A, creating it in B with A's polarity, which the baseline takes.
+void editLinkedStrengthFromA(LinkedWorld& world) {
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	LinkedWorld::cables(world.a.paramManager).setValueFromControl(2 * kStrength, world.stack(memory, world.a, kRoute));
+	CHECK_EQUAL(2 * kStrength, world.linkedValue(kRoute));
+	CHECK(world.sound.getPresetPatchCableValues().polarity(kRoute) == Polarity::BIPOLAR);
+}
+} // namespace
+// Undoing the linked edit gives the baseline back the polarity the preset saved, which a reset recreating the route
+// gives it.
+TEST(TrackLinkTests, UndoingALinkedEditRestoresTheBaselinePolarity) {
+	LinkedWorld world;
+	saveUnipolarRouteMissingFromB(world);
+	editLinkedStrengthFromA(world);
+	LinkedWorld::undo();
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	world.output.trackLink = false;
+	CHECK(resetClip(world, world.b) != nullptr);
+	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == Polarity::UNIPOLAR);
+}
+
+namespace {
+// Collects what is written, calling on_write after each piece, as SD output can service MIDI input mid-write.
+class ObservedXmlWriter final : public XMLSerializer {
+public:
+	std::string bytes;
+	std::function<void()> on_write;
+	void write(const char* output) override {
+		bytes += output;
+		if (on_write) {
+			on_write();
+		}
+	}
+};
+void readSongBaselines(LinkedWorld& world, std::string& xml) {
+	XMLDeserializer reader;
+	reader.fileClusterBuffer = xml.data();
+	reader.fileReadBufferCurrentPos = 0;
+	reader.currentReadBufferEndPos = static_cast<int32_t>(xml.size());
+	for (const auto* tag = reader.readNextTagOrAttributeName(); *tag != 0; tag = reader.readNextTagOrAttributeName()) {
+		CHECK(world.sound.readPresetValuesTag(reader, tag) == Error::NONE);
+	}
+}
+} // namespace
+// A linked edit made while the song's baselines are being written, between the strengths and the polarities, can't
+// pair one route's old strength with its new polarity: both tags write one copy of the table.
+TEST(TrackLinkTests, ASongSaveKeepsEachRoutesStrengthAndPolarityTogether) {
+	std::string xml;
+	{
+		LinkedWorld world;
+		saveUnipolarRouteMissingFromB(world);
+		ObservedXmlWriter writer;
+		bool edited = false;
+		writer.on_write = [&] {
+			if (!edited && writer.bytes.contains("presetPatchCablePolarities")) {
+				edited = true;
+				editLinkedStrengthFromA(world);
+			}
+		};
+		world.sound.writePresetValuesToFile(writer);
+		CHECK(edited);
+		xml = writer.bytes;
+	}
+	LinkedWorld after;
+	readSongBaselines(after, xml);
+	const auto strength = after.linkedValue(kRoute);
+	const auto polarity = after.sound.getPresetPatchCableValues().polarity(kRoute);
+	CHECK(polarity.has_value());
+	CHECK(strength == kStrength || strength == 2 * kStrength);
+	LONGS_EQUAL(static_cast<int>(strength == kStrength ? Polarity::UNIPOLAR : Polarity::BIPOLAR),
+	            static_cast<int>(polarity.value_or(Polarity::BIPOLAR)));
+}
+
+// Turning an unlinked route with a zero baseline down to zero deletes it. Undo recreates it with the polarity it had,
+// not its source's default.
+TEST(TrackLinkTests, UndoingAnEditWhichDeletedARouteRestoresItsPolarity) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.addRoute(world.b, kRoute, kStrength);
+	const auto original = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR
+	                          ? Polarity::UNIPOLAR
+	                          : Polarity::BIPOLAR;
+	LinkedWorld::setPolarity(world.b.paramManager, kRoute, original);
+	LinkedWorld::forgetUndo();
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	LinkedWorld::cables(world.b.paramManager).setValueFromControl(0, world.stack(memory, world.b, kRoute));
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	LinkedWorld::undo();
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK_EQUAL(kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == original);
+}
+
+// A reset which neither deletes nor recreates a route needs no memory to rebuild patching, so with only enough for its
+// undo record it resets a clip with an unchanged route as it does one without.
+TEST(TrackLinkTests, AResetChangingNoRouteNeedsNoPatchingMemory) {
+	for (bool has_route : {false, true}) {
+		LinkedWorld world;
+		if (has_route) {
+			CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		}
+		world.output.trackLink = false;
+		LinkedWorld::forgetUndo();
+		constexpr auto id = params::LOCAL_ENV_0_ATTACK;
+		auto* attack = world.b.paramManager.getPatchedParamSet()->getClipValueStorage(id);
+		const int32_t baseline = attack->getPresetValue();
+		attack->setValue(baseline == 0 ? kStrength : 0);
+		auto* action =
+		    actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED, ActionOrigin::RESET_PARAM_VALUES);
+		CHECK(action != nullptr);
+		if (action == nullptr) {
+			return;
+		}
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.b,
+		                                                             &world.b.paramManager);
+		bool changed = false;
+		parameter_test::failAllocationsAfter(1, 100);
+		const Error result = world.b.paramManager.resetValuesAsAction(stack, *action, changed);
+		parameter_test::resetAllocator();
+		if (result != Error::NONE) {
+			CHECK(result == Error::INSUFFICIENT_RAM);
+			CHECK_FALSE(changed);
+		}
+		CHECK_TEXT(result == Error::NONE, has_route ? "with an unchanged route" : "without a route");
+		CHECK(changed);
+		CHECK_EQUAL(baseline, attack->getValue());
+		if (has_route) {
+			CHECK_EQUAL(kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+		}
+	}
+}
+
+// A song whose route polarities come before their strengths, as an edited or regenerated file can have, reads the
+// same as one in the order the firmware writes.
+TEST(TrackLinkTests, ReorderedBaselineFieldsKeepRoutePolarities) {
+	std::string strengths;
+	std::string polarities;
+	{
+		LinkedWorld world;
+		saveUnipolarRouteMissingFromB(world);
+		ObservedXmlWriter writer;
+		world.sound.writePresetValuesToFile(writer);
+		const auto field = [&](const char* name) {
+			const auto start = writer.bytes.find(std::string("<") + name);
+			CHECK(start != std::string::npos);
+			const auto end = writer.bytes.find("/>", start);
+			CHECK(end != std::string::npos);
+			return writer.bytes.substr(start, end + 2 - start);
+		};
+		strengths = field("presetPatchCables");
+		polarities = field("presetPatchCablePolarities");
+	}
+	for (bool reversed : {false, true}) {
+		LinkedWorld world;
+		std::string xml = reversed ? polarities + strengths : strengths + polarities;
+		readSongBaselines(world, xml);
+		CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+		CHECK_TEXT(world.sound.getPresetPatchCableValues().polarity(kRoute) == Polarity::UNIPOLAR,
+		           reversed ? "polarities first" : "strengths first");
+	}
+}
+
+// A live input, e.g. a learned CC, changes one parameter. Only its own resolved render value changes, so other playing
+// clips, which may be on other tracks, don't resolve all of theirs again.
+TEST(TrackLinkTests, ALiveInputUpdatesOnlyItsOwnResolvedValue) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	static_cast<void>(world.a.paramManager.patchedRenderValues());
+	static_cast<void>(world.b.paramManager.patchedRenderValues());
+	uint32_t version = parameter_value_epoch;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = patchedLane(memory, world, world.a, p);
+	lane->autoParam->setValueForLiveInput(kStrength, lane);
+	CHECK_EQUAL(version, parameter_value_epoch);
+	CHECK_EQUAL(kStrength, world.a.paramManager.patchedRenderValues().get(p));
+	CHECK_EQUAL(kStrength, lane->autoParam->getCurrentValue());
+
+	// An automated parameter's live value overrides its curve, which also changes only its own resolved value.
+	CHECK(lane->autoParam->setNodeAtPos(0, kStrength, false) >= 0);
+	CHECK(lane->autoParam->setNodeAtPos(8, 3 * kStrength, false) >= 0);
+	lane->autoParam->grabValueFromPos(0, 16);
+	static_cast<void>(world.a.paramManager.patchedRenderValues());
+	static_cast<void>(world.b.paramManager.patchedRenderValues());
+	version = parameter_value_epoch;
+	lane->autoParam->setCurrentValueWithNoReversionOrRecording(lane, 2 * kStrength);
+	CHECK_EQUAL(version, parameter_value_epoch);
+	CHECK_EQUAL(2 * kStrength, world.a.paramManager.patchedRenderValues().get(p));
+	CHECK_EQUAL(2 * kStrength, lane->autoParam->getCurrentValue());
+}
+
+// A live input to a route's strength updates only the strength its set resolved for that cable.
+TEST(TrackLinkTests, ALiveInputToARouteUpdatesOnlyItsOwnResolvedStrength) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.addRoute(world.a, kRoute, kStrength);
+	static_cast<void>(world.b.paramManager.patchedRenderValues());
+	auto& cables = LinkedWorld::cables(world.a.paramManager);
+	const int32_t* resolved = cables.resolvedValueSlot(kRoute);
+	CHECK(resolved != nullptr);
+	if (resolved == nullptr) {
+		return;
+	}
+	CHECK_EQUAL(kStrength, cables.patchCables[0].param.getValueForRender());
+	const uint32_t version = parameter_value_epoch;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = routeLane(memory, world, world.a, kRoute);
+	lane->autoParam->setValueForLiveInput(2 * kStrength, lane);
+	CHECK_EQUAL(version, parameter_value_epoch);
+	CHECK_EQUAL(2 * kStrength, *resolved);
+}
+
+// A reset deleting a clip's own route records its value alone, which keeps the route's polarity, so undo brings it back
+// as it was. Only a zero-strength route, which restoring its value would delete again, needs an entry of its own.
+TEST(TrackLinkTests, AResetDeletingARouteRecordsOnlyItsValue) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.addRoute(world.b, kRoute, kStrength);
+	const auto original = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR
+	                          ? Polarity::UNIPOLAR
+	                          : Polarity::BIPOLAR;
+	LinkedWorld::setPolarity(world.b.paramManager, kRoute, original);
+	LinkedWorld::forgetUndo();
+	Action* action = resetClip(world, world.b);
+	CHECK(action != nullptr);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	int32_t entries = 0;
+	for (auto* cons = action != nullptr ? action->firstConsequence : nullptr; cons != nullptr; cons = cons->next) {
+		entries += static_cast<int32_t>(cons->type == Consequence::RESET_PARAM_ENTRY);
+	}
+	CHECK_EQUAL(0, entries);
+	LinkedWorld::undo();
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK_EQUAL(kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == original);
+	LinkedWorld::redo();
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+}
+
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

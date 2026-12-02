@@ -236,7 +236,8 @@ void Action::recordParamChangeDefinitely(ModelStackWithAutoParam const* modelSta
 	}
 }
 
-bool Action::recordClipValueChange(ModelStackWithAutoParam const* modelStack, bool silentForInactiveMidiClips) {
+PLACE_SDRAM_TEXT bool Action::recordClipValueChange(ModelStackWithAutoParam const* modelStack,
+                                                    bool silentForInactiveMidiClips) {
 	// A snapshot of the whole parameter, or its clip value recorded earlier, already restores what this change
 	// replaces.
 	if (containsConsequenceParamChange(modelStack->paramCollection, modelStack->paramId)) {

@@ -19,6 +19,7 @@
 #include "deluge/model/settings/runtime_feature_settings.h"
 #include "gui/views/automation_view.h"
 #include "gui/views/view.h"
+#include "memory/general_memory_allocator.h"
 #include "model/action/action_logger.h"
 #include "model/clip/instrument_clip.h"
 #include "model/instrument/instrument.h"
@@ -40,6 +41,7 @@
 #include "storage/preset_save_values.h"
 #include "storage/storage_manager.h"
 #include "util/functions.h"
+#include <algorithm>
 #include <array>
 #include <cstring>
 
@@ -85,8 +87,7 @@ void verifyRenderValue(const ParamCollectionSummary& summary, int32_t p, int32_t
 #endif
 
 void ParamSet::clipValueChanged(ModelStackWithAutoParam const* modelStack) {
-	modelStack->autoParam->clipValueChangedLocally(renderValues() != nullptr ? resolvedSlot(modelStack->paramId)
-	                                                                         : nullptr);
+	modelStack->autoParam->clipValueChangedLocally(resolvedValueSlot(modelStack->paramId));
 }
 
 void ParamSet::beenCloned(bool copyAutomation, int32_t reverseDirectionWithLength) {
@@ -486,17 +487,34 @@ void ParamSet::notifyPingpongOccurred(ModelStackWithParamCollection* modelStack)
 
 // UnpatchedParamSet --------------------------------------------------------------------------------------------
 
-UnpatchedParamSet::UnpatchedParamSet(ParamCollectionSummary* summary) : ParamSet(sizeof(UnpatchedParamSet), summary) {
+UnpatchedParamSet::UnpatchedParamSet(ParamCollectionSummary* summary, int32_t* separate_resolved)
+    : ParamSet(static_cast<int32_t>(sizeof(UnpatchedParamSet) + (separate_resolved != nullptr ? 0 : kResolvedBytes)),
+               summary),
+      resolved_(separate_resolved), owns_resolved_(separate_resolved != nullptr) {
+	if (!owns_resolved_) {
+		resolved_ = followingResolved();
+	}
+	std::fill_n(resolved_, params_.size(), 0);
 	params = params_.data();
-	setValueStorage(clipValues_.data(), resolvedValues_.data());
+	setValueStorage(clipValues_.data(), resolved_);
 	numParams_ = static_cast<int32_t>(params_.size());
 	topUintToRepParams = (numParams_ - 1) >> 5;
 	bindAutomationValues();
 }
 
+UnpatchedParamSet::~UnpatchedParamSet() {
+	if (owns_resolved_) {
+		delugeDealloc(resolved_);
+	}
+}
+
 void UnpatchedParamSet::beenCloned(bool copyAutomation, int32_t reverseDirectionWithLength) {
+	// A clone sharing a block has its values after it, copied with it. One owning them was given its own block.
+	if (!owns_resolved_) {
+		resolved_ = followingResolved();
+	}
 	params = params_.data();
-	setValueStorage(clipValues_.data(), resolvedValues_.data());
+	setValueStorage(clipValues_.data(), resolved_);
 	numParams_ = static_cast<int32_t>(params_.size());
 	topUintToRepParams = (numParams_ - 1) >> 5;
 	bindAutomationValues();

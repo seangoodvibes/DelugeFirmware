@@ -74,7 +74,12 @@ void AutoParam::copyOverridingFrom(AutoParam* otherParam) {
 	}
 	// The clip value takes the source's whole, with the source's automation over it, so it moves the same way as the
 	// source's with a later baseline change, e.g. when the next repeat lacks the automation recorded into this one.
-	clipValue()->setUnclampedValue(otherParam->getUnclampedClipValue() + offset);
+	// Automation applies over the clip value as it plays, clamped, so where the whole would play differently from the
+	// source, e.g. automation lowering a value pushed past the range, the clamped value with the automation takes over.
+	int64_t whole = otherParam->getUnclampedClipValue() + offset;
+	int64_t playing = int64_t{otherParam->getNodeBase()} + offset;
+	clipValue()->setUnclampedValue(ClipParamValue::resolve(whole) == ClipParamValue::resolve(playing) ? whole
+	                                                                                                  : playing);
 	clearAutomationOffset();
 }
 
@@ -82,9 +87,20 @@ void AutoParam::copyOverridingFrom(AutoParam* otherParam) {
 // automation, or when playback is stopped.
 void AutoParam::setCurrentValueWithNoReversionOrRecording(ModelStackWithAutoParam const* modelStack, int32_t value) {
 	int32_t old_value = getCurrentValue();
-	setCurrentValueBasicForSetup(value);
+	setLiveValue(value, modelStack);
 	bool automatedNow = isAutomated();
 	modelStack->paramCollection->notifyParamModifiedInSomeWay(modelStack, old_value, false, automatedNow, automatedNow);
+}
+
+void AutoParam::setLiveValue(int32_t value, ModelStackWithAutoParam const* modelStack) {
+	ParamCollection* collection = modelStack->paramCollection;
+	if (clipValue() != nullptr && !isAutomated()) {
+		clipValue()->setValueForOwner(value);
+		collection->clipValueChanged(modelStack);
+		return;
+	}
+	ParameterPlaybackScope scope(data(), collection->resolvedValueSlot(modelStack->paramId));
+	setCurrentValueBasicForSetup(value);
 }
 
 // Clip not required, but if you don't supply it, you can't record anything.
@@ -295,7 +311,7 @@ skipThat: {}
 	}
 
 getOut:
-	setCurrentValueBasicForSetup(value);
+	setLiveValue(value, modelStack);
 	bool automatedNow = isAutomated();
 	modelStack->paramCollection->notifyParamModifiedInSomeWay(modelStack, old_value, automationChanged, automatedBefore,
 	                                                          automatedNow);
@@ -2116,7 +2132,7 @@ void AutoParam::shiftValues(int32_t offset) {
 	}
 }
 
-void AutoParam::shiftParamVolumeByDB(float offset) {
+PLACE_SDRAM_TEXT void AutoParam::shiftParamVolumeByDB(float offset) {
 	setCurrentValueBasicForSetup(shiftVolumeByDB(getCurrentValue(), offset));
 
 	for (int32_t i = 0; i < nodes.getNumElements(); i++) {
@@ -2144,8 +2160,9 @@ PLACE_SDRAM_TEXT void AutoParam::swapState(AutoParamState* state, ModelStackWith
 	                                                          automatedNow);
 }
 
-void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, ModelStackWithAutoParam const* modelStack,
-                      CopiedParamAutomation* copiedParamAutomation, bool isPatchCable) {
+PLACE_SDRAM_TEXT void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor,
+                                       ModelStackWithAutoParam const* modelStack,
+                                       CopiedParamAutomation* copiedParamAutomation, bool isPatchCable) {
 
 	bool automatedBefore = isAutomated();
 	int32_t effectiveLength = modelStack->getLoopLength();
@@ -2283,8 +2300,8 @@ void AutoParam::paste(int32_t startPos, int32_t endPos, float scaleFactor, Model
 	                                                          isAutomated());
 }
 
-void AutoParam::copy(int32_t startPos, int32_t endPos, CopiedParamAutomation* copiedParamAutomation, bool isPatchCable,
-                     ModelStackWithAutoParam const* modelStack) {
+PLACE_SDRAM_TEXT void AutoParam::copy(int32_t startPos, int32_t endPos, CopiedParamAutomation* copiedParamAutomation,
+                                      bool isPatchCable, ModelStackWithAutoParam const* modelStack) {
 
 	// And if any of them are in the right zone...
 	int32_t startI = nodes.search(startPos, GREATER_OR_EQUAL);

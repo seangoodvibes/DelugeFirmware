@@ -242,7 +242,12 @@ void PatchCableStrength::writeCurrentValue() {
 	// create it here first.
 	ModelStackWithAutoParam* model_stack_with_param = getModelStack(modelStackMemory, false);
 	bool linked = ParamCollection::getLinkedOutput(model_stack_with_param) != nullptr;
-	if (!linked) {
+	if (linked) {
+		// Turning the route down to zero can have deleted it since the menu opened, so whether the clip has it is
+		// read again: routes the edit creates then take the polarity the menu shows.
+		patch_cable_exists_ = model_stack_with_param->autoParam != nullptr;
+	}
+	else {
 		model_stack_with_param = getModelStack(modelStackMemory, true);
 		if (model_stack_with_param->autoParam == nullptr) {
 			return;

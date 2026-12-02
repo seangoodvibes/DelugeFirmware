@@ -275,7 +275,7 @@ void ActionLogger::recordUnautomatedParamChange(ModelStackWithAutoParam const* m
 	action->recordParamChangeIfNotAlreadySnapshotted(modelStack, false);
 }
 
-void ActionLogger::recordClipValueChange(ModelStackWithAutoParam const* modelStack) {
+PLACE_SDRAM_TEXT void ActionLogger::recordClipValueChange(ModelStackWithAutoParam const* modelStack) {
 	if (!modelStack->paramCollection->shouldRecordUnautomatedParamChange(modelStack)) {
 		return;
 	}
@@ -363,7 +363,7 @@ Action* ActionLogger::recordPerformanceViewPress(FXColumnPress fxPressBefore[kDi
 // Clip resize. You must not call this during the card routine - though I've lost track of the exact reason why not - is
 // it just because we could then be in the middle of executing whichever function accessed the card and we don't know if
 // things will break?
-bool ActionLogger::revert(TimeType time, bool updateVisually, bool doNavigation) {
+PLACE_SDRAM_TEXT bool ActionLogger::revert(TimeType time, bool updateVisually, bool doNavigation) {
 	D_PRINTLN("ActionLogger::revert");
 
 	deleteLastActionIfEmpty();

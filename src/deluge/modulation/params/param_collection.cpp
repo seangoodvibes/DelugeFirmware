@@ -124,8 +124,9 @@ int32_t ParamCollection::getValueForControl(ModelStackWithParamId const* modelSt
 	return getValueForControl(modelStack->paramId, modelStack);
 }
 
-void ParamCollection::setValueFromControl(int32_t value, ModelStackWithParamId const* modelStack, int32_t pos,
-                                          int32_t length, bool mayDeleteNodesInLinearRun) {
+PLACE_SDRAM_TEXT void ParamCollection::setValueFromControl(int32_t value, ModelStackWithParamId const* modelStack,
+                                                           int32_t pos, int32_t length,
+                                                           bool mayDeleteNodesInLinearRun) {
 	using namespace deluge::modulation::params;
 	auto* clip = getClipValueStorage(modelStack->paramId);
 	auto* output = getLinkedOutput(modelStack);

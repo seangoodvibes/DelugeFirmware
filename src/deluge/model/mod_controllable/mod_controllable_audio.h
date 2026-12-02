@@ -35,6 +35,7 @@
 #include "modulation/params/param_set.h"
 #include "modulation/sidechain/sidechain.h"
 #include <bitset>
+#include <optional>
 
 class Clip;
 class Knob;
@@ -61,6 +62,8 @@ public:
 	int32_t* reuseZeroPresetPatchCable(Song* song, uint32_t id);
 	// A preset saved the route with this polarity, which a reset recreating it gives it.
 	void notePresetPatchCablePolarity(uint32_t id, Polarity polarity);
+	// Undo gives the route's baseline back the polarity it had, or none known.
+	void restorePresetPatchCablePolarity(uint32_t id, std::optional<Polarity> polarity);
 	int32_t* getPresetValueStorage(deluge::modulation::params::Kind kind, int32_t id) override;
 	[[nodiscard]] const PatchCablePresetValues& getPresetPatchCableValues() const;
 	[[nodiscard]] int32_t getPresetValue(deluge::modulation::params::Kind kind, int32_t id) const;

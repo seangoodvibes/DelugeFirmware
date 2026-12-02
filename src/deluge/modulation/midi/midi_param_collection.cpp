@@ -418,6 +418,10 @@ void MIDIParamCollection::writeToFile(Serializer& writer) {
     }
 */
 
+void MIDIParamCollection::clipValueChanged(ModelStackWithAutoParam const* modelStack) {
+	modelStack->autoParam->clipValueChangedLocally(nullptr);
+}
+
 ClipParamValue* MIDIParamCollection::getClipValueStorage(int32_t cc) {
 	auto* entry = params.getParamFromCC(cc);
 	return (entry != nullptr) ? &entry->clipValue : nullptr;

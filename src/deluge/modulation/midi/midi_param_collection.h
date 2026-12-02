@@ -91,6 +91,8 @@ public:
 	deluge::modulation::params::Kind getParamKind() override { return deluge::modulation::params::Kind::MIDI; }
 
 	ClipParamValue* getClipValueStorage(int32_t cc) override;
+	// Only the CC's own curve reads its clip value, and the collection holds no resolved render values.
+	void clipValueChanged(ModelStackWithAutoParam const* modelStack) override;
 	using ParamCollection::getValueForControl;
 	int32_t getValueForControl(int32_t cc, ModelStackWithThreeMainThings const* modelStack) override;
 	// Delete a CC's entry and any automation, for undoing the entry's creation.

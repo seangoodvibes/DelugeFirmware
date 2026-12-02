@@ -251,6 +251,8 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
   resolve its render values again.
 - A song saves each route's polarity from the cable whose curve it copies, before writing any of that route, so MIDI
   input run by the write can't pair one cable's polarity with another's strength.
+- A song writes its route baselines' strengths and polarities from one copy of the baseline table, so a linked edit
+  made while it writes can't pair a route's old strength with its new polarity.
 - A route gone by the time it's written, e.g. cleared, is written as a route the clip lost, so the routes
   controlling its depth keep their curves. A depth route gone by then isn't written.
 - A song keeps a route controlling the depth of a route a clip lost, e.g. to a linked clear, under that
@@ -284,7 +286,7 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
 - A route's baseline keeps its polarity too: the polarity of the first clip bound with the route, unless a preset
   save gives it the saved one. A song saves it in a tag of its own, which firmware reading only the strengths skips.
   A route whose polarity a song doesn't name, e.g. one saved before polarities were, takes that of the first clip
-  bound with it.
+  bound with it. A song naming polarities before strengths, as an edited or regenerated file can, reads the same.
 - If a song has no route or CC table, they're taken from the first clip, as for fixed parameters.
 - Older files use their saved instrument or default values as the baseline, or the first associated clip's values
   if no instrument defaults were saved. Loading never rereads a preset file to guess a lost original baseline.
@@ -466,7 +468,7 @@ Emulator A/B/C inspection uses layout offsets compiled from each revision, not a
 | Resolved render value | 4 bytes | One per fixed parameter, and one per patch cable slot |
 | Patch-route baseline | 8 bytes, plus 2 bits | Route ID and strength, and its polarity if known. 32 per audio output or sound drum, with its fixed baselines |
 | Preset-save record entry | 16 bytes | Plus array capacity, only while a preset saves |
-| Clip value undo record (`ConsequenceClipValueChange`) | 64 bytes | An edit or reset of a clip value alone, copying no curve |
+| Clip value undo record (`ConsequenceClipValueChange`) | 64 bytes | An edit or reset of a clip value alone, copying no curve. A route's polarity fits in its padding |
 | Parameter undo snapshot (`ConsequenceParamChange`) | 96 bytes | Plus a copy of the curve, 104 bytes and 12 a node, for an edit of automation |
 | `PatchingReservation` | About 800 bytes per patch cable set | Only until the operation which reserved it ends |
 
@@ -480,6 +482,9 @@ Emulator A/B/C inspection uses layout offsets compiled from each revision, not a
   allocations rather than fragmenting the heap.
 - The collections a `ParamManager` sets up together (unpatched, patched and patch cable sets) share one allocation,
   as they're always moved and freed together. Expression parameters, which come and go separately, have their own.
+- An unpatched set alone, e.g. a kit's, an audio clip's or the song's, keeps its resolved values (172 bytes) in a
+  block of their own. The 920-byte set then stays in the 1 KB size class rather than taking a 2 KB block. One
+  sharing a block with patched parameters keeps them in that block, after the set.
 - Preset arrays and additional firmware code still consume memory. Emulator A/B measurements must include those
   costs as well as heap allocations. Hardware rendering performance needs separate verification before release.
 
@@ -498,8 +503,8 @@ Emulator A/B/C inspection uses layout offsets compiled from each revision, not a
   directly must call `parameterBaselinesChanged()`.
 - A control edit of a clip value is the exception, since only its own parameter reads it.
   `ParamCollection::setValueFromControl` writes it with `setValueForOwner()`, and the collection's
-  `clipValueChanged()` updates just that parameter's curve, held ramp and resolved value. Collections without
-  resolved values announce the change globally instead. Turning a knob therefore doesn't make every curve evaluate
+  `clipValueChanged()` updates just that parameter's curve, held ramp and resolved value, or, in a MIDI CC
+  collection, which holds no resolved values, just the CC's curve. Turning a knob therefore doesn't make every curve evaluate
   and every collection resolve again.
 - Attaching, copying or structurally editing a curve marks its evaluation as unchecked, so an emptied curve reads as
   unautomated.
@@ -521,6 +526,10 @@ the automation summary.
   directly, and the collection playback loops (`processCurrentPos`, `setPlayPos`, `grabValuesFromPos`) hold a
   `ParameterPlaybackScope` naming the parameter they advance and its resolved value, so its changes are written
   there instead of announced.
+- A live input, e.g. MPE, a learned CC or an expression returning to zero, changes one parameter the same way
+  (`AutoParam::setLiveValue()`): an unautomated clip value through `setValueForOwner()` and the collection's
+  `clipValueChanged()`, otherwise within a `ParameterPlaybackScope` naming the parameter's resolved value. So
+  continuous pitch bend doesn't make every playing track's collections resolve again.
 - Any other value change, including one made during a notification from the loop, is announced. Code that changes
   a curve or standalone value must do so through the `AutoParamData` mutators, which announce or record the
   change.
@@ -560,6 +569,296 @@ advances it.
 - The linker script places serialization there, as it does GUI code: any function named `*ToFile` or `*FromFile`,
   or taking a `Serializer` or `Deserializer`. Other such code is marked `PLACE_SDRAM_TEXT`.
 - `PLACE_SDRAM_TEXT` must never be used on code that can run while rendering.
+- Edit and undo code is marked so: the undo records and `ActionLogger::revert()`, automation copy and paste, the
+  route keys of song files, Track Link's records and the sound template checks. Code the playback tick can call
+  stays in internal RAM, e.g. `Action::recordParamChangeDefinitely()` while recording, `trimToLength()` and
+  `setValueForRegion()`.
+
+## Performance compared with main
+
+The whole series, measured at the Track Link commit against `main` at `b6d9dafcdb`, both Release builds from the same
+toolchain.
+
+### Summary
+
+| Measure | Change from `main` |
+| --- | --- |
+| Code and static data in internal RAM | +36,444 bytes, so the internal heap is 36,448 bytes (2.07%) smaller |
+| Code and static data in SDRAM | +66,544 bytes, and the SDRAM heap 68,888 bytes (0.10%) smaller |
+| Internal heap a song uses | −35.0 to +14.0 KB over the 19 problem songs |
+| SDRAM heap a song uses | +2.0 to +170.1 KB, mostly 1 KB of baselines per sound, kit row and audio output |
+| Render cost (cycles per frame) | −5.2% to +3.4%; the heaviest songs, above 7,000 cycles a frame, −1.4% to +1.1% |
+| Render headroom | No near misses or underruns on either firmware. Fewest samples still queued: 16 on `main`, 18 on the branch |
+| Voices | The same on both |
+
+- **CPU is at parity.** The layers' render cost was brought back to `main`'s over the series (see
+  [History](#history-how-the-render-cost-was-brought-down)). Rendering reads one resolved value per parameter, as
+  `main` read one value.
+- **Memory is the cost.** Internal RAM pays for the audio path's wider values; SDRAM for the baselines, file formats,
+  Track Link and Reset, which only run on load, save or an edit.
+
+### How it was measured
+
+| Measure | Tool | Detail |
+| --- | --- | --- |
+| Code and static data | `scripts/tasks/task-elfsize.py`, the PR's size check | The ELF's sections, split by address into internal RAM (`0x20…`) and SDRAM (`0x0C…`) |
+| What the code is | `arm-none-eabi-nm` on both ELFs | Each symbol's size and address, grouped by class or source file |
+| Object sizes | A probe compiled with each revision's flags | `sizeof` of the parameter objects on ARM |
+| Heap, CPU, render headroom, voices | delugemu with its cache model (`libdzcache`) | The problem songs in `build/perf/problem_songs`, each played on both firmwares |
+
+Each song was loaded from an SD card image, played for 5 s, then measured over a 30 s window of guest time:
+
+- **As saved:** Play in the view the song was saved in, so the clips it saved playing.
+- **Arrangement:** for the 10 songs with one, Play from the arranger.
+- **Sections:** for the 5 songs with several sections and no arrangement, moving between their 4 busiest sections
+  every 8 s: launched at once (Shift and its section pad) in the grid layout, or armed for the loop's end (its section
+  pad) in the rows layout.
+
+The cache model counts each render's instructions, L1 instruction and data misses and device accesses, and drives the
+guest's clock from them, so the codec drains as fast as a heavier render lets it.
+
+| Metric | Source |
+| --- | --- |
+| Cycles per frame | The window's estimated cycles (1.3 × instructions + 9 × L1 instruction misses + 25.6 × L1 data misses + 60 × device accesses) over its frames |
+| p99 render, worst 100 ms | The 99th percentile of each render's cycles per frame, and the costliest 4,410 frames |
+| Render headroom | `AudioEngine::renderHeadroom` over the window: the fewest samples still queued when a render started, renders starting with fewer than 16 queued (near misses), and times the codec ran out (underruns) |
+| Voices | Every sound's voice count every 100 ms of guest time. Audio clips' voices aren't counted |
+| Voice culls | Calls to `AudioEngine::forceReleaseOneVoice()` over the whole run |
+| Heap | A walk of every allocator region after loading, and at 15 points while playing |
+
+### Code size
+
+#### Sections
+
+| Memory | Section | `main` | Branch | Change |
+| --- | --- | ---: | ---: | ---: |
+| Internal RAM | text | 617,992 | 653,060 | +35,068 |
+| | rodata | 333,268 | 334,580 | +1,312 |
+| | data | 10,528 | 10,528 | 0 |
+| | bss | 214,664 | 214,728 | +64 |
+| | **total** | 1,176,452 | 1,212,896 | **+36,444** |
+| SDRAM | text | 704,520 | 769,736 | +65,216 |
+| | rodata | 144,756 | 145,692 | +936 |
+| | data | 48,436 | 48,484 | +48 |
+| | bss | 164,908 | 165,252 | +344 |
+| | **total** | 1,062,620 | 1,129,164 | **+66,544** |
+| Heap | internal | 1,759,628 | 1,723,180 | −36,448 (−2.07%) |
+| | external | 65,994,260 | 65,925,372 | −68,888 (−0.10%) |
+
+#### Reading the PR's size table
+
+The PR's check prints the same table. Each row:
+
+| Row | Holds |
+| --- | --- |
+| text | Code. Internal RAM holds the audio path and anything it calls; SDRAM, through the linker script and `PLACE_SDRAM_TEXT`, code which only runs on load, save, clone, undo or an edit |
+| rodata | Constants: lookup tables, strings, vtables |
+| data | Initialised globals, copied from the image |
+| bss | Zero-initialised globals |
+| total | The static image in that memory |
+| Heap | What's left for the allocator. The internal heap runs from the end of the internal image to the program stack; the external heap from the end of the SDRAM image to the end of SDRAM |
+
+- **Code is memory.** The firmware runs from RAM: the whole image is copied into internal RAM and SDRAM at boot. Every
+  byte the image grows comes out of the heap in the same memory.
+- **Internal:** the image grows 36,444 bytes and the heap shrinks 36,448. The 4 bytes are alignment.
+- **External:** the image grows 66,544 bytes and the heap shrinks 68,888. The C++ unwind tables (`.exceptions`, in
+  SDRAM), which the table doesn't list, grow 2,340 bytes, and the remaining 4 bytes are alignment.
+- **Earlier heads.** The PR's table, from an earlier head (`c1099f3`), showed internal +46,630 and external +51,904.
+  Moving edit and undo code to SDRAM since then (see [Recovered memory](#recovered-memory)) traded about 10 KB of
+  internal RAM for SDRAM.
+
+#### What the code is
+
+Each symbol's size in both ELFs, grouped by what it belongs to. Totals are the symbols' sizes, which leave out
+padding between them.
+
+| Part of the change | Internal RAM | SDRAM | Where it grew |
+| --- | ---: | ---: | --- |
+| Automation curves and playback | +13,376 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
+| Parameter collections and patching | +13,171 | +1,436 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation |
+| Sounds, clips and songs | +6,806 | +1,042 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode |
+| Preset baselines and file formats | +1,612 | +27,670 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
+| Undo records | −1,044 | +7,260 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
+| Track Link | +294 | +14,140 | Linked edits, their undo records and reservations |
+| Reset Param Values | +316 | +4,602 | The reset, its records and its menu |
+| Controls, menus and views | −32 | +2,404 | Menus and views reading and writing the layer a control edits |
+| Other | +1,996 | +722 | Switch tables and static initialisers |
+| **Total** | **+36,495** | **+66,214** | |
+
+### Memory
+
+#### Parameter objects
+
+Sizes on ARM. The allocator hands out power-of-two blocks with an 8-byte header, so an object's block is the next
+power of two above its size plus 8.
+
+| Object | `main` | Branch | Block, `main` → branch | How many |
+| --- | ---: | ---: | --- | --- |
+| `AutoParam` | 20 | 8 | Inside its collection | One per parameter |
+| `ClipParamValue` | – | 12 | Inside its collection | One per fixed parameter, route and CC |
+| Resolved render value | – | 4 | Inside its collection | One per fixed parameter and cable slot |
+| `ParamNodeVector`, a curve's header | 56 | 104 | 64 → 128 B, internal | One per automated parameter |
+| `ParamNode` | 12 | 12 | In its curve's array | One per node |
+| `UnpatchedParamSet` alone, with its resolved values | 888 | 920 + 172 | 1 KB → 1 KB + 256 B, internal | One per audio clip, kit clip and song |
+| A sound's three collections, allocated together | 3,068 | 3,676 | 4 → 4 KB, internal | One per synth clip and kit row |
+| `ExpressionParamSet` | 84 | 120 | 128 → 128 B | One per clip or row with expression |
+| `MIDIParamCollection` | 68 | 92 | 128 → 128 B | One per MIDI clip |
+| An output's baselines (`ModControllableAudio::PresetValues`) | – | 680 | – → 1 KB, SDRAM | One per synth, kit, sound drum and audio output, when first needed |
+| A MIDI instrument's CC baselines | – | 496 | – → 512 B, SDRAM | One per MIDI instrument, when first needed |
+| `Song` | 2,392 | 2,232 | | One |
+| `SoundInstrument`, `SoundDrum`, `Kit`, `AudioOutput` | | +8 to +12 each | | |
+| `MIDIInstrument` | 708 | 724 | | |
+| `InstrumentClip`, `AudioClip`, `NoteRow` | | unchanged | | |
+
+What a song pays for, compared with `main`:
+
+| Song content | Internal RAM | SDRAM |
+| --- | --- | --- |
+| A synth clip or kit row | None: its collections fill the same 4 KB block | 1 KB for its output's or drum's baselines, once per output or drum |
+| An audio clip, or a kit clip's own parameters | 256 B for its resolved values | 1 KB per audio output |
+| An automated parameter | 64 B for its curve's header | – |
+| A MIDI instrument | – | 512 B for its CC baselines |
+
+#### Heap while playing
+
+Heap the problem songs used, from the allocator's internal and SDRAM regions (not the sample cache), after loading
+and at its most while playing as saved, `main` → branch.
+
+| Song | Internal, loaded | Internal, most while playing | SDRAM, loaded | SDRAM, most while playing |
+| --- | --- | --- | --- | --- |
+| Bnl Comm-Beta 64Bar Voice Drop | 780.1 → 790.0 KB (+9.9) | 780.5 → 790.4 KB (+9.9) | 202.3 → 231.1 KB (+28.8) | 202.3 → 231.1 KB (+28.8) |
+| Example2 | 1,486.4 → 1,491.6 KB (+5.1) | 1,486.5 → 1,491.6 KB (+5.1) | 176.7 → 255.2 KB (+78.4) | 176.7 → 255.2 KB (+78.4) |
+| 2 | 1,248.9 → 1,252.0 KB (+3.1) | 1,250.8 → 1,253.9 KB (+3.1) | 174.8 → 234.4 KB (+59.6) | 412.8 → 472.4 KB (+59.6) |
+| Cordae | 462.1 → 464.6 KB (+2.5) | 468.1 → 470.2 KB (+2.1) | 171.5 → 199.4 KB (+27.8) | 239.8 → 267.6 KB (+27.8) |
+| Ms Noise Bug 4 | 274.5 → 274.7 KB (+0.2) | 277.9 → 278.2 KB (+0.2) | 184.2 → 186.3 KB (+2.0) | 189.2 → 191.2 KB (+2.0) |
+| 24 May 17 Jam 2 | 372.3 → 374.4 KB (+2.2) | 374.3 → 376.5 KB (+2.2) | 171.2 → 189.6 KB (+18.4) | 322.2 → 340.6 KB (+18.4) |
+| Glitchy_2 | 553.5 → 554.5 KB (+1.0) | 556.4 → 557.3 KB (+1.0) | 171.6 → 195.5 KB (+23.9) | 244.8 → 268.7 KB (+23.9) |
+| CLickybasswobble | 161.6 → 161.8 KB (+0.2) | 161.6 → 161.8 KB (+0.2) | 168.1 → 170.1 KB (+2.0) | 168.1 → 170.1 KB (+2.0) |
+| I'Ll Make You A Deal 2 | 532.2 → 537.0 KB (+4.8) | 534.8 → 539.8 KB (+5.0) | 172.6 → 198.5 KB (+25.9) | 790.8 → 814.6 KB (+23.9) |
+| Grunnmur 58 Nobass 14 Comm-Test | 747.1 → 761.0 KB (+13.8) | 748.7 → 762.7 KB (+14.0) | 211.6 → 258.3 KB (+46.7) | 387.8 → 434.5 KB (+46.7) |
+| Reel9 2 | 531.9 → 534.0 KB (+2.1) | 532.8 → 534.9 KB (+2.1) | 170.2 → 184.2 KB (+13.9) | 288.2 → 300.2 KB (+11.9) |
+| Ac 2 | 578.7 → 581.4 KB (+2.7) | 579.1 → 581.8 KB (+2.7) | 172.4 → 206.7 KB (+34.3) | 862.5 → 896.7 KB (+34.3) |
+| SONG1I | 1,728.1 → 1,693.2 KB (-35.0) | 1,729.0 → 1,694.0 KB (-35.0) | 928.0 → 1,096.6 KB (+168.7) | 1,980.1 → 2,150.2 KB (+170.1) |
+| Wake Up 2 | 850.9 → 852.5 KB (+1.6) | 853.6 → 855.2 KB (+1.6) | 172.6 → 213.4 KB (+40.7) | 1,346.6 → 1,429.4 KB (+82.7) |
+| 06 Ilove Techno Song_Final_2 | 1,518.6 → 1,526.9 KB (+8.3) | 1,519.8 → 1,528.3 KB (+8.5) | 176.1 → 203.9 KB (+27.8) | 436.2 → 464.0 KB (+27.8) |
+| Melopartage-2 2 | 799.5 → 806.1 KB (+6.6) | 800.3 → 807.1 KB (+6.9) | 181.2 → 200.1 KB (+18.9) | 567.2 → 588.1 KB (+20.9) |
+| Stacattoriffic 3 | 1,685.8 → 1,651.1 KB (-34.6) | 1,687.5 → 1,652.9 KB (-34.6) | 356.3 → 444.6 KB (+88.3) | 528.5 → 616.7 KB (+88.3) |
+| 001 Test | 164.5 → 164.8 KB (+0.2) | 205.7 → 206.0 KB (+0.2) | 168.4 → 170.4 KB (+2.0) | 168.4 → 170.4 KB (+2.0) |
+| 002 Test Mods | 164.6 → 164.9 KB (+0.2) | 181.8 → 178.1 KB (-3.8) | 168.3 → 170.4 KB (+2.0) | 168.3 → 170.4 KB (+2.0) |
+
+- Songs with many kit rows use less internal heap than on `main`, e.g. SONG1I −35.0 KB: the smaller `AutoParam` and
+  curve-free parameters outweigh the rest.
+- SDRAM grows with the number of sounds and outputs, each keeping 1 KB of baselines: SONG1I has 467 sounds.
+
+#### Recovered memory
+
+| Change | Saves | Where |
+| --- | --- | --- |
+| Edit, undo and file code marked `PLACE_SDRAM_TEXT` (see [Code placement](#code-placement)) | About 10 KB of internal code, moved to SDRAM | The static image |
+| A standalone unpatched set's resolved values in a block of their own | 768 B of internal heap per audio clip, kit clip and song: 1 KB + 256 B rather than 2 KB. 29.4 KB on the audio-heavy Bnl song | The heap |
+
+Investigated, not changed:
+
+- **An output's baselines in a 512-byte block.** A sound's baselines need at least 596 bytes, and two 512-byte
+  blocks take as much as one 1 KB block. Only kits and audio outputs, which have no patched parameters, could
+  shrink, which would save about 0.1% of SDRAM.
+
+### CPU
+
+#### The problem songs
+
+Render cost on both firmwares over the 30 s window, `main` → branch. A change of a percent or two is within what a
+different interleaving of the same work gives.
+
+##### As saved
+
+| Song | Cycles per frame | Change | p99 render | Worst 100 ms | Fewest queued | Near misses | Underruns | Voices, average / most | Culls |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- | --- | --- |
+| Bnl Comm-Beta 64Bar Voice Drop | 2,614 → 2,703 | +3.4% | +4.3% | +2.0% | 32 → 27 | 0 → 0 | 0 → 0 | 0 / 4 → 0 / 3 | 0 → 0 |
+| Example2 | 2,641 → 2,623 | -0.7% | -1.3% | -0.7% | 16 → 18 | 0 → 0 | 0 → 0 | 1 / 2 → 1 / 1 | 0 → 0 |
+| 2 | 7,764 → 7,763 | -0.0% | -0.6% | -0.0% | 16 → 23 | 0 → 0 | 0 → 0 | 13 / 17 → 13 / 16 | 0 → 0 |
+| Cordae | 5,021 → 4,928 | -1.9% | +0.1% | -1.9% | 32 → 31 | 0 → 0 | 0 → 0 | 5 / 11 → 5 / 10 | 0 → 0 |
+| Ms Noise Bug 4 | 3,115 → 3,141 | +0.8% | +1.6% | +0.4% | 30 → 31 | 0 → 0 | 0 → 0 | 8 / 17 → 8 / 18 | 0 → 0 |
+| 24 May 17 Jam 2 | 6,256 → 6,229 | -0.4% | -0.2% | -0.7% | 27 → 27 | 0 → 0 | 0 → 0 | 9 / 13 → 9 / 14 | 0 → 0 |
+| Glitchy_2 | 7,369 → 7,448 | +1.1% | +0.1% | -0.0% | 27 → 31 | 0 → 0 | 0 → 0 | 7 / 12 → 7 / 12 | 84 → 86 |
+| CLickybasswobble | 827 → 846 | +2.3% | +2.0% | +2.2% | 27 → 27 | 0 → 0 | 0 → 0 | 0 / 0 → 0 / 0 | 0 → 0 |
+| I'Ll Make You A Deal 2 | 7,869 → 7,850 | -0.2% | +0.4% | -0.1% | 27 → 31 | 0 → 0 | 0 → 0 | 10 / 14 → 10 / 15 | 9 → 7 |
+| Grunnmur 58 Nobass 14 Comm-Test | 5,916 → 5,896 | -0.3% | +1.2% | -0.3% | 32 → 27 | 0 → 0 | 0 → 0 | 7 / 9 → 7 / 9 | 0 → 0 |
+| Reel9 2 | 4,292 → 4,294 | +0.0% | +0.2% | -0.2% | 27 → 31 | 0 → 0 | 0 → 0 | 3 / 8 → 3 / 8 | 0 → 0 |
+| Ac 2 | 4,216 → 4,120 | -2.3% | -3.4% | -1.6% | 27 → 27 | 0 → 0 | 0 → 0 | 0 / 1 → 0 / 1 | 0 → 0 |
+| SONG1I | 8,076 → 7,965 | -1.4% | -0.2% | -0.2% | 27 → 27 | 0 → 0 | 0 → 0 | 9 / 16 → 10 / 17 | 9 → 2 |
+| Wake Up 2 | 8,107 → 8,111 | +0.0% | +0.2% | -0.2% | 27 → 31 | 0 → 0 | 0 → 0 | 16 / 20 → 16 / 23 | 172 → 180 |
+| 06 Ilove Techno Song_Final_2 | 3,661 → 3,646 | -0.4% | +0.3% | -0.5% | 27 → 27 | 0 → 0 | 0 → 0 | 2 / 4 → 2 / 4 | 0 → 0 |
+| Melopartage-2 2 | 7,861 → 7,877 | +0.2% | +0.5% | +0.2% | 30 → 27 | 0 → 0 | 0 → 0 | 9 / 10 → 9 / 10 | 0 → 0 |
+| Stacattoriffic 3 | 5,368 → 5,323 | -0.8% | +6.3% | -1.6% | 30 → 27 | 0 → 0 | 0 → 0 | 9 / 11 → 9 / 11 | 0 → 0 |
+| 001 Test | 8,269 → 8,275 | +0.1% | +0.3% | +0.2% | 30 → 27 | 0 → 0 | 0 → 0 | 56 / 58 → 56 / 58 | 1095 → 1094 |
+| 002 Test Mods | 8,271 → 8,277 | +0.1% | +1.2% | +0.0% | 30 → 27 | 0 → 0 | 0 → 0 | 50 / 52 → 50 / 51 | 1107 → 1106 |
+
+##### Arrangement
+
+| Song | Cycles per frame | Change | p99 render | Worst 100 ms | Fewest queued | Near misses | Underruns | Voices, average / most | Culls |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- | --- | --- |
+| Cordae | 5,028 → 4,932 | -1.9% | +0.6% | -1.7% | 30 → 28 | 0 → 0 | 0 → 0 | 5 / 9 → 5 / 9 | 0 → 0 |
+| 24 May 17 Jam 2 | 2,192 → 2,153 | -1.8% | -5.9% | -0.3% | 31 → 31 | 0 → 0 | 0 → 0 | 1 / 5 → 1 / 5 | 0 → 0 |
+| Grunnmur 58 Nobass 14 Comm-Test | 5,914 → 5,897 | -0.3% | +0.6% | -0.3% | 30 → 31 | 0 → 0 | 0 → 0 | 7 / 9 → 7 / 9 | 0 → 0 |
+| Reel9 2 | 4,292 → 4,296 | +0.1% | +0.1% | -0.3% | 30 → 31 | 0 → 0 | 0 → 0 | 3 / 8 → 3 / 8 | 0 → 0 |
+| Ac 2 | 4,217 → 4,120 | -2.3% | -3.4% | -1.7% | 30 → 31 | 0 → 0 | 0 → 0 | 0 / 1 → 0 / 1 | 0 → 0 |
+| SONG1I | 5,114 → 4,845 | -5.2% | -9.6% | -3.1% | 30 → 27 | 0 → 0 | 0 → 0 | 1 / 5 → 1 / 5 | 0 → 0 |
+| Wake Up 2 | 3,989 → 4,007 | +0.5% | +0.9% | -0.3% | 30 → 31 | 0 → 0 | 0 → 0 | 4 / 8 → 4 / 8 | 0 → 0 |
+| 06 Ilove Techno Song_Final_2 | 3,662 → 3,648 | -0.4% | +0.9% | -0.6% | 30 → 31 | 0 → 0 | 0 → 0 | 2 / 4 → 2 / 4 | 0 → 0 |
+| Melopartage-2 2 | 7,861 → 7,878 | +0.2% | -0.2% | +0.1% | 27 → 31 | 0 → 0 | 0 → 0 | 9 / 10 → 9 / 10 | 0 → 0 |
+| Stacattoriffic 3 | 5,397 → 5,322 | -1.4% | +4.0% | -5.0% | 30 → 27 | 0 → 0 | 0 → 0 | 9 / 13 → 9 / 11 | 0 → 0 |
+
+##### Sections
+
+| Song | Cycles per frame | Change | p99 render | Worst 100 ms | Fewest queued | Near misses | Underruns | Voices, average / most | Culls |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- | --- | --- |
+| Bnl Comm-Beta 64Bar Voice Drop | 2,986 → 3,071 | +2.8% | +28.3% | -0.3% | 32 → 27 | 0 → 0 | 0 → 0 | 0 / 4 → 0 / 4 | 0 → 0 |
+| Example2 | 6,582 → 6,538 | -0.7% | -0.3% | +0.4% | 16 → 20 | 0 → 0 | 0 → 0 | 9 / 15 → 9 / 15 | 1 → 0 |
+| 2 | 6,989 → 7,026 | +0.5% | -0.1% | +0.0% | 17 → 18 | 0 → 0 | 0 → 0 | 10 / 16 → 11 / 17 | 1 → 1 |
+| Glitchy_2 | 7,160 → 7,239 | +1.1% | +0.7% | +0.0% | 27 → 27 | 0 → 0 | 0 → 0 | 7 / 14 → 6 / 14 | 95 → 106 |
+| I'Ll Make You A Deal 2 | 5,927 → 5,869 | -1.0% | -0.2% | +0.1% | 30 → 27 | 0 → 0 | 0 → 0 | 5 / 14 → 5 / 14 | 2 → 2 |
+
+- **No song lost headroom.** Neither firmware had a near miss or an underrun. The fewest samples queued ranged from 16
+  to 32 on `main` and from 18 to 31 on the branch.
+- **The heaviest songs are at parity:** 001 Test and 002 Test Mods +0.1%, Wake Up 2 0.0%, SONG1I −1.4%.
+- **Voices and culls match.** Cull counts vary with timing, e.g. Wake Up 2 172 → 180 against 1,095 → 1,094 for 001
+  Test.
+- **Bnl Comm-Beta is +3.4%**, the most of any song. It's one of the lightest songs, 2,703 cycles a frame, with 22 audio
+  clips. Its unpatched sets' separate resolved values cost it about 3.5 L1 data misses a frame (see
+  [Resolved values in a block of their own](#resolved-values-in-a-block-of-their-own)); with them in the set's block
+  it was +0.9%. Its p99 render while moving between sections is +28.3%, but its worst 100 ms is −0.3% and it kept at
+  least 27 samples queued.
+
+#### History: how the render cost was brought down
+
+Earlier stages of the series, measured on synthetic stress songs built for this work, with the same cache model:
+Heavy and Mixed automate many parameters of many clips, Cables many routes, FxOn the song's effects, and KitMid a
+kit's rows. Each row is cycles per frame against the `main` of the time. The current figures are those above.
+
+| Stage | Heavy | Mixed | Others | What changed |
+| --- | ---: | ---: | --- | --- |
+| Layers as first written | +17.8% | +17.8% | | Real-time keep-up fell from 0.928 to 0.80 |
+| Single-pass tick, packed nodes, cold code in SDRAM | +14.3% | | | `ParamNode` back to 12 bytes; one pass per automation tick; the patcher and arpeggiator share one value reader |
+| Baseline version cache, 32-bit ramp fast path | +10.6% | +10.7% | FxOn +6.8%, Cables +4.4%, KitMid +4.2% | A curve reuses its value until a baseline changes |
+| Inlined render reads | +0.9% | | | The render reader's version check hoisted out of loops |
+| Resolved render values, held ramps, baselines in SDRAM | +1.0% | +1.4% | FxOn +0.7%, Cables +1.3%, KitMid 0.0%, plain songs −0.2 to −0.4%, dense cable songs −5.5 to −13.9% | Rendering reads one resolved value; a collection advances its ramps in an array |
+| A control edit invalidates one parameter | +1.0% while turning a knob, from +5.0% | | FxOn +1.7% from +2.6%, KitMid +1.9% from +3.2% | Turning a knob once every 3 ms of guest time |
+
+What the instruction counts showed along the way:
+
+- **The calls were the same; each cost more.** Heavy made the same calls as `main`: about 558 automation ticks and
+  572 notifications per 128-frame render, and about 520 parameter reads.
+- **The tick doubled.** `tickSamples` took about 84 instructions a call against `main`'s 42: a 64-bit increment, a
+  clamp of about 18 instructions and a 64-bit multiply of about 12. A 32-bit path for a ramp that stays in range,
+  now the collection's held ramp, brought it back.
+- **Curves missed the cache.** About 300 cycles a frame were cache misses on curve headers scattered across the heap.
+  The collection now holds each held ramp's step and every parameter's resolved value in arrays it reads in order.
+- **Every read resolved the layers.** A render read added the baseline, clip offset and curve. Resolved values,
+  refreshed only when a version says a value may have changed, made it one load. A verification build compares every
+  resolved read with the layers: no mismatches in any song.
+- **Edit code moved out of the cache's way.** Moving edit and undo code to SDRAM lowered L1 instruction misses by 1 to
+  5 a frame on most problem songs.
 
 ## Song baselines
 
@@ -621,8 +920,8 @@ A reset is refused before any value changes:
 
 - when it couldn't be undone, for lack of memory or while recording the arrangement;
 - without memory for the baselines it resets to;
-- without memory to rebuild the clip's patching, which it reserves before changing anything, so a route it deletes
-  can't stay in its slot, playing nothing;
+- without memory to rebuild the clip's patching, when it deletes or recreates a route. It reserves that before
+  changing anything, so a route it deletes can't stay in its slot, playing nothing;
 - when its baselines may hold edits: they were taken after an earlier bind failed for memory, e.g. setting up a new
   song or loading a MIDI clip. Until a preset save sets them all again, Reset refuses them. A clone of the output,
   e.g. one an audio overdub creates, takes whether its baselines may be late, and marks them late when it can't
@@ -636,9 +935,11 @@ A reset is refused before any value changes:
   Undo and redo give back the clip value the same way.
 - Undo deletes a route or CC the reset recreated, failing without memory to rebuild the patching rather than
   leaving it. Redo recreates it, giving a route the polarity the reset did.
-- Undo restores the polarity a deleted route had, even if the default polarity has changed since.
-- Undo gives back a route the reset deleted at zero strength, with its polarity. Restoring its value alone would
-  delete it again, as a route without automation, offset or baseline.
+- Undo restores the polarity a deleted route had, even if the default polarity has changed since: the value record
+  keeps it, in padding which costs nothing.
+- Only a route the reset deleted at zero strength has a record of its own (`ConsequenceResetEntry`), which gives it
+  back with its polarity. Restoring its value alone would delete it again, as a route without automation, offset or
+  baseline.
 - A reset which fails partway, e.g. without memory to recreate a route, keeps its action with only what it changed.
   Undo and redo leave alone a route or CC it didn't create.
 - A reset which fails before changing anything, e.g. without a slot for the only route it recreates, keeps no
@@ -734,6 +1035,8 @@ its values move with the shared baseline.
   slot another edit frees. Then its edits returning a route to zero revert, freeing their baseline slots.
 - A route whose baseline slot later edits reused reclaims a zero slot first, which routes that kept a local offset
   follow again.
+- A linked edit creating a route gives its baseline the polarity the edit chose, which a reset recreating the route
+  uses. The record notes the baseline's polarity before, so undo and redo give it back too.
 - Setting an unchanged shared value which creates missing routes is recorded the same way. A route created or
   recreated, or given back its polarity, without its baseline moving, updates the active clip's sound.
 - A linked MIDI CC edit is recorded for undo only once every clip has the CC, so one without memory for it leaves
@@ -1062,6 +1365,17 @@ An output's baselines are saved once, on the instrument or sound (`presetPatched
 route polarities by name (`presetPatchCablePolarities`). Putting the baseline into the clip strings would repeat it in
 every clip and need a rule for which clip's copy wins on load; writing it in the same `1:` hex form as clip values is
 possible. Left as it is for now.
+
+#### Resolved values in a block of their own
+
+- An unpatched set alone keeps its resolved render values in a 256-byte block of its own, so the set stays in the
+  1 KB size class. That saves 768 bytes of internal heap per audio clip, kit clip and song.
+- On the audio-heavy Bnl Comm-Beta song (22 audio clips) it saves 29.4 KB of internal heap, but adds about 3.5 L1 data
+  misses a frame: +3.4% render cost against `main`, rather than +0.9% with the values in the set's block. No other
+  problem song changed measurably.
+- The misses are spread across the internal heap, not one access per render, so it looks like a cache-layout effect
+  of where the small blocks land. Worth investigating: placing the values next to their set, e.g. in a size class
+  allocated alongside it, or shrinking the set by 76 bytes so they fit in its 1 KB block.
 
 #### Earliest compatible firmware
 

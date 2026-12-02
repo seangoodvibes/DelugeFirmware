@@ -23,6 +23,8 @@
 #include <array>
 #include <cstdint>
 
+enum class Polarity : uint8_t;
+
 class ConsequenceParamChange final : public Consequence {
 public:
 	ConsequenceParamChange(ModelStackWithAutoParam const* modelStack, bool stealData);
@@ -50,7 +52,7 @@ private:
 // A change to a parameter's clip value alone, as a reset or a control's edit of the clip value makes. A curve is
 // relative to its clip value, so it is left as it is, and only the value is recorded, whatever automation the
 // parameter has: no copy of its nodes. Reverting exchanges the recorded value with the parameter's current one,
-// recreating a patch route or MIDI CC the change deleted.
+// recreating a patch route or MIDI CC the change deleted, a route with the polarity it had.
 class ConsequenceClipValueChange final : public Consequence {
 public:
 	ConsequenceClipValueChange(ModelStackWithAutoParam const* model_stack, bool silent_for_inactive_midi_clips);
@@ -67,4 +69,6 @@ private:
 	int64_t clip_value_;
 	bool belongs_to_note_row_;
 	bool silent_for_inactive_midi_clips_;
+	// The route's polarity when it last existed. It fits in the padding, so costs nothing.
+	Polarity polarity_{};
 };

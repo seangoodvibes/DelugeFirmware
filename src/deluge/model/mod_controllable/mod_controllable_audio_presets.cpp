@@ -30,11 +30,13 @@
 #include "storage/parameter_value_io.h"
 #include "storage/storage_manager.h"
 #include "util/functions.h"
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cstddef>
 #include <cstring>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -182,7 +184,7 @@ void writePresetParams(Serializer& writer, const char* tag, params::Kind kind, c
 
 // A patch route's baseline name: its destination, then its sources from the nearest to the destination. A route has a
 // baseline only if the preset has it.
-std::array<char, 80> patchRouteKey(uint32_t id) {
+PLACE_SDRAM_TEXT std::array<char, 80> patchRouteKey(uint32_t id) {
 	std::array<char, 80> key{};
 	ParamDescriptor route(static_cast<int32_t>(id));
 	std::array<char const*, 3> parts{
@@ -206,7 +208,7 @@ std::array<char, 80> patchRouteKey(uint32_t id) {
 }
 
 // The route a name from patchRouteKey() names, or 0, which names none.
-uint32_t patchRouteFromKey(char const* name) {
+PLACE_SDRAM_TEXT uint32_t patchRouteFromKey(char const* name) {
 	std::array<char, 80> key{};
 	size_t length = strlen(name);
 	if (length >= key.size()) {
@@ -370,8 +372,21 @@ PLACE_SDRAM_TEXT void ModControllableAudio::notePresetPatchCablePolarity(uint32_
 	}
 }
 
+PLACE_SDRAM_TEXT void ModControllableAudio::restorePresetPatchCablePolarity(uint32_t id,
+                                                                            std::optional<Polarity> polarity) {
+	if (presets_ != nullptr) {
+		presets_->patchCables.restorePolarity(id, polarity);
+	}
+}
+
 PLACE_SDRAM_TEXT void ModControllableAudio::readPresetPatchCables(Deserializer& reader, PresetValues* presets) {
+	// Polarities known already, as read before the strengths in a file whose fields are reordered, are kept for their
+	// routes.
+	std::optional<PatchCablePresetValues> polarities_read;
 	if (presets != nullptr) {
+		if (presets->patchCables.polarity_known.any()) {
+			polarities_read = presets->patchCables;
+		}
 		presets->patchCables.clear();
 	}
 	// A route the preset doesn't have has no baseline, which reads as zero.
@@ -385,6 +400,14 @@ PLACE_SDRAM_TEXT void ModControllableAudio::readPresetPatchCables(Deserializer& 
 	if (presets != nullptr) {
 		presets->hasPatchCables = true;
 	}
+	if (polarities_read.has_value()) {
+		for (int32_t c = 0; c < polarities_read->count; ++c) {
+			std::optional<Polarity> polarity = polarities_read->polarityAt(c);
+			if (polarity.has_value()) {
+				presets->patchCables.notePolarity(polarities_read->entries.at(c).id, *polarity, true);
+			}
+		}
+	}
 }
 
 PLACE_SDRAM_TEXT void ModControllableAudio::writePresetValuesToFile(Serializer& writer) const {
@@ -392,7 +415,10 @@ PLACE_SDRAM_TEXT void ModControllableAudio::writePresetValuesToFile(Serializer& 
 		return;
 	}
 	if (presets_->hasPatchCables) {
-		auto entries = std::span(presets_->patchCables.entries).first(presets_->patchCables.count);
+		// Writing can service MIDI input, whose linked edits change the table, so both tags write one copy of it,
+		// keeping each route's strength and polarity together.
+		const PatchCablePresetValues table = presets_->patchCables;
+		auto entries = std::span(table.entries).first(table.count);
 		writer.writeOpeningTagBeginning("presetPatchCables");
 		for (const auto& entry : entries) {
 			std::array<char, 80> key = patchRouteKey(entry.id);
@@ -403,7 +429,6 @@ PLACE_SDRAM_TEXT void ModControllableAudio::writePresetValuesToFile(Serializer& 
 		writer.closeTag();
 		// Each route's polarity, which a reset recreating it gives it, in a tag of its own, which firmware reading
 		// only the strengths skips.
-		const auto& table = presets_->patchCables;
 		if (table.polarity_known.any()) {
 			writer.writeOpeningTagBeginning("presetPatchCablePolarities");
 			for (int32_t c = 0; c < table.count; ++c) {
@@ -435,13 +460,21 @@ PLACE_SDRAM_TEXT Error ModControllableAudio::readPresetValuesTag(Deserializer& r
 		readPresetPatchCables(reader, presets);
 	}
 	else if (polarities) {
-		// Written after the strengths, so each names a route read already.
+		// Written after the strengths. In a file whose fields are reordered, a route not read yet takes an entry, which
+		// reading the strengths keeps the polarity of.
 		readNamedParameterObject(reader, "presetPatchCablePolarities", [&](char const* name, Deserializer& value) {
 			uint32_t id = patchRouteFromKey(name);
 			char const* polarity = value.readTagOrAttributeValue();
-			if (presets != nullptr && id != 0) {
-				presets->patchCables.notePolarity(id, stringToPolarity(polarity), true);
+			if (presets == nullptr || id == 0) {
+				return;
 			}
+			auto& table = presets->patchCables;
+			if (std::ranges::none_of(std::span(table.entries).first(table.count),
+			                         [id](const auto& entry) { return entry.id == id; })
+			    && table.count < kMaxNumPatchCables) {
+				table.entries.at(table.count++) = {.id = id, .value = 0};
+			}
+			table.notePolarity(id, stringToPolarity(polarity), true);
 		});
 	}
 	else if (patched) {

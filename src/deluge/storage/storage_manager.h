@@ -215,6 +215,8 @@ public:
 	virtual Error readTagOrAttributeValueString(String* string) = 0;
 	virtual bool match(char const ch) = 0;
 	virtual void exitTag(char const* exitTagName = NULL, bool closeObject = false) = 0;
+	// Whether the value after a name just read is an object or array, which exitTag() then skips whole.
+	virtual bool valueIsNested() { return false; }
 
 	virtual void reset() = 0;
 
@@ -361,6 +363,7 @@ public:
 	char const* readTagOrAttributeValue() override;
 	bool match(char const ch) override;
 	void exitTag(char const* exitTagName = NULL, bool closeObject = false) override;
+	bool valueIsNested() override;
 
 	Error openJsonFile(FilePointer* filePointer, char const* firstTagName, char const* altTagName = "",
 	                   bool ignoreIncorrectFirmware = false);

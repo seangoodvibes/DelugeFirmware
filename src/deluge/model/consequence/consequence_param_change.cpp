@@ -109,23 +109,41 @@ bool ConsequenceParamChange::refreshNoteRowPointers(ModelStackWithParamId& model
 	return false;
 }
 
-ConsequenceClipValueChange::ConsequenceClipValueChange(ModelStackWithAutoParam const* model_stack,
-                                                       bool silent_for_inactive_midi_clips)
+namespace {
+// The cable of the route a patch cable parameter ID names, if the clip has it.
+PLACE_SDRAM_TEXT PatchCable* routeCable(ParamCollection* collection, int32_t param_id) {
+	if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE) {
+		return nullptr;
+	}
+	auto* cables = static_cast<PatchCableSet*>(collection);
+	PatchSource source = PatchSource::NOT_AVAILABLE;
+	ParamDescriptor destination;
+	PatchCableSet::dissectParamId(param_id, &destination, &source);
+	uint8_t c = cables->getPatchCableIndex(source, destination);
+	return c != 255 ? &cables->patchCables[c] : nullptr;
+}
+} // namespace
+
+PLACE_SDRAM_TEXT ConsequenceClipValueChange::ConsequenceClipValueChange(ModelStackWithAutoParam const* model_stack,
+                                                                        bool silent_for_inactive_midi_clips)
     : clip_value_(model_stack->autoParam->getUnclampedClipValue()),
       silent_for_inactive_midi_clips_(silent_for_inactive_midi_clips) {
 	type = Consequence::CLIP_VALUE_CHANGE;
 	memcpy(model_stack_memory_.data(), model_stack, sizeof(ModelStackWithParamId));
 	NoteRow* note_row = model_stack->getNoteRowAllowNull();
 	belongs_to_note_row_ = note_row != nullptr && model_stack->paramManager == &note_row->paramManager;
+	if (PatchCable* cable = routeCable(model_stack->paramCollection, model_stack->paramId); cable != nullptr) {
+		polarity_ = cable->polarity;
+	}
 }
 
-bool ConsequenceClipValueChange::records(ParamCollection const* collection, int32_t param_id) const {
+PLACE_SDRAM_TEXT bool ConsequenceClipValueChange::records(ParamCollection const* collection, int32_t param_id) const {
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 	auto const* stack = reinterpret_cast<ModelStackWithParamId const*>(model_stack_memory_.data());
 	return stack->paramCollection == collection && stack->paramId == param_id;
 }
 
-Error ConsequenceClipValueChange::revert(TimeType /*time*/, ModelStack* /*model_stack*/) {
+PLACE_SDRAM_TEXT Error ConsequenceClipValueChange::revert(TimeType /*time*/, ModelStack* /*model_stack*/) {
 	if (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(recorded())) {
 		return Error::NONE; // The NoteRow is gone, and these params with it
 	}
@@ -136,6 +154,11 @@ Error ConsequenceClipValueChange::revert(TimeType /*time*/, ModelStack* /*model_
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 	auto* stack = reinterpret_cast<ModelStackWithParamId*>(memory.data());
 	ParamCollection* collection = stack->paramCollection;
+	// A route the change deleted comes back with the polarity it had, and one the revert deletes keeps its polarity
+	// here for the next.
+	PatchCable* cable = routeCable(collection, stack->paramId);
+	bool recreated = cable == nullptr;
+	Polarity polarity = cable != nullptr ? cable->polarity : polarity_;
 	ModelStackWithAutoParam* param_stack = collection->getAutoParamFromId(stack, true);
 	AutoParam* param = param_stack->autoParam;
 	if (param == nullptr) {
@@ -145,6 +168,14 @@ Error ConsequenceClipValueChange::revert(TimeType /*time*/, ModelStack* /*model_
 	if (clip == nullptr) {
 		return Error::NONE;
 	}
+	if (recreated) {
+		cable = routeCable(collection, stack->paramId);
+	}
+	if (recreated && cable != nullptr && PatchCable::hasPolarity(cable->from)) {
+		// Rendering reads the polarity directly, so no patching setup is needed.
+		cable->polarity = polarity_;
+	}
+	polarity_ = polarity;
 	int64_t current = clip->getUnclampedValue();
 	int32_t old_value = param->getCurrentValue();
 	bool automated = param->isAutomated();
@@ -163,8 +194,8 @@ Error ConsequenceClipValueChange::revert(TimeType /*time*/, ModelStack* /*model_
 
 // Recreating a route needs a free cable slot and patching. Restoring one to no automation, offset or baseline deletes
 // it, freeing its slot for routes created after.
-bool ConsequenceClipValueChange::reservePatching(TimeType /*time*/, ModelStack* model_stack,
-                                                 PatchingReservation& reservation) {
+PLACE_SDRAM_TEXT bool ConsequenceClipValueChange::reservePatching(TimeType /*time*/, ModelStack* model_stack,
+                                                                  PatchingReservation& reservation) {
 	ModelStackWithParamId& stack = recorded();
 	if (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(stack)
 	    && !ConsequenceParamChange::isBackedUp(model_stack->song, stack.paramCollection)) {

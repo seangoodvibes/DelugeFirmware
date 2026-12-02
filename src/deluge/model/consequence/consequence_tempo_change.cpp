@@ -37,7 +37,7 @@ ConsequenceTempoChange::ConsequenceTempoChange(uint64_t newTimePerBigBefore, uin
     : change(newTimePerBigBefore, newTimePerBigAfter, scalarBefore, scalarAfter) {
 }
 
-void ConsequenceTempoChange::actionReverted(TimeType time, ModelStack* modelStack) {
+PLACE_SDRAM_TEXT void ConsequenceTempoChange::actionReverted(TimeType time, ModelStack* modelStack) {
 	float oldBPM = playbackHandler.calculateBPM(modelStack->song->getTimePerTimerTickFloat());
 
 	auto* scalar = modelStack->song->paramManager.getUnpatchedParamSet()->getClipValueStorage(

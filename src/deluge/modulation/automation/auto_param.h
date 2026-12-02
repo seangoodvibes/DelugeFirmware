@@ -153,6 +153,9 @@ public:
 	void testSequentiality(const char* code) { nodes.testSequentiality(code); }
 
 private:
+	// Sets the value a live input or an expression's reset gives the parameter. Only its own resolved render value
+	// changes, so the other parameters and collections, e.g. of other playing tracks, keep theirs.
+	void setLiveValue(int32_t value, ModelStackWithAutoParam const* modelStack);
 	using AutoParamData::getOffsetAtPos;
 	int64_t getOffsetAtPos(uint32_t pos, ModelStackWithAutoParam const* modelStack, bool reversed = false);
 	bool deleteRedundantNodeInLinearRun(int32_t lastNodeInRunI, int32_t effectiveLength,

@@ -63,6 +63,10 @@ public:
 	                         int32_t length = 0, bool mayDeleteNodesInLinearRun = true);
 
 	virtual void beenCloned(bool copyAutomation, int32_t reverseDirectionWithLength = 0) = 0;
+	// Storage a collection keeps in a block of its own, which a clone needs a new block for before beenCloned().
+	[[nodiscard]] virtual uint32_t separateStorageSize() const { return 0; }
+	// A clone's block of separateStorageSize() bytes, given to it before beenCloned().
+	virtual void adoptSeparateStorage(void* /*storage*/) {}
 
 	/// tick interpolation by a number of ticks
 	virtual void tickSamples(int32_t numSamples, ModelStackWithParamCollection* modelStack) = 0;
@@ -113,6 +117,8 @@ public:
 	// After a control set a parameter's clip value with ClipParamValue::setValueForOwner(). Collections
 	// which know where they hold the parameter's resolved value invalidate only that parameter.
 	virtual void clipValueChanged(ModelStackWithAutoParam const* modelStack);
+	// Where the collection holds the parameter's resolved render value, if it does.
+	virtual int32_t* resolvedValueSlot(int32_t /*paramId*/) { return nullptr; }
 	virtual deluge::modulation::params::Kind getParamKind() = 0;
 
 	const int32_t objectSize;

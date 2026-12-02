@@ -131,6 +131,9 @@ public:
 	bool reverted_early{false};
 	// Which reservation has counted the deletions of the routes this change added.
 	uint32_t deletions_counted{0};
+	// For a route: the polarity its baseline has, or none known, where the next revert restores it. A route the edit
+	// creates gives its baseline the polarity the edit chose.
+	std::optional<Polarity> baseline_polarity;
 	PresetParamChange(Output* output, ModControllable* owner, Kind kind, int32_t id, int32_t value)
 	    : output(output), owner(owner), kind(kind), id(id), value(value) {
 		type = PRESET_PARAM_CHANGE;
@@ -318,6 +321,7 @@ private:
 				value = previous;
 				offset_shift = -offset_shift;
 				routes.forget();
+				swapBaselinePolarity();
 			}
 			return error;
 		}
@@ -342,7 +346,18 @@ private:
 		}
 		value = previous;
 		offset_shift = -offset_shift;
+		swapBaselinePolarity();
 		return error;
+	}
+
+	PLACE_SDRAM_TEXT void swapBaselinePolarity() {
+		if (kind != Kind::PATCH_CABLE) {
+			return;
+		}
+		auto* audio = static_cast<ModControllableAudio*>(owner);
+		std::optional<Polarity> now = audio->getPresetPatchCableValues().polarity(id);
+		audio->restorePresetPatchCablePolarity(id, baseline_polarity);
+		baseline_polarity = now;
 	}
 
 	// Notes for redo where the routes are, then deletes each route the snapshot lacks, if nothing has given it an
@@ -447,8 +462,8 @@ private:
 
 // The undo record of a linked edit, joining one already in the open action. A new one notes, before the edit,
 // where its route is.
-PresetParamChange* recordPresetChange(Output* output, Song* song, ModControllable* owner, Kind kind, int32_t id,
-                                      int32_t previous) {
+PLACE_SDRAM_TEXT PresetParamChange* recordPresetChange(Output* output, Song* song, ModControllable* owner, Kind kind,
+                                                       int32_t id, int32_t previous) {
 	Action* action = actionLogger.getParameterChangeAction(ActionOrigin::LINKED_PARAMETER_MENU);
 	if (action == nullptr) {
 		return nullptr;
@@ -472,6 +487,7 @@ PresetParamChange* recordPresetChange(Output* output, Song* song, ModControllabl
 	if (kind == Kind::PATCH_CABLE) {
 		// Without memory for it, undo creates the route wherever it's missing.
 		static_cast<void>(change->routes.take(output, song, owner, id));
+		change->baseline_polarity = static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues().polarity(id);
 	}
 	action->addConsequence(change);
 	return change;

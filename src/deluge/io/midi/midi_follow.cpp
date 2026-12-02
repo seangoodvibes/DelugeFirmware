@@ -1350,12 +1350,9 @@ void MidiFollow::sendCCWithoutModelStackForMidiFollowFeedback(bool isAutomation)
 						    modelStackWithParam->autoParam->getValuePossiblyAtPos(modPos, modelStackWithParam);
 					}
 					else {
-						// Report what an incoming CC edits (see handleReceivedCC()). Only unlinked
-						// automation feedback follows the live automated value.
-						bool live = isAutomation && (ParamCollection::getLinkedOutput(modelStackWithParam) == nullptr);
-						currentValue =
-						    live ? modelStackWithParam->autoParam->getCurrentValue()
-						         : modelStackWithParam->paramCollection->getValueForControl(modelStackWithParam);
+						// Report what an incoming CC edits (see handleReceivedCC()), the live value only while
+						// recording, so a controller's pickup targets the value its next CC changes.
+						currentValue = modelStackWithParam->paramCollection->getValueForControl(modelStackWithParam);
 					}
 
 					// convert current value to a knob position

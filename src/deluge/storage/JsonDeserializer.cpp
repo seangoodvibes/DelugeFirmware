@@ -79,6 +79,11 @@ bool JsonDeserializer::skipWhiteSpace(bool commasToo) {
 	return false;
 }
 
+bool JsonDeserializer::valueIsNested() {
+	char next = 0;
+	return skipWhiteSpace(false) && peekChar(&next) && (next == '{' || next == '[');
+}
+
 char JsonDeserializer::unescape(char inchar) {
 	char thisChar;
 	if (inchar != '\\')

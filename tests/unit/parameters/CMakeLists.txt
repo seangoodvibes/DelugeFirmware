@@ -42,6 +42,7 @@ add_executable(ParameterTests
   ../../../src/deluge/storage/JsonDeserializer.cpp
   ../../../src/deluge/storage/Deserializer.cpp
   ../../../src/deluge/storage/JSONSerializer.cpp
+  ../../../src/deluge/storage/Serializer.cpp
   ../../../src/deluge/util/format_integer.c
   ../../../src/deluge/util/d_string.cpp
   ../../../src/deluge/util/firmware_version.cpp
@@ -96,3 +97,7 @@ endif()
 add_library(parameter_test_headers OBJECT mocks/memory.h)
 set_source_files_properties(mocks/memory.h PROPERTIES LANGUAGE CXX)
 target_compile_features(parameter_test_headers PRIVATE cxx_std_23)
+
+# The XML writer includes the firmware build's generated version header.
+set_property(SOURCE ../../../src/deluge/storage/Serializer.cpp APPEND PROPERTY
+  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/mocks/xml_writer")

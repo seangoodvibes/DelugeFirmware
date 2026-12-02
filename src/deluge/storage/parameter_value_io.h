@@ -5,7 +5,8 @@
 #include <cstring>
 
 // Fixed and sparse parameter tables share the same XML/JSON object protocol.
-// The callback validates the ID against its collection before storing a value.
+// The callback validates the ID against its collection before storing a value. A value which is an object or array, as
+// a later format might write, is skipped whole rather than read as a number, which would leave the reader inside it.
 template <typename Store>
 void readParameterObject(Deserializer& reader, const char* tag, Store store) {
 	reader.match('{');
@@ -15,7 +16,7 @@ void readParameterObject(Deserializer& reader, const char* tag, Store store) {
 		if (name[0] == 'p' && name[1] != 0) {
 			const char* end = name + std::strlen(name);
 			auto result = std::from_chars(name + 1, end, id);
-			if (result.ec == std::errc{} && result.ptr == end) {
+			if (result.ec == std::errc{} && result.ptr == end && !reader.valueIsNested()) {
 				store(id, reader);
 			}
 		}
@@ -36,7 +37,9 @@ void readNamedParameterObject(Deserializer& reader, const char* tag, Store store
 	reader.match('{');
 	const char* name = nullptr;
 	while (*(name = reader.readNextTagOrAttributeName()) != 0) {
-		store(name, reader);
+		if (!reader.valueIsNested()) {
+			store(name, reader);
+		}
 		reader.exitTag(name);
 	}
 	reader.exitTag(tag, true);

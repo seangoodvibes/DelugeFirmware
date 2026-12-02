@@ -36,9 +36,12 @@
 #include "modulation/params/tick_interpolation.h"
 #include "modulation/patch/patch_cable_set.h"
 #include "playback/playback_handler.h"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <new>
+#include <span>
+#include <utility>
 
 ParamManager::ParamManager() {
 	summaries[0] = {0};
@@ -86,8 +89,14 @@ Error ParamManager::setupMIDI() {
 }
 
 Error ParamManager::setupUnpatched() {
+	// Alone, the set's resolved values take a block of their own, keeping the set in the 1 KB size class.
 	void* memory_unpatched = GeneralMemoryAllocator::get().allocMaxSpeed(sizeof(UnpatchedParamSet));
 	if (memory_unpatched == nullptr) {
+		return Error::INSUFFICIENT_RAM;
+	}
+	void* memory_resolved = GeneralMemoryAllocator::get().allocMaxSpeed(UnpatchedParamSet::kResolvedBytes);
+	if (memory_resolved == nullptr) {
+		delugeDealloc(memory_unpatched);
 		return Error::INSUFFICIENT_RAM;
 	}
 
@@ -95,7 +104,8 @@ Error ParamManager::setupUnpatched() {
 	summaries[1] = summaries[0];             // Shuffle the expression params over, rather than overwriting them
 	// ParamManager owns these placement-constructed collections and destroys them before deallocation.
 	// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-	summaries[0].paramCollection = new (memory_unpatched) UnpatchedParamSet(&summaries[0]);
+	summaries[0].paramCollection =
+	    new (memory_unpatched) UnpatchedParamSet(&summaries[0], static_cast<int32_t*>(memory_resolved));
 	summaries[2] = {0};
 	expressionParamSetOffset = 1;
 	return Error::NONE;
@@ -104,7 +114,7 @@ Error ParamManager::setupUnpatched() {
 Error ParamManager::setupWithPatching() {
 	// The main collections are always allocated, moved and freed together, so they share one
 	// allocation: one block in the allocator's size classes rather than three.
-	constexpr uint32_t patched_offset = alignCollection(sizeof(UnpatchedParamSet));
+	constexpr uint32_t patched_offset = alignCollection(sizeof(UnpatchedParamSet) + UnpatchedParamSet::kResolvedBytes);
 	constexpr uint32_t patch_cables_offset = patched_offset + alignCollection(sizeof(PatchedParamSet));
 	auto* memory =
 	    static_cast<char*>(GeneralMemoryAllocator::get().allocMaxSpeed(patch_cables_offset + sizeof(PatchCableSet)));
@@ -119,7 +129,7 @@ Error ParamManager::setupWithPatching() {
 	summaries[3] = summaries[0];             // Shuffle the expression params over, rather than overwriting them
 	// ParamManager owns these placement-constructed collections and destroys them before deallocation.
 	// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-	summaries[0].paramCollection = new (memory_unpatched) UnpatchedParamSet(&summaries[0]);
+	summaries[0].paramCollection = new (memory_unpatched) UnpatchedParamSet(&summaries[0], nullptr);
 	// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
 	summaries[1].paramCollection = new (memory_patched) PatchedParamSet(&summaries[1]);
 	// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
@@ -217,6 +227,33 @@ Error ParamManager::cloneParamCollectionsFrom(ParamManager const* other, bool co
 
 	// The main collections share one allocation, as when set up; expression params have their own.
 	ParamCollectionSummary const* other_main_end = &other->summaries[other->expressionParamSetOffset];
+	// Storage a collection keeps in a block of its own comes first, so failing to get it allocates nothing else.
+	std::array<void*, PARAM_COLLECTIONS_STORAGE_NUM> separate{};
+	auto free_separate = [&] {
+		for (void*& block : separate) {
+			if (block != nullptr) {
+				delugeDealloc(block);
+				block = nullptr;
+			}
+		}
+	};
+	for (auto const* summary = otherSummary; summary != otherStopAt; summary++) {
+		uint32_t size = summary->paramCollection->separateStorageSize();
+		auto& block = separate.at(summary - other->summaries);
+		if (size != 0) {
+			block = GeneralMemoryAllocator::get().allocMaxSpeed(size);
+			if (block == nullptr) {
+				free_separate();
+				if (this == other) {
+					for (auto& own : summaries) {
+						own = ParamCollectionSummary{};
+					}
+					expressionParamSetOffset = 0;
+				}
+				return Error::INSUFFICIENT_RAM;
+			}
+		}
+	}
 	uint32_t main_size = 0;
 	for (auto const* summary = otherSummary; summary != other_main_end; summary++) {
 		main_size += alignCollection(summary->paramCollection->objectSize);
@@ -247,6 +284,7 @@ Error ParamManager::cloneParamCollectionsFrom(ParamManager const* other, bool co
 			if (main_memory != nullptr) {
 				delugeDealloc(main_memory);
 			}
+			free_separate();
 
 			if (this == other) {
 				// beenCloned() runs on a shallow copy of a NoteRow, so none of these pointers - expression included -
@@ -270,6 +308,9 @@ Error ParamManager::cloneParamCollectionsFrom(ParamManager const* other, bool co
 	while (otherSummary != otherStopAt) {
 
 		memcpy(newSummary->paramCollection, otherSummary->paramCollection, otherSummary->paramCollection->objectSize);
+		if (void* block = separate.at(otherSummary - other->summaries); block != nullptr) {
+			newSummary->paramCollection->adoptSeparateStorage(block);
+		}
 
 		newSummary->paramCollection->beenCloned(
 		    copyAutomation, reverseDirectionWithLength); // Ignore error - just means automation doesn't get cloned.
@@ -721,9 +762,8 @@ PLACE_SDRAM_TEXT PatchCable* findRouteCable(PatchCableSet* cables, int32_t id) {
 }
 
 // What a parameter's clip value record can't restore: whether the reset created a patch route or MIDI CC, so undo
-// deletes it again and redo creates it, with the polarity the reset gave it, or the polarity of a route the reset
-// deleted. Undo recreates a deleted route with its default polarity from the value record, which is newer and so
-// undone first.
+// deletes it again and redo creates it, with the polarity the reset gave it, or a zero-strength route the reset
+// deleted, which the value record, newer and so undone first, recreates but deletes again restoring its zero.
 class ConsequenceResetEntry final : public Consequence {
 public:
 	ConsequenceResetEntry(ModelStackWithParamId const* model_stack, bool created, Polarity polarity)
@@ -955,10 +995,10 @@ PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCol
 		if (stack->autoParam == nullptr) {
 			return Error::NONE;
 		}
-		// An unautomated route with a zero baseline is deleted, and undo recreates it with the default polarity of
-		// when it does, so the entry gives it back the polarity it had.
+		// An unautomated route with a zero baseline is deleted. The value record recreates it with its polarity, but
+		// one at zero strength is deleted again restoring it, so the entry brings that back.
 		if (collection->getParamKind() == deluge::modulation::params::Kind::PATCH_CABLE
-		    && !stack->autoParam->isAutomated() && scalar->getPresetValue() == 0) {
+		    && !stack->autoParam->isAutomated() && scalar->getPresetValue() == 0 && scalar->getUnclampedValue() == 0) {
 			Error error = recordResetEntry(action, stack, false,
 			                               findRouteCable(static_cast<PatchCableSet*>(collection), id)->polarity);
 			if (error != Error::NONE) {
@@ -985,6 +1025,20 @@ PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCol
 	notifyResetValue(collection, stack, old_value, automated);
 	return Error::NONE;
 }
+// Whether a reset deletes a route, one unautomated at a zero baseline, or recreates one missing with a nonzero
+// baseline. Either rebuilds the clip's patching.
+PLACE_SDRAM_TEXT bool resetChangesRoutes(PatchCableSet* cables, const PatchCablePresetValues& preset) {
+	for (int32_t c = 0; std::cmp_less(c, cables->numPatchCables); ++c) {
+		auto& cable = cables->patchCables[c];
+		if (cable.clipValue.getPresetValue() == 0 && !cable.param.isAutomated()) {
+			return true;
+		}
+	}
+	return std::ranges::any_of(std::span(preset.entries).first(preset.count), [cables](const auto& entry) {
+		return entry.value != 0 && cables->getParam(static_cast<int32_t>(entry.id)) == nullptr;
+	});
+}
+
 template <typename Reset>
 PLACE_SDRAM_TEXT Error resetPatchCableValues(PatchCableSet* cables, const PatchCablePresetValues& preset,
                                              const Reset& reset) {
@@ -1036,17 +1090,16 @@ PLACE_SDRAM_TEXT Error ParamManager::resetValuesToPreset(ModelStackWithThreeMain
 		return Error::INSUFFICIENT_RAM;
 	}
 	// Deleting or recreating a route rebuilds the clip's patching. Memory for that first, so a route the reset
-	// deletes can't stay, playing nothing, in a slot.
+	// deletes can't stay, playing nothing, in a slot. A reset which neither needs none.
 	PatchingReservation reservation;
 	for (auto* summary = summaries; apply && summary->paramCollection != nullptr; ++summary) {
 		if (summary->paramCollection->getParamKind() != Kind::PATCH_CABLE) {
 			continue;
 		}
 		auto* cables = static_cast<PatchCableSet*>(summary->paramCollection);
-		bool routes =
-		    cables->numPatchCables != 0
-		    || static_cast<ModControllableAudio*>(modelStack->modControllable)->getPresetPatchCableValues().count != 0;
-		if (routes && !reservation.add(cables)) {
+		const auto& preset =
+		    static_cast<ModControllableAudio*>(modelStack->modControllable)->getPresetPatchCableValues();
+		if (resetChangesRoutes(cables, preset) && !reservation.add(cables)) {
 			return Error::INSUFFICIENT_RAM;
 		}
 	}

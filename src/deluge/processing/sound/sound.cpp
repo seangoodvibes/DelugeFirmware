@@ -3194,8 +3194,9 @@ bool Sound::templateRoutesFit(deluge::SoundTemplate soundTemplate, ModelStackWit
 	return Output::linkedRoutesFit(modelStack, std::span(ids).first(count), empties ? cables : nullptr, reservation);
 }
 
-bool Sound::templateFits(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
-                         PatchingReservation& reservation) const {
+PLACE_SDRAM_TEXT bool Sound::templateFits(deluge::SoundTemplate soundTemplate,
+                                          ModelStackWithThreeMainThings const* modelStack,
+                                          PatchingReservation& reservation) const {
 	return reservation.add(modelStack->paramManager->getPatchCableSet())
 	       && templateRoutesFit(soundTemplate, modelStack, reservation);
 }
