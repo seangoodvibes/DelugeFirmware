@@ -7,6 +7,51 @@ Reset Param Values,
 Track Link, which edits a baseline shared by every clip of an output,
 and the issues deliberately left for later.
 
+## Background: parameters before the layers
+
+Before this work, each parameter was one `AutoParam`: a single current value (`currentValue`), plus any automation
+nodes, holding absolute values. Each clip owned a full, independent copy of its output's parameters, taken from the
+preset when the clip was made or loaded. Nothing recorded which values had come from the preset.
+
+### How it worked
+
+- **Reading.** `ParamSet::getValue()` returned `AutoParam::getCurrentValue()`. Rendering, menus, knobs and indicators
+  all read the value from the AutoParam.
+- **Playback.** Reaching each node, playback wrote the automation's value into that same current value.
+- **Editing.** Outside recording, a knob turn set the current value. On an automated parameter during playback, that
+  was a live override lasting until the next node. While stopped, playback overwrote it when it next started.
+- **Deleting automation.** The current value stayed wherever playback had left it.
+- **Saving.** A song saved the current value, then each node's absolute value and position. A preset saved the
+  current value.
+
+### Pain points
+
+| Pain point | Why it happened | Now |
+| --- | --- | --- |
+| Code needing a value had to reach into the AutoParam | It held the only value | Each layer can be read without an AutoParam (`getClipValueStorage(id)`, the owner's `getPresetValue()`), and rendering reads resolved values in one load |
+| An automation curve couldn't be moved up or down as a whole | Nodes held absolute values, and a knob turn only overrode the curve until its next node | Nodes are offsets from the clip value, so changing the clip value shifts the whole curve without rewriting it |
+| Automation irreversibly replaced the value the preset had given | Playback wrote the curve into the only value, so the value from before the automation was lost | The clip value is kept separately from the curve, and the preset's value separately again, as the owner's baseline. Automation never changes either |
+| Deleting automation kept the value of the last node played | The current value stayed where playback left it | Deleting automation reveals the clip value from before the automation |
+| A saved song's value depended on where playback was | Songs saved the current value, wherever the curve had taken it | Songs save the clip value, and the curve as offsets from it |
+| The parameters of all clips of a track couldn't be edited together | Each clip owned its values independently, with no shared preset value | Each output or sound drum owns its baselines, and with [Track Link](#track-link) an edit changes the baseline every clip shares |
+| Nothing could restore a clip's values to the preset's | Nothing recorded which values had come from the preset | [Reset Param Values](#reset-param-values) restores the clip values to their baselines |
+
+### Before and after
+
+| | Before | After |
+| --- | --- | --- |
+| Values per parameter | One current value | A baseline, a clip value (the baseline plus an offset), and an automation offset |
+| The preset's values | Copied into each clip, then forgotten | Kept by the output or sound drum, as baselines |
+| Automation nodes | Absolute values | Offsets from the clip value |
+| A knob turn on an automated parameter, outside recording | A temporary override until the next node | Sets the clip value, moving the curve with it |
+| Automation playback | Overwrites the current value | Changes only the automation offset |
+| Deleting automation | Keeps the last value played | Reveals the clip value |
+| Reading a value | Through `AutoParam::getCurrentValue()` | Each layer directly; rendering reads resolved values |
+| Song files | The current value and absolute nodes | A versioned string of the clip value and node offsets, and baselines saved with the output |
+| The song's own parameters | One current value each | A song baseline, captured on load, with its own clip values |
+| Editing every clip of a track | One clip at a time | One edit of the shared baseline, with Track Link |
+| Returning to the preset's values | Not possible | Reset Param Values |
+
 ## The three layers
 
 | Layer | Owner | Access |
@@ -785,6 +830,94 @@ Audio rendering uses a separate read-only API, reading the resolved values descr
   or virtual dispatch, and compile-time size and layout assertions keep AutoParam's two-pointer representation.
 - As elsewhere in the firmware, these boundaries don't defend against deliberate `const_cast` or
   `reinterpret_cast` misuse, or against independently modifying an owner's ClipParamValue.
+
+## Making changes
+
+These are the practices the parameter layers were built and reviewed with. Follow them for later changes, so the
+code, its tests and this document stay consistent.
+
+### Triaging an issue
+
+1. **Reproduce it first.** Write a host test which fails on the current code, using the production classes (see
+   [Tests](#tests) below). Where the code isn't built for the host, e.g. the clip loader or the sound editor, trace it
+   through the source instead, and say that it was traced.
+2. **Decide where it comes from.** Compare against the code the change was based on:
+
+   | The issue is | Then |
+   | --- | --- |
+   | Introduced by the parameter layers | Fix it in the commit that introduced it (see [History](#history)). |
+   | Already in firmware before the parameter layers | Explain it, and fix it only if it's decided to. A fix goes in its own commit, before the parameter commits, so it isn't hidden among them. |
+   | Deferred, either way | Add it to [Deferred issues](#deferred-issues), with why it was left and what a fix would take. |
+
+3. **Look for the same bug elsewhere.** A finding is usually one instance of a pattern. Check:
+   - every path to the same operation: menus, gold knobs, learned MIDI knobs, MIDI Follow, templates, the automation
+     editor and recording;
+   - both directions of undo, and a redo after it;
+   - each owner: synths, kit rows, audio clips, MIDI and the song;
+   - the clip being edited, its siblings, and the owner's backed-up managers;
+   - fallback paths, e.g. an undo record without its route snapshot.
+
+### Resolving it
+
+- **Fix the cause, at the layer that owns the decision.** `ParamCollection` decides which layer a control edits;
+  `Output::setPresetParameter()` makes linked edits; a `Consequence` reverts its own changes.
+- **All or nothing.** An operation which can't complete must change nothing and report why. Check capacity and memory
+  before changing anything, and reserve what the change will need:
+  - patch cable slots and destination tables with a `PatchingReservation` (`addRoute()` for a route created,
+    `removeRoute()` for one deleted first);
+  - MIDI CC room with `MIDIParamVector::reserve()`, counting every CC the operation creates.
+- **Undo and redo check before they start.** A consequence reserves in `Consequence::reservePatching()`, which
+  `ActionLogger::revert()` calls before the action leaves its list. Nothing may fail after that, as the logger then
+  discards the earlier history. Count what each consequence needs in the order the action reverts them.
+- **State derived from several consequences** updates in `Consequence::actionReverted()`, once all of them have
+  reverted, as the tempo clock does.
+- **Keep the audio path cheap.** Never allocate while rendering, or on a clip launch. Code that runs only on load,
+  save, clone, undo/redo or an edit goes in SDRAM, through the linker script or `PLACE_SDRAM_TEXT`, which must never
+  be used on code that can run while rendering. Render reads stay one load of a resolved value. Measure a change's
+  cost in memory and CPU, including object sizes on ARM: a new member should use existing padding where it can.
+- **Keep files compatible.** Bump the string version for a format change rather than reinterpreting an old one.
+  Convert an old file's values as they're read, together with their nodes, before an output takes a baseline from
+  them.
+- **Don't widen the change.** Leave unrelated issues for their own change, and record them as deferred.
+
+### Tests
+
+- **Production code only.** Tests compile the production sources; only external services, such as the UI, file IO,
+  MIDI and the allocator, are faked, and those fail if called unexpectedly. Never copy firmware code into a test.
+- **Every fix gets a test which fails without it.** Check that by removing the fix, rebuilding and rerunning the test,
+  then restoring the fix. A fix which can't be host-tested says so, and is checked by the ARM build.
+- **Run out of memory everywhere.** For an operation which allocates, loop over every allocation point with
+  `failAllocationAfter()`, or `failAllocationsAfter()` for containers which retry a smaller size, and check it either
+  completes or changes nothing and reports the failure.
+- **Check the history.** For undo and redo, check that a refused one returns false, shows the error, and keeps the
+  action and the earlier history where they were.
+- **Name tests as the behaviour they check,** as a sentence, e.g. `UndoingALinkedClearWithoutASlotForTheRouteIsRefused`,
+  with a comment giving the case and why it matters.
+- **Document them.** Add the test to its category in [the parameter tests' README](../../tests/unit/parameters/README.md),
+  and to the bugs table there if it guards against a bug found.
+
+### Documentation
+
+- Update this document, and the tests' README, in the same commit as the behaviour they describe.
+- Keep the structure: sections and subsections, tables for comparisons, bullets for lists. No long paragraphs.
+- Describe the code as it is at that commit, not a later one.
+
+### History
+
+- Each fix goes into the commit that introduced the issue, so every commit stands on its own. A fix to behaviour
+  already on `main` goes in a commit of its own, before the parameter commits.
+- The review branch carries the same changes as incremental commits on top, with the same final tree.
+- Every commit must pass on its own:
+
+  | Check | Passes when |
+  | --- | --- |
+  | `clang-format` | It changes nothing in the commit's changed files. |
+  | ARM build (`deluge`, Release) | It builds with no new warnings. |
+  | Host tests (`UnitTests`, `ParameterTests`, and all of `ctest`) | They all pass. |
+  | `clang-tidy` on the changed lines | It reports nothing new. |
+
+- Run the parameter tests on Linux too, where CI runs them, when a change touches the test fixtures: uninitialised
+  values can pass on macOS and fail on Linux.
 
 ## Deferred issues
 
