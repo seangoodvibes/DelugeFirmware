@@ -110,6 +110,9 @@ Binding preserves the clip value, and recalculates its offset against the new ow
 
 - Cloning a parameter set rebinds its automation to the destination's clip values after the existing memcpy.
 - A clone without automation keeps the source's effective value as its clip value.
+- Recording an audio clip into the arrangement copies each value to the next clip at the loop. An unautomated clip
+  value is copied whole, including any part past the parameter's range, so every repeat moves the same way with a
+  later baseline change.
 - Cloning a clip's routes copies every route's curve, including one patching can't use now, e.g. one controlling
   the depth of a route a linked clear removed.
 - Such a dormant curve is still repeated, trimmed, shifted and appended with the clip's other curves. One an edit
@@ -655,7 +658,7 @@ its values move with the shared baseline.
   creates it in every clip once all of them have room.
 - A route a clip creates on its own, e.g. for an automation lane, follows the shared strength.
 - A learned MIDI knob sent its current position recalls a route's full shared strength in every clip lacking it,
-  whichever clip receives it.
+  whichever clip receives it. The routes it recreates take the polarity of the receiving clip's route.
 - Without Track Link, a control of a patch route a clip doesn't have reads zero, as the route plays nothing there,
   and editing it creates the route from zero.
 
@@ -725,7 +728,8 @@ refused with nothing changed, keeping the action and the history where they were
 | Deletes a route before creating others | Credit for that route's slot, for the routes created after it |
 | Redoes a reset which recreated MIDI CCs | Room in each clip's CC array for all of them, which undo deleting a clip's only CC frees |
 | Restores a row's parameters held in the song's backed-up managers, e.g. redoing a kit clip's creation | All of the above, for the row they go back to |
-| Reverts a linked edit which had no memory for its route snapshot, so sets the value as a linked edit does | A free slot in each clip lacking the route, or, clearing it, memory to rebuild the patching of each clip it deletes the route from |
+| Reverts a linked edit which had no memory for its route snapshot, so sets the value as a linked edit does | A free slot in each clip lacking the route. Clearing a route with a shared strength instead credits the slot of each route it deletes, as it does so before the action's later changes restore theirs |
+| Restores a shared strength the owner's table has no slot for | A free slot in the table, or one at zero strength, counting those the action's clears zero first, and not those another of its changes restores |
 
 A route an action deletes before creating others is one of these:
 

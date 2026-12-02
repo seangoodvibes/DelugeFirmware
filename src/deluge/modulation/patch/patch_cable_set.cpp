@@ -300,6 +300,14 @@ void forEachDormantCurve(PatchCableSet& cables, uint32_t const* automated, Visit
 }
 } // namespace
 
+std::optional<Polarity> PatchCableSet::routePolarity(int32_t paramId) {
+	PatchSource source = PatchSource::NOT_AVAILABLE;
+	ParamDescriptor destination;
+	dissectParamId(paramId, &destination, &source);
+	uint8_t c = getPatchCableIndex(source, destination);
+	return c != 255 ? std::optional(patchCables[c].polarity) : std::nullopt;
+}
+
 bool PatchCableSet::setupPatching(ModelStackWithParamCollection const* modelStack, bool keepPatchingOnFailure) {
 	std::array<Destination*, 2> tables{};
 	// A reserved set takes its reserved tables, then rebuilds into them in place.

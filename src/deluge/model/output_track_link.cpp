@@ -176,6 +176,10 @@ public:
 	// all its changes have reverted.
 	PLACE_SDRAM_TEXT bool reservePatching(TimeType /*time*/, ModelStack* model_stack,
 	                                      PatchingReservation& reservation) override {
+		// The first change of the action to reserve checks the whole action's shared strengths fit.
+		if (deletions_counted != reservation.serial() && !baselineSlotsFit()) {
+			return false;
+		}
 		for (Consequence* cons = this; cons != nullptr; cons = cons->next) {
 			auto* change = static_cast<PresetParamChange*>(cons);
 			if (cons->type == PRESET_PARAM_CHANGE && change->deletions_counted != reservation.serial()) {
@@ -196,7 +200,7 @@ private:
 			return true;
 		}
 		if (!routes.known()) {
-			return !restored || reserveUnsnapshottedRoutes(song, reservation);
+			return reserveUnsnapshottedRoutes(song, reservation, restored);
 		}
 		Error error = visitOutputParameters(
 		    output, song, owner, kind, id,
@@ -219,11 +223,19 @@ private:
 		return error == Error::NONE;
 	}
 
-	// Without a snapshot, reverting sets the value as a linked edit does (revertNow()): it creates the route in each
-	// clip and backup lacking it, needing a free slot there, or, clearing the route, deletes it from each it leaves
-	// without effect. Reserved here, as the linked edit checks too late, once undo has taken the action.
-	PLACE_SDRAM_TEXT bool reserveUnsnapshottedRoutes(Song* song, PatchingReservation& reservation) const {
+	// Without a snapshot, reverting sets the value as a linked edit does (revertNow()). Restoring a value creates the
+	// route in each clip and backup lacking it, needing a free slot there. Clearing one which has a shared strength
+	// deletes the route from each clip it leaves without effect, before the action's later changes restore theirs, so
+	// those slots count as free. Reserved here, as the linked edit checks too late, once undo has taken the action.
+	PLACE_SDRAM_TEXT bool reserveUnsnapshottedRoutes(Song* song, PatchingReservation& reservation,
+	                                                 bool restored) const {
 		bool creates = value != 0 || offset_shift != 0;
+		if (creates != restored) {
+			return true;
+		}
+		if (!creates && *static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues().find(id) == 0) {
+			return true;
+		}
 		Error error = visitOutputParameters(
 		    output, song, owner, kind, id,
 		    [&](ModelStackWithParamId* stack, Clip*) {
@@ -234,10 +246,55 @@ private:
 			    }
 			    AutoParam* param = scalar != nullptr ? cables->getParam(id) : nullptr;
 			    bool deletes = param != nullptr && scalar->getOffset() == 0 && !param->isAutomated();
-			    return !deletes || reservation.add(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
+			    return !deletes || reservation.removeRoute(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
 		    },
 		    true);
 		return error == Error::NONE;
+	}
+
+	// Whether the shared strengths the action's changes restore fit in their owners' tables. A route restored without
+	// a slot of its own takes a free one, or reuses one at zero strength, including one a change of the action
+	// returns to zero first (revert()), but not one another change restores.
+	[[nodiscard]] PLACE_SDRAM_TEXT bool baselineSlotsFit() const {
+		auto changes = [&](auto&& visit) {
+			for (Consequence const* cons = this; cons != nullptr; cons = cons->next) {
+				auto const* change = static_cast<PresetParamChange const*>(cons);
+				if (cons->type == PRESET_PARAM_CHANGE && change->kind == Kind::PATCH_CABLE) {
+					visit(*change);
+				}
+			}
+		};
+		bool fits = true;
+		changes([&](PresetParamChange const& of_owner) {
+			auto const& table = static_cast<ModControllableAudio*>(of_owner.owner)->getPresetPatchCableValues();
+			auto restores = [&](uint32_t route) {
+				bool found = false;
+				changes([&](PresetParamChange const& change) {
+					found = found
+					        || (change.owner == of_owner.owner && std::bit_cast<uint32_t>(change.id) == route
+					            && (change.value != 0 || change.offset_shift != 0));
+				});
+				return found;
+			};
+			int32_t available = kMaxNumPatchCables - table.count;
+			for (auto const& entry : std::span(table.entries).first(table.count)) {
+				bool zeroed = false;
+				changes([&](PresetParamChange const& change) {
+					zeroed = zeroed
+					         || (change.owner == of_owner.owner && std::bit_cast<uint32_t>(change.id) == entry.id
+					             && change.value == 0 && change.offset_shift == 0);
+				});
+				available += static_cast<int32_t>((entry.value == 0 || zeroed) && !restores(entry.id));
+			}
+			int32_t needed = 0;
+			changes([&](PresetParamChange const& change) {
+				needed += static_cast<int32_t>(change.owner == of_owner.owner
+				                               && (change.value != 0 || change.offset_shift != 0)
+				                               && table.find(change.id) == &PatchCablePresetValues::zero);
+			});
+			fits = fits && needed <= available;
+		});
+		return fits;
 	}
 
 	PLACE_SDRAM_TEXT Error revertNow(Song* song) {
@@ -573,6 +630,12 @@ PLACE_SDRAM_TEXT Error Output::recallLinkedRoute(ModelStackWithParamId const* mo
 	int32_t value = *owner->getPresetPatchCableValues().find(modelStack->paramId);
 	if (value == 0 || !anyLacks(output, modelStack->song, owner, Kind::PATCH_CABLE, modelStack->paramId)) {
 		return Error::NONE;
+	}
+	// As any linked edit of a route the edited clip has, the routes it recreates take that route's polarity.
+	std::optional<CreatedRoutePolarity> polarity;
+	std::optional<Polarity> edited = static_cast<PatchCableSet*>(collection)->routePolarity(modelStack->paramId);
+	if (edited.has_value()) {
+		polarity.emplace(*edited);
 	}
 	return output->setPresetParameter(modelStack->song, owner, Kind::PATCH_CABLE, modelStack->paramId, value);
 }

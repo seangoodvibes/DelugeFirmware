@@ -135,15 +135,11 @@ void ParamCollection::setValueFromControl(int32_t value, ModelStackWithParamId c
 		// Routes the edit creates in clips lacking it take the polarity of the edited clip's, so switching clips
 		// doesn't change the modulation.
 		std::optional<Output::CreatedRoutePolarity> polarity;
-		if (getParamKind() == Kind::PATCH_CABLE && clip != nullptr) {
-			auto* cables = static_cast<PatchCableSet*>(this);
-			PatchSource source = PatchSource::NOT_AVAILABLE;
-			ParamDescriptor destination;
-			PatchCableSet::dissectParamId(modelStack->paramId, &destination, &source);
-			uint8_t c = cables->getPatchCableIndex(source, destination);
-			if (c != 255) {
-				polarity.emplace(cables->patchCables[c].polarity);
-			}
+		std::optional<Polarity> edited = getParamKind() == Kind::PATCH_CABLE
+		                                     ? static_cast<PatchCableSet*>(this)->routePolarity(modelStack->paramId)
+		                                     : std::nullopt;
+		if (edited.has_value()) {
+			polarity.emplace(*edited);
 		}
 		Error error = output->setPresetParameter(modelStack->song, modelStack->modControllable, getParamKind(),
 		                                         modelStack->paramId, value);

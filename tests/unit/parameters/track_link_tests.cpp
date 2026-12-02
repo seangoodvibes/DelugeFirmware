@@ -2512,4 +2512,114 @@ TEST(TrackLinkTests, UndoingALinkedClearWithoutARouteSnapshotOrASlotIsRefused) {
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 }
 
+// A learned MIDI knob sent its current position recalls a route in every clip lacking it. The routes it recreates
+// take the polarity of the receiving clip's route, as any linked edit's do.
+TEST(TrackLinkTests, RecallingARouteGivesItTheEditedRoutesPolarity) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	LinkedWorld::setPolarity(world.a.paramManager, kRoute, Polarity::UNIPOLAR);
+	world.deleteRoute(world.b, kRoute);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	CHECK(Output::recallLinkedRoute(world.stack(memory, world.a, kRoute)) == Error::NONE);
+	CHECK_EQUAL(kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == Polarity::UNIPOLAR);
+}
+
+// Undoing a linked clear restores the route's shared strength, which needs a slot in the owner's table. One a preset
+// save has filled with other routes' nonzero strengths refuses the undo, keeping the action and the earlier history.
+TEST(TrackLinkTests, UndoingALinkedClearWithoutASharedStrengthSlotIsRefused) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	Action* earlier = actionLogger.firstAction[BEFORE];
+	CHECK(earlier != nullptr);
+	// A template can remove the route locally while the output still has its baseline.
+	for (LinkedClip* clip : world.clips()) {
+		world.deleteRoute(*clip, kRoute);
+	}
+	for (int32_t i = 0; i < kMaxNumPatchCables; ++i) {
+		world.addRoute(world.a, otherRoute(i), kStrength);
+	}
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	Action* clear = actionLogger.firstAction[BEFORE];
+	CHECK(clear != nullptr && clear->nextAction == earlier);
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	PresetSaveValues saved;
+	DiscardingJsonSerializer writer;
+	LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(writer, false);
+	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	CHECK(world.sound.getPresetPatchCableValues().find(kRoute) == &PatchCablePresetValues::zero);
+	for (int32_t i = 0; i < kMaxNumPatchCables; ++i) {
+		CHECK_EQUAL(kStrength, world.linkedValue(otherRoute(i)));
+	}
+	parameter_test::displayed_error = Error::NONE;
+	const bool reverted = actionLogger.revert(BEFORE, false, false);
+	CHECK(parameter_test::displayed_error == Error::INSUFFICIENT_RAM);
+	CHECK(actionLogger.firstAction[BEFORE] == clear);
+	CHECK_FALSE(reverted);
+	CHECK(clear->nextAction == earlier);
+}
+
+// An action which cleared a route and added another in a full clip, the second without memory for its route
+// snapshot, is undone by clearing the added route first. Undo counts the slot that frees for the route it restores.
+TEST(TrackLinkTests, UndoingARouteSwapCountsTheSlotAnUnsnapshottedClearFrees) {
+	const int32_t added = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.fill(world.b);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, added));
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	auto* action = actionLogger.firstAction[BEFORE];
+	auto* first = action->firstConsequence;
+	// Refuse the optional topology snapshot while allowing the linked edit to complete.
+	parameter_test::failAllocationAfter(8);
+	const Error edited = world.setLinked(added, kStrength);
+	parameter_test::resetAllocator();
+	CHECK(edited == Error::NONE);
+	CHECK(action->firstConsequence != first);
+	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
+	CHECK(action->firstConsequence->next == first);
+	parameter_test::displayed_error = Error::NONE;
+	bool undone = actionLogger.revert(BEFORE, false, false);
+	CHECK_TEXT(undone, "Undo refused the swap even though removing the second route frees a slot");
+	CHECK(parameter_test::displayed_error == Error::NONE);
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, added));
+}
+
+// Recording an audio clip into the arrangement copies its values to the next clip at each loop. An unautomated value
+// a linked edit pushed past its range is copied whole, so returning the shared value gives every repeat the same
+// gain.
+TEST(TrackLinkTests, RecordingIntoTheArrangementCopiesAClipValuePastItsRangeWhole) {
+	LinkedSound owner;
+	ParamManagerForTimeline source;
+	ParamManagerForTimeline next;
+	CHECK(source.setupUnpatched() == Error::NONE);
+	source.getUnpatchedParamSet()->kind = params::Kind::UNPATCHED_GLOBAL;
+	CHECK(owner.bindPresetValues(&source));
+	constexpr int32_t id = params::UNPATCHED_VOLUME;
+	auto* src = source.getUnpatchedParamSet();
+	auto* baseline = owner.getPresetValueStorage(src->getParamKind(), id);
+	if (baseline == nullptr) {
+		FAIL("No baseline");
+		return;
+	}
+	*baseline = 0;
+	src->getClipValueStorage(id)->setValue(INT32_MAX);
+	// A linked gain edit pushes this clip beyond the audible maximum.
+	*baseline = kStrength;
+	parameterBaselinesChanged();
+	CHECK(next.cloneParamCollectionsFrom(&source, true) == Error::NONE);
+	CHECK(owner.bindPresetValues(&next));
+	auto* dst = next.getUnpatchedParamSet();
+	CHECK_EQUAL(src->getClipValueStorage(id)->getUnclampedValue(), dst->getClipValueStorage(id)->getUnclampedValue());
+	// AudioClip::posReachedEnd carries overrides onto the next arrangement-only clip.
+	dst->copyOverridingFrom(src);
+	*baseline = 0;
+	parameterBaselinesChanged();
+	CHECK_EQUAL(INT32_MAX, src->params[id].getCurrentValue());
+	CHECK_EQUAL(src->params[id].getCurrentValue(), dst->params[id].getCurrentValue());
+}
+
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

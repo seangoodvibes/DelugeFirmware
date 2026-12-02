@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-231 parameter tests, in the binaries described below.
+235 parameter tests, in the binaries described below.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
 automation relative to the clip value), how those layers are stored, edited, saved, loaded and rendered, and
@@ -54,15 +54,15 @@ fail with its fix removed.
 
 | Bug | How it showed | Tests |
 | --- | --- | --- |
-| An undo or redo failing after the action had left the history | The logger then discarded every earlier action, or the undo reported success with the route still missing | `AnUndoRefusedForMemoryKeepsTheHistory`<br>`UndoingALinkedClearWithoutASlotForTheRouteIsRefused`<br>`UndoingALinkedClearWithoutARouteSnapshotOrASlotIsRefused`<br>`RedoingAResetWithoutASlotForTheRouteIsRefused`<br>`UndoingAResetWithoutASlotForADeletedRouteIsRefused`<br>`UndoingAResetWhichExchangedRoutesInAFullClip`<br>`UndoingAnActionWhichSwappedRoutesInAFullClip`<br>`ABackedUpManagersCollectionsCountAsPresentForUndo` |
+| An undo or redo failing after the action had left the history | The logger then discarded every earlier action, or the undo reported success with the route still missing | `AnUndoRefusedForMemoryKeepsTheHistory`<br>`UndoingALinkedClearWithoutASlotForTheRouteIsRefused`<br>`UndoingALinkedClearWithoutARouteSnapshotOrASlotIsRefused`<br>`RedoingAResetWithoutASlotForTheRouteIsRefused`<br>`UndoingAResetWithoutASlotForADeletedRouteIsRefused`<br>`UndoingAResetWhichExchangedRoutesInAFullClip`<br>`UndoingAnActionWhichSwappedRoutesInAFullClip`<br>`ABackedUpManagersCollectionsCountAsPresentForUndo`<br>`UndoingALinkedClearWithoutASharedStrengthSlotIsRefused`<br>`UndoingARouteSwapCountsTheSlotAnUnsnapshottedClearFrees` |
 | A linked edit applied to some clips and not others | A full clip skipped, or a zero-strength route left using a clip's last cable slot | `ALinkedEditNeedingAFullClipsSlotChangesNothingButClearingNeedsNone`<br>`ALinkedClearWithoutMemoryDeletesTheRouteEverywhereOrNowhere`<br>`RecallingARouteWithoutMemoryCreatesItInNoClip`<br>`ALinkedEditWithoutMemoryToPatchARouteKeepsEachClipsPatching`<br>`TheFirstLinkedEditMovesARouteAClipCreatedOnItsOwn`<br>`TemplateRoutesMustAllFitInEveryLinkedClip` |
-| Routes created with a different polarity in each clip | Switching clips changed how a source modulated its destination | `EachUndoAndRedoRestoresThePolaritiesItsDeletionLeft`<br>`ARouteALinkedEditCreatesTakesTheEditedRoutesPolarity`<br>`ARouteALinkedEditCreatesTakesTheMenusPolarityInEveryClip`<br>`SavingAPresetGivesACreatedRouteTheSavedPolarity`<br>`ASongSavesARoutesPolarityWithItsStrength` |
+| Routes created with a different polarity in each clip | Switching clips changed how a source modulated its destination | `EachUndoAndRedoRestoresThePolaritiesItsDeletionLeft`<br>`ARouteALinkedEditCreatesTakesTheEditedRoutesPolarity`<br>`ARouteALinkedEditCreatesTakesTheMenusPolarityInEveryClip`<br>`SavingAPresetGivesACreatedRouteTheSavedPolarity`<br>`ASongSavesARoutesPolarityWithItsStrength`<br>`RecallingARouteGivesItTheEditedRoutesPolarity` |
 | Depth automation of a cleared route lost or misplaced | After restoring the route, the depth played flat, shifted twice, or held an old value until its next node | `DuplicatingAClipKeepsTheDepthCurveOfAClearedRoute`<br>`DoublingAClipRepeatsTheDepthCurveOfAClearedRoute`<br>`ARouteClearedDuringASongSaveKeepsItsDepthRoutes`<br>`ShiftingAClipMovesARestoredDormantCurveOnce`<br>`RestoringARouteDuringPlaybackTakesItsDepthUpFromThePlayPosition`<br>`RestoringARouteBetweenEventsTakesItsDepthUpFromTheLivePosition` |
 | A parameter changing while the file was written | A saved value mixing two states, a CC written twice, or a polarity paired with another cable's strength | `LayeredStringIsWrittenFromOneCopyWhileTheParameterChanges`<br>`MidiCurveEditedDuringSaveIsWrittenFromOneCopy`<br>`MidiCCAddedDuringSaveIsCreatedAndEachCCIsWrittenOnce`<br>`ExpressionAutomationStartedDuringSaveIsWrittenFromOneCopy`<br>`PresetSaveRetainsSerializedValueWhileAutomationAdvances` |
 | A load losing data without saying so | A curve shortened, or baselines missing, after loading without memory | `ACurveWithoutMemoryForItsNodesFailsTheLoad`<br>`LayeredStringReportsNodesItCouldNotHold`<br>`LoadingSynthBaselinesWithoutMemoryFails` |
 | The JSON reader losing the fields after one it didn't know | Parameters after an unknown field, string, literal or decimal number didn't load | `UnknownJsonFieldsAreSkippedWithoutLosingNextParameter`<br>`UnknownJsonValuesIgnoreBracesAndQuotesInStrings`<br>`UnknownJsonLiteralsDoNotConsumeFollowingParameters`<br>`UnknownJsonNumbersDoNotConsumeFollowingParameters`<br>`EmptyJsonParameterTableDoesNotConsumeNextValue` |
 | Baselines taken after a failed bind treated as real | Reset kept an edit as the baseline, or undo restored zero | `ResettingToBaselinesTakenLateIsRefused`<br>`ACloneTakesWhetherItsBaselinesMayBeLate`<br>`APresetSaveAllowsResettingToBaselinesTakenLate`<br>`UndoingALinkedEditAfterAFailedBindRestoresTheClipValue` |
-| A value past a parameter's range clamped by an edit | A hidden overshoot lost, so the value came back wrong after moving into range | `ClipEditRetainsUnclampedCurveOvershoot`<br>`PastingACurvePastTheRangeKeepsItsShape`<br>`HoldingARegionKeepsItsValuePastTheRange`<br>`UndoPreservesScalarOvershootAfterLinkedBaselineChange`<br>`RebindingSamePresetPreservesClippedOvershoot` |
+| A value past a parameter's range clamped by an edit | A hidden overshoot lost, so the value came back wrong after moving into range | `ClipEditRetainsUnclampedCurveOvershoot`<br>`PastingACurvePastTheRangeKeepsItsShape`<br>`HoldingARegionKeepsItsValuePastTheRange`<br>`UndoPreservesScalarOvershootAfterLinkedBaselineChange`<br>`RebindingSamePresetPreservesClippedOvershoot`<br>`RecordingIntoTheArrangementCopiesAClipValuePastItsRangeWhole` |
 | A knob or MIDI CC reporting a value that isn't playing | A route's knob showed more than rendering plays; an external synth missed the first CC after loading | `ARoutesKnobShowsTheStrengthPlayed`<br>`AMidiCcLoadsAtItsClipValueSoItsFirstValueIsSent` |
 
 ## Test categories
@@ -84,6 +84,7 @@ them back into range, and ramps that stall or wrap.
 
 | Test | Group | What it checks |
 | --- | --- | --- |
+| `RecordingIntoTheArrangementCopiesAClipValuePastItsRangeWhole` | TrackLinkTests | Recording an audio clip into the arrangement copies its values to the next clip at each loop. An unautomated value a linked edit pushed past its range is copied whole, so returning the shared value gives every repeat the same gain. |
 | `UneditedClipUsesPreset` | ParameterValueTests | Unedited clip uses preset. |
 | `ScalarEditDoesNotChangePreset` | ParameterValueTests | Scalar edit does not change preset. |
 | `SharedPresetChangePreservesIndependentClipOffsets` | ParameterValueTests | Shared preset change preserves independent clip offsets. |
@@ -439,6 +440,7 @@ them.
 | `ARouteALinkedEditCreatesTakesTheMenusPolarityInEveryClip` | TrackLinkTests | A route a linked edit creates, e.g. setting its strength in the patch cable menu, takes the polarity the menu shows in every clip it's created in, so switching clips doesn't change the modulation. One a clip has keeps its own. |
 | `ARouteALinkedEditCreatesTakesTheEditedRoutesPolarity` | TrackLinkTests | A linked edit of a route the edited clip has, e.g. its strength in the patch cable menu or a gold knob, gives the clips lacking it the edited route's polarity, whatever the default. |
 | `TheFirstLinkedEditMovesARouteAClipCreatedOnItsOwn` | TrackLinkTests | A route a clip created on its own, before Track Link, is bound to a zero baseline. The first linked edit of it gives it a baseline slot and binds it there, so it moves with the edit, keeping its local offset. |
+| `RecallingARouteGivesItTheEditedRoutesPolarity` | TrackLinkTests | A learned MIDI knob sent its current position recalls a route in every clip lacking it. The routes it recreates take the polarity of the receiving clip's route, as any linked edit's do. |
 
 ### Track Link: undo and redo
 
@@ -475,6 +477,8 @@ which fails after the action has left the history, which made the logger discard
 | `AConsequenceHearsItsActionFinishRevertingInEachDirection` | TrackLinkTests | State derived from several consequences, e.g. the tempo clock from the tempo's value and curve, updates once all of them have reverted, in either direction, wherever its own consequence is in the action. |
 | `UndoingALinkedClearWithoutASlotForTheRouteIsRefused` | TrackLinkTests | Undoing a linked clear needs a free cable slot for the route in each clip it restores it to. A clip whose slots a preset save has filled since refuses the undo, keeping the action and the earlier history. |
 | `UndoingALinkedClearWithoutARouteSnapshotOrASlotIsRefused` | TrackLinkTests | A linked clear without memory for its route snapshot is undone by setting the value as a linked edit does, which needs a free slot in each clip lacking the route. One a preset save has filled since refuses the undo, keeping the action and the earlier history. |
+| `UndoingALinkedClearWithoutASharedStrengthSlotIsRefused` | TrackLinkTests | Undoing a linked clear restores the route's shared strength, which needs a slot in the owner's table. One a preset save has filled with other routes' nonzero strengths refuses the undo, keeping the action and the earlier history. |
+| `UndoingARouteSwapCountsTheSlotAnUnsnapshottedClearFrees` | TrackLinkTests | An action which cleared a route and added another in a full clip, the second without memory for its route snapshot, is undone by clearing the added route first. Undo counts the slot that frees for the route it restores. |
 
 ### Track Link: memory and capacity
 

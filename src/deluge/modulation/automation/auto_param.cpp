@@ -58,6 +58,13 @@ void AutoParam::copyOverridingFrom(AutoParam* otherParam) {
 		setOverridingTime(otherParam->getOverridingTime());
 		resetInterpolationIncrement();
 	}
+	// An unautomated clip value can hold more than its playing value, e.g. after a linked edit pushed it past the
+	// range. Copy it whole, so a later edit bringing it back into range gives the same value as the original.
+	if (!isAutomated() && !otherParam->isAutomated() && clipValue() != nullptr && otherParam->clipValue() != nullptr) {
+		clipValue()->setUnclampedValue(otherParam->getUnclampedClipValue());
+		clearAutomationOffset();
+		return;
+	}
 	setCurrentValueBasicForSetup(otherParam->getCurrentValue());
 }
 

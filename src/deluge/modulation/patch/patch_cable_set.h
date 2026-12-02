@@ -21,6 +21,7 @@
 #include "modulation/patch/patch_cable.h"
 #include <algorithm>
 #include <array>
+#include <optional>
 
 class Song;
 struct PatchCablePresetValues;
@@ -194,6 +195,8 @@ public:
 	static void dissectParamId(uint32_t paramId, ParamDescriptor* destinationParamDescriptor, PatchSource* s);
 	// Whether a route ID, e.g. one read from a file, names a source and destination patching can use.
 	static bool isValidParamId(uint32_t paramId);
+	// The polarity of the route, if the set has it.
+	[[nodiscard]] std::optional<Polarity> routePolarity(int32_t paramId);
 
 private:
 	[[gnu::noinline]] void refreshResolved() const;
