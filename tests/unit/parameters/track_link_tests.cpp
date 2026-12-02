@@ -20,6 +20,7 @@
 #include "modulation/params/param_manager.h"
 #include "modulation/patch/patch_cable_set.h"
 #include "playback/playback_handler.h"
+#include "storage/flash_storage.h"
 #include "storage/preset_save_values.h"
 #include "storage/storage_manager.h"
 #include <algorithm>
@@ -2620,6 +2621,172 @@ TEST(TrackLinkTests, RecordingIntoTheArrangementCopiesAClipValuePastItsRangeWhol
 	parameterBaselinesChanged();
 	CHECK_EQUAL(INT32_MAX, src->params[id].getCurrentValue());
 	CHECK_EQUAL(src->params[id].getCurrentValue(), dst->params[id].getCurrentValue());
+}
+
+// An arrangement repeat copies the automated value it plays from the clip it repeats. A linked edit can push that
+// value past the range, so the repeat must copy it whole: clamped, lowering the shared value again would leave the
+// repeat quieter than its source until the next node.
+TEST(TrackLinkTests, ArrangementRepeatCopiesAnAutomatedValuePastItsRangeWhole) {
+	LinkedSound owner;
+	ParamManagerForTimeline source;
+	ParamManagerForTimeline next;
+	CHECK(source.setupUnpatched() == Error::NONE);
+	auto* src = source.getUnpatchedParamSet();
+	src->kind = params::Kind::UNPATCHED_GLOBAL;
+	CHECK(owner.bindPresetValues(&source));
+	constexpr int32_t id = params::UNPATCHED_VOLUME;
+	auto* baseline = owner.getPresetValueStorage(src->getParamKind(), id);
+	CHECK(baseline != nullptr);
+	if (baseline == nullptr) {
+		return;
+	}
+	*baseline = 0;
+	src->getClipValueStorage(id)->setValue(0);
+	CHECK(src->params[id].setNodeAtPos(8, 0x70000000, false) >= 0);
+	CHECK(src->params[id].setNodeAtPos(16, 0x70000000, false) >= 0);
+	src->params[id].grabValueFromPos(0, 32);
+	*baseline = 0x20000000;
+	parameterBaselinesChanged();
+	CHECK_EQUAL(INT32_MAX, src->params[id].getCurrentValue());
+	CHECK(next.cloneParamCollectionsFrom(&source, true) == Error::NONE);
+	CHECK(owner.bindPresetValues(&next));
+	auto* dst = next.getUnpatchedParamSet();
+	dst->params[id].grabValueFromPos(0, 32);
+	dst->copyOverridingFrom(src);
+	LinkedOutput output(&owner);
+	LinkedClip timeline(&output);
+	timeline.lastProcessedPos = 0;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* position = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), nullptr, &owner, &timeline, &next)
+	                     ->addParamCollectionAndId(dst, next.getUnpatchedParamSetSummary(), id)
+	                     ->addAutoParam(&dst->params[id]);
+	CHECK_EQUAL(8, dst->params[id].processCurrentPos(position, false, false, true, false));
+	*baseline = 0;
+	parameterBaselinesChanged();
+	CHECK_EQUAL(0x70000000, dst->params[id].getValueAtPos(0, 32));
+	CHECK_EQUAL(src->params[id].getCurrentValue(), dst->params[id].getCurrentValue());
+}
+
+// A route the preset saved with a polarity other than the default comes back with that polarity when Reset
+// recreates it in a clip which lost it, so the modulation sounds as the preset does.
+TEST(TrackLinkTests, ResetRecreatesARouteWithThePolarityThePresetSaved) {
+	LinkedWorld world;
+	world.addRoute(world.a, kRoute, kStrength);
+	const Polarity saved_polarity = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR
+	                                    ? Polarity::UNIPOLAR
+	                                    : Polarity::BIPOLAR;
+	auto save = [&] {
+		PresetSaveValues saved;
+		DiscardingJsonSerializer writer;
+		LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(writer, false);
+		CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	};
+	// A save before the polarity changed gave the baseline the old one, which the later save replaces.
+	save();
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	LinkedWorld::setPolarity(world.a.paramManager, kRoute, saved_polarity);
+	save();
+	world.output.trackLink = false;
+	world.deleteRoute(world.b, kRoute);
+	CHECK(resetClip(world, world.b) != nullptr);
+	CHECK_EQUAL(kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == saved_polarity);
+}
+
+// A Reset which runs out of memory creating a route keeps its action, holding only what it changed: redo, once
+// memory is back, mustn't create the route the Reset never did.
+TEST(TrackLinkTests, RedoLeavesARouteAFailedResetNeverCreated) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.b, kRoute);
+	LinkedWorld::forgetUndo();
+	world.output.trackLink = false;
+	auto* action =
+	    actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED, ActionOrigin::RESET_PARAM_VALUES);
+	CHECK(action != nullptr);
+	if (action == nullptr) {
+		return;
+	}
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.b,
+	                                                             &world.b.paramManager);
+	CHECK(world.b.paramManager.resetValuesToPreset(stack, *action, false) == Error::NONE);
+	parameter_test::failAllocationsAfter(0, 100);
+	const Error error = world.b.paramManager.resetValuesToPreset(stack, *action, true);
+	parameter_test::resetAllocator();
+	CHECK(error == Error::INSUFFICIENT_RAM);
+	actionLogger.closeAction(ActionType::MISC);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	LinkedWorld::undo();
+	LinkedWorld::redo();
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+}
+
+// Undoing a Reset which deleted a route gives it back the polarity it had, even one equal to the default when
+// deleted, after the default changed.
+TEST(TrackLinkTests, ResetUndoRestoresADeletedRoutesPolarityAfterTheDefaultChanges) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.addRoute(world.b, kRoute, kStrength);
+	const Polarity initial = FlashStorage::defaultPatchCablePolarity;
+	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == initial);
+	CHECK(resetClip(world, world.b) != nullptr);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	FlashStorage::defaultPatchCablePolarity = initial == Polarity::BIPOLAR ? Polarity::UNIPOLAR : Polarity::BIPOLAR;
+	const bool reverted = actionLogger.revert(BEFORE, false, false);
+	FlashStorage::defaultPatchCablePolarity = initial;
+	CHECK(reverted);
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == initial);
+}
+
+// With Track Link, the Sample template checks its velocity-to-volume route fits the sound's shared strengths
+// before changing anything. A bind which failed for memory leaves the baselines to be captured by the first edit,
+// filling the table with the clip's routes, so the check must capture them first, or the template deletes every
+// local route and then fails to add its own.
+TEST(TrackLinkTests, SampleTemplateFitCountsTheRoutesALateBindCaptures) {
+	LinkedSound owner;
+	LinkedOutput output{&owner};
+	output.trackLink = true;
+	LinkedWorld world;
+	world.fill(world.a);
+	world.a.output = &output;
+	auto& manager = world.a.paramManager;
+	auto& cables = LinkedWorld::cables(manager);
+	parameter_test::failAllocationAfter(0);
+	const bool bound = owner.bindPresetValues(&manager);
+	parameter_test::resetAllocator();
+	CHECK_FALSE(bound);
+	constexpr int32_t velocity = routeId(PatchSource::VELOCITY, params::LOCAL_VOLUME);
+	CHECK_FALSE(LinkedWorld::hasRoute(manager, velocity));
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack =
+	    setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &owner, &world.a, &manager);
+	PatchingReservation reservation;
+	CHECK(reservation.add(&cables));
+	// The clip's routes fill the table of shared strengths, leaving no slot for velocity to volume.
+	CHECK_FALSE(Output::linkedRoutesFit(stack, std::array{velocity}, &cables, reservation));
+	CHECK_EQUAL(kMaxNumPatchCables, owner.getPresetPatchCableValues().count);
+	CHECK_EQUAL(kMaxNumPatchCables, cables.numPatchCables);
+}
+
+// Redoing a Reset which recreated a route gives it the polarity the Reset did, even after the default changed.
+TEST(TrackLinkTests, ResetRedoRecreatesARouteWithThePolarityTheResetGaveIt) {
+	LinkedWorld world;
+	const Polarity initial = FlashStorage::defaultPatchCablePolarity;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.output.trackLink = false;
+	world.deleteRoute(world.b, kRoute);
+	LinkedWorld::forgetUndo();
+	CHECK(resetClip(world, world.b) != nullptr);
+	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == initial);
+	LinkedWorld::undo();
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	FlashStorage::defaultPatchCablePolarity = initial == Polarity::BIPOLAR ? Polarity::UNIPOLAR : Polarity::BIPOLAR;
+	LinkedWorld::redo();
+	FlashStorage::defaultPatchCablePolarity = initial;
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == initial);
 }
 
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

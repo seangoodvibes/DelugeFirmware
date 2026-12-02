@@ -710,9 +710,19 @@ PLACE_SDRAM_TEXT void notifyResetValue(ParamCollection* collection, ModelStackWi
 	}
 }
 
+// The cable of a route, or nullptr if the set doesn't have it.
+PLACE_SDRAM_TEXT PatchCable* findRouteCable(PatchCableSet* cables, int32_t id) {
+	PatchSource source = PatchSource::NOT_AVAILABLE;
+	ParamDescriptor destination;
+	PatchCableSet::dissectParamId(id, &destination, &source);
+	uint8_t c = cables->getPatchCableIndex(source, destination);
+	return c != 255 ? &cables->patchCables[c] : nullptr;
+}
+
 // What a parameter's own snapshot can't restore: whether the reset created a patch route or MIDI CC, so undo
-// deletes it again and redo creates it, or the polarity of a route the reset deleted. Undo recreates a deleted
-// route with its default polarity from the snapshot, which is newer and so undone first.
+// deletes it again and redo creates it, with the polarity the reset gave it, or the polarity of a route the reset
+// deleted. Undo recreates a deleted route with its default polarity from the snapshot, which is newer and so
+// undone first.
 class ConsequenceResetEntry final : public Consequence {
 public:
 	ConsequenceResetEntry(ModelStackWithParamId const* model_stack, bool created, Polarity polarity)
@@ -737,16 +747,11 @@ public:
 		bool cable = collection->getParamKind() == deluge::modulation::params::Kind::PATCH_CABLE;
 		if (!created_) {
 			if (time == BEFORE && cable) {
-				auto* cables = static_cast<PatchCableSet*>(collection);
-				PatchSource source = PatchSource::NOT_AVAILABLE;
-				ParamDescriptor destination;
-				PatchCableSet::dissectParamId(stack->paramId, &destination, &source);
-				uint8_t c = cables->getPatchCableIndex(source, destination);
-				if (c != 255) {
-					// Rendering reads the polarity directly, so no patching setup is needed.
-					cables->patchCables[c].polarity = polarity_;
-				}
+				setPolarity(static_cast<PatchCableSet*>(collection), stack->paramId);
 			}
+			return Error::NONE;
+		}
+		if (!applied_) {
 			return Error::NONE;
 		}
 		if (time == BEFORE) {
@@ -765,8 +770,26 @@ public:
 		// The reset recreated it at its baseline.
 		ClipParamValue* scalar = collection->getClipValueStorage(param_stack->paramId);
 		scalar->setValue(scalar->getPresetValue());
+		if (cable) {
+			setPolarity(static_cast<PatchCableSet*>(collection), param_stack->paramId);
+		}
 		notifyResetValue(collection, param_stack, 0, false);
 		return Error::NONE;
+	}
+
+	[[nodiscard]] bool records(ParamCollection const* collection, int32_t id) const {
+		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+		auto const* stack = reinterpret_cast<ModelStackWithParamId const*>(model_stack_memory_.data());
+		return stack->paramCollection == collection && stack->paramId == id;
+	}
+	// The reset created the parameter it plans to create, so undo deletes it and redo creates it again. A reset
+	// which failed before then never created it, which undo and redo leave alone.
+	void createdBy(PatchCableSet* cables) {
+		applied_ = true;
+		if (cables != nullptr) {
+			// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+			setPolarity(cables, reinterpret_cast<ModelStackWithParamId const*>(model_stack_memory_.data())->paramId);
+		}
 	}
 
 	// A route the reset created: undo deletes it, freeing its slot, and redo creates it again, needing one, each
@@ -777,7 +800,7 @@ public:
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 		auto* recorded = reinterpret_cast<ModelStackWithParamId*>(model_stack_memory_.data());
 		// A row not found may be in a backup which the action gives back to it first.
-		if (!created_
+		if (!created_ || !applied_
 		    || (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(*recorded)
 		        && !ConsequenceParamChange::isBackedUp(modelStack->song, recorded->paramCollection))) {
 			return true;
@@ -809,17 +832,54 @@ private:
 			auto const* entry = static_cast<ConsequenceResetEntry const*>(cons);
 			// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 			auto const* stack = reinterpret_cast<ModelStackWithParamId const*>(entry->model_stack_memory_.data());
-			missing += static_cast<int32_t>(entry->created_ && stack->paramCollection == ccs
+			missing += static_cast<int32_t>(entry->created_ && entry->applied_ && stack->paramCollection == ccs
 			                                && ccs->getClipValueStorage(stack->paramId) == nullptr);
 		}
 		return missing == 0 || ccs->params.reserve(missing);
 	}
+	PLACE_SDRAM_TEXT void setPolarity(PatchCableSet* cables, int32_t id) const {
+		PatchCable* cable = findRouteCable(cables, id);
+		if (cable != nullptr && PatchCable::hasPolarity(cable->from)) {
+			// Rendering reads the polarity directly, so no patching setup is needed.
+			cable->polarity = polarity_;
+		}
+	}
 
 	alignas(ModelStackWithParamId) std::array<char, MODEL_STACK_MAX_SIZE> model_stack_memory_{};
 	bool created_;
+	bool applied_ = false;
 	Polarity polarity_;
 	bool belongs_to_note_row_;
 };
+
+// The polarity a reset gives a route it creates: the preset's, or the default if the preset's isn't known.
+PLACE_SDRAM_TEXT Polarity createdPolarity(ModelStackWithThreeMainThings const* model_stack, ParamCollection* collection,
+                                          int32_t id) {
+	if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE) {
+		return Polarity::BIPOLAR;
+	}
+	PatchSource source = PatchSource::NOT_AVAILABLE;
+	ParamDescriptor destination;
+	PatchCableSet::dissectParamId(id, &destination, &source);
+	return static_cast<ModControllableAudio*>(model_stack->modControllable)
+	    ->getPresetPatchCableValues()
+	    .polarity(id)
+	    .value_or(PatchCable::getDefaultPolarity(source));
+}
+
+// Marks the entry recorded for a parameter the reset planned to create as created, giving a route its polarity.
+PLACE_SDRAM_TEXT void createdResetEntry(Action& action, ParamCollection* collection, int32_t id) {
+	for (auto* cons = action.firstConsequence; cons != nullptr; cons = cons->next) {
+		if (cons->type == Consequence::RESET_PARAM_ENTRY
+		    && static_cast<ConsequenceResetEntry*>(cons)->records(collection, id)) {
+			static_cast<ConsequenceResetEntry*>(cons)->createdBy(
+			    collection->getParamKind() == deluge::modulation::params::Kind::PATCH_CABLE
+			        ? static_cast<PatchCableSet*>(collection)
+			        : nullptr);
+			return;
+		}
+	}
+}
 
 PLACE_SDRAM_TEXT Error recordResetEntry(Action& action, ModelStackWithParamId const* stack, bool created,
                                         Polarity polarity) {
@@ -897,25 +957,20 @@ PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCol
 		auto* id_stack = model_stack->addParamCollectionAndId(collection, summary, id);
 		if (!existed) {
 			// A recreated parameter starts at its reset value, so only its creation needs undoing.
-			return recordResetEntry(action, id_stack, true, Polarity::BIPOLAR);
+			return recordResetEntry(action, id_stack, true, createdPolarity(model_stack, collection, id));
 		}
 		auto* stack = collection->getAutoParamFromId(id_stack, false);
 		if (stack->autoParam == nullptr) {
 			return Error::NONE;
 		}
-		// An unautomated route with a zero baseline is deleted, and undo recreates it with its default polarity.
+		// An unautomated route with a zero baseline is deleted, and undo recreates it with the default polarity of
+		// when it does, so the entry gives it back the polarity it had.
 		if (collection->getParamKind() == deluge::modulation::params::Kind::PATCH_CABLE
 		    && !stack->autoParam->isAutomated() && scalar->getPresetValue() == 0) {
-			auto* cables = static_cast<PatchCableSet*>(collection);
-			PatchSource source = PatchSource::NOT_AVAILABLE;
-			ParamDescriptor destination;
-			PatchCableSet::dissectParamId(id, &destination, &source);
-			const PatchCable& cable = cables->patchCables[cables->getPatchCableIndex(source, destination)];
-			if (cable.polarity != PatchCable::getDefaultPolarity(cable.from)) {
-				Error error = recordResetEntry(action, stack, false, cable.polarity);
-				if (error != Error::NONE) {
-					return error;
-				}
+			Error error = recordResetEntry(action, stack, false,
+			                               findRouteCable(static_cast<PatchCableSet*>(collection), id)->polarity);
+			if (error != Error::NONE) {
+				return error;
 			}
 		}
 		return snapshotResetValue(action, stack);
@@ -927,6 +982,9 @@ PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCol
 	scalar = collection->getClipValueStorage(id);
 	if (scalar == nullptr) {
 		return Error::NONE;
+	}
+	if (!existed) {
+		createdResetEntry(action, collection, id);
 	}
 	int32_t old_value = existed ? stack->autoParam->getCurrentValue() : 0;
 	bool automated = stack->autoParam->isAutomated();

@@ -33,6 +33,7 @@
 #include <array>
 #include <bitset>
 #include <cstring>
+#include <utility>
 
 namespace params = deluge::modulation::params;
 
@@ -92,7 +93,8 @@ PLACE_SDRAM_TEXT void detachPresetValues(ParamManager* manager) {
 	}
 }
 
-// The routes of the first manager bound become the baselines.
+// The routes of the first manager bound become the baselines. A baseline whose polarity isn't known, as one read
+// from a song, which doesn't save it, takes that of the first manager bound with the route.
 PLACE_SDRAM_TEXT void bindPatchCablePresets(PatchCableSet* cables, PatchCablePresetValues& values, bool& known) {
 	if (!known) {
 		values.count = cables->numPatchCables;
@@ -100,11 +102,20 @@ PLACE_SDRAM_TEXT void bindPatchCablePresets(PatchCableSet* cables, PatchCablePre
 			auto& cable = cables->patchCables[c];
 			values.entries[c] = {
 			    .id = static_cast<uint32_t>(PatchCableSet::getParamId(cable.destinationParamDescriptor, cable.from)),
-			    .value = cable.clipValue.getValue()};
+			    .value = cable.clipValue.getValue(),
+			    .polarity = cable.polarity,
+			    .has_polarity = true};
 		}
 		known = true;
 		// As for fixed parameters, clips may already be bound to these baselines.
 		parameterBaselinesChanged();
+	}
+	else {
+		for (int32_t c = 0; std::cmp_less(c, cables->numPatchCables); ++c) {
+			auto& cable = cables->patchCables[c];
+			values.notePolarity(PatchCableSet::getParamId(cable.destinationParamDescriptor, cable.from), cable.polarity,
+			                    false);
+		}
 	}
 	cables->bindPresetValues(&values);
 }
@@ -303,6 +314,12 @@ PLACE_SDRAM_TEXT int32_t* ModControllableAudio::reuseZeroPresetPatchCable(Song* 
 		detach(backup->paramManager);
 	}
 	return presets_->patchCables.reuseZeroEntry(id);
+}
+
+PLACE_SDRAM_TEXT void ModControllableAudio::notePresetPatchCablePolarity(uint32_t id, Polarity polarity) {
+	if (presets_ != nullptr) {
+		presets_->patchCables.notePolarity(id, polarity, true);
+	}
 }
 
 PLACE_SDRAM_TEXT void ModControllableAudio::readPresetPatchCables(Deserializer& reader, PresetValues* presets) {

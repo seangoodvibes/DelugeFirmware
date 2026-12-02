@@ -644,8 +644,14 @@ PLACE_SDRAM_TEXT bool Output::linkedRoutesFit(ModelStackWithThreeMainThings cons
                                               std::span<const int32_t> ids, PatchCableSet const* emptied,
                                               PatchingReservation& reservation) {
 	Output* output = ParamCollection::getLinkedOutput(modelStack);
-	if (output == nullptr || ids.empty()) {
+	if (output == nullptr || ids.empty() || modelStack->modControllable == nullptr) {
 		return true;
+	}
+	// The first edit binds every clip to the baselines, which a bind that failed for memory leaves to capture then.
+	// Capture them now, so the routes they fill the table with are counted.
+	if (!bindUnboundPresetValues(output, modelStack->song, modelStack->modControllable, Kind::PATCH_CABLE,
+	                             ids.front())) {
+		return false;
 	}
 	// A shared strength needs a baseline slot too: the route's own, a free one, or a zero one another route gives up.
 	// Deleting the edited clip's cables frees none.

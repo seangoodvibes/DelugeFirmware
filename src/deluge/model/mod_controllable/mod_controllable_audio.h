@@ -59,6 +59,8 @@ public:
 	void presetValuesEstablished() override { presets_late_ = false; }
 	[[nodiscard]] bool isQuantizedStuttering() const override { return stutterer.isQuantizedStutter(this); }
 	int32_t* reuseZeroPresetPatchCable(Song* song, uint32_t id);
+	// A preset saved the route with this polarity, which a reset recreating it gives it.
+	void notePresetPatchCablePolarity(uint32_t id, Polarity polarity);
 	int32_t* getPresetValueStorage(deluge::modulation::params::Kind kind, int32_t id) override;
 	[[nodiscard]] const PatchCablePresetValues& getPresetPatchCableValues() const;
 	[[nodiscard]] int32_t getPresetValue(deluge::modulation::params::Kind kind, int32_t id) const;

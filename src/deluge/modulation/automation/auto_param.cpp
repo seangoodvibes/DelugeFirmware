@@ -58,14 +58,22 @@ void AutoParam::copyOverridingFrom(AutoParam* otherParam) {
 		setOverridingTime(otherParam->getOverridingTime());
 		resetInterpolationIncrement();
 	}
-	// An unautomated clip value can hold more than its playing value, e.g. after a linked edit pushed it past the
-	// range. Copy it whole, so a later edit bringing it back into range gives the same value as the original.
-	if (!isAutomated() && !otherParam->isAutomated() && clipValue() != nullptr && otherParam->clipValue() != nullptr) {
-		clipValue()->setUnclampedValue(otherParam->getUnclampedClipValue());
-		clearAutomationOffset();
+	// A layered value can hold more than its playing value, e.g. after a linked edit pushed it, or the automation
+	// over it, past the range. Copy it whole, so a later edit bringing it back into range gives the same value as
+	// the original.
+	if (clipValue() == nullptr || otherParam->clipValue() == nullptr) {
+		setCurrentValueBasicForSetup(otherParam->getCurrentValue());
 		return;
 	}
-	setCurrentValueBasicForSetup(otherParam->getCurrentValue());
+	int64_t offset = otherParam->getAutomationOffset();
+	int64_t value = otherParam->isAutomated() || offset != 0 ? int64_t{otherParam->getNodeBase()} + offset
+	                                                         : otherParam->getUnclampedClipValue();
+	if (isAutomated()) {
+		setCurveValue(value - getNodeBase());
+		return;
+	}
+	clipValue()->setUnclampedValue(value);
+	clearAutomationOffset();
 }
 
 // This is mostly for "expression" params, which we frequently want to bump back to 0 - often when there is no
