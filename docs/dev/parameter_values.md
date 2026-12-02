@@ -110,9 +110,11 @@ Binding preserves the clip value, and recalculates its offset against the new ow
 
 - Cloning a parameter set rebinds its automation to the destination's clip values after the existing memcpy.
 - A clone without automation keeps the source's effective value as its clip value.
-- Recording an audio clip into the arrangement copies each value to the next clip at the loop. The value is copied
-  whole, including any part past the parameter's range: the clip value, or the automated value playing. Every repeat
-  then moves the same way with a later baseline change.
+- Recording an audio clip into the arrangement copies each value to the next clip at the loop, including any part
+  past the parameter's range, so every repeat moves the same way with a later baseline change:
+  - a repeat without automation takes the whole clip value of the clip before it, with the automation playing over
+    that;
+  - an automated repeat keeps its curve against its own clip value, taking the value the clip before it plays.
 - Cloning a clip's routes copies every route's curve, including one patching can't use now, e.g. one controlling
   the depth of a route a linked clear removed.
 - Such a dormant curve is still repeated, trimmed, shifted and appended with the clip's other curves. One an edit
@@ -227,6 +229,7 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
 | `<name>Layered`, e.g. `pitchBendLayered` | An expression parameter's string |
 | `presetPatchedParams`, `presetUnpatchedParams` | An output's fixed-parameter baselines, by parameter key, in decimal |
 | `presetPatchCables` | An output's route baselines, by route name, in decimal |
+| `presetPatchCablePolarities` | The polarity of each route baseline known to have one, by route name: `bipolar` or `unipolar` |
 | `presetMidiValues` | An output's CC baselines, by `p` followed by the CC number, in decimal |
 
 - `params::paramKeyForFile()` gives the name `paramNameForFile()` gives a parameter, and `tempo` for the song's
@@ -277,8 +280,9 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
 - A patch route or CC either is in the preset or isn't, so one a saved table doesn't name has none, which reads as
   zero.
 - A route's baseline keeps its polarity too: the polarity of the first clip bound with the route, unless a preset
-  save gives it the saved one. A song doesn't save it, so a loaded route takes the polarity of the first clip bound
-  with it.
+  save gives it the saved one. A song saves it in a tag of its own, which firmware reading only the strengths skips.
+  A route whose polarity a song doesn't name, e.g. one saved before polarities were, takes that of the first clip
+  bound with it.
 - If a song has no route or CC table, they're taken from the first clip, as for fixed parameters.
 - Older files use their saved instrument or default values as the baseline, or the first associated clip's values
   if no instrument defaults were saved. Loading never rereads a preset file to guess a lost original baseline.
@@ -613,6 +617,8 @@ A reset is refused before any value changes:
 
 - when it couldn't be undone, for lack of memory or while recording the arrangement;
 - without memory for the baselines it resets to;
+- without memory to rebuild the clip's patching, which it reserves before changing anything, so a route it deletes
+  can't stay in its slot, playing nothing;
 - when its baselines may hold edits: they were taken after an earlier bind failed for memory, e.g. setting up a new
   song or loading a MIDI clip. Until a preset save sets them all again, Reset refuses them. A clone of the output,
   e.g. one an audio overdub creates, takes whether its baselines may be late, and marks them late when it can't
@@ -625,8 +631,13 @@ A reset is refused before any value changes:
 - Undo deletes a route or CC the reset recreated, failing without memory to rebuild the patching rather than
   leaving it. Redo recreates it, giving a route the polarity the reset did.
 - Undo restores the polarity a deleted route had, even if the default polarity has changed since.
+- Undo gives back a route the reset deleted at zero strength, with its polarity. Restoring its snapshot alone would
+  delete it again, as a route without automation, offset or baseline.
 - A reset which fails partway, e.g. without memory to recreate a route, keeps its action with only what it changed.
   Undo and redo leave alone a route or CC it didn't create.
+- A reset which fails before changing anything, e.g. without a slot for the only route it recreates, keeps no
+  action and leaves the redo history, as one with nothing to change does. Only a reset which changed something
+  replaces the redo history (`ParamManager::resetValuesAsAction()`).
 - Undoing a song reset which changed the tempo also restores the tempo clock. One which left the tempo alone doesn't
   touch the clock, as tempo automation may have moved it since.
 - The clock, and the tempo it caches from the automation, are restored once the rest of the action, including the
@@ -654,8 +665,9 @@ its values move with the shared baseline.
 - It creates a missing MIDI CC or patch route in the other clips and in the owner's backed-up managers. A created
   parameter inherits the baseline with a zero offset.
 - A route the edit creates takes the polarity of the edited clip's route. Where the edited clip lacks it too, a
-  route the patch cable menu creates takes the polarity the menu shows (`Output::CreatedRoutePolarity`). Routes
-  clips already have keep theirs.
+  route the patch cable menu creates takes the polarity the menu shows (`Output::CreatedRoutePolarity`), and any
+  other takes its baseline's, as a reset recreating it would. Routes clips already have keep theirs.
+- The baseline keeps the polarity the edit gave the routes it created, so Reset recreates the route with it.
 - A clip a bind failed for, e.g. on load, binds before the edit reads the baseline it replaces, capturing that
   baseline from the clips' values, so undo restores it rather than zero.
 - Every clip binds again once the parameter has a baseline slot, so a route a clip created on its own, bound to a
@@ -687,6 +699,8 @@ its values move with the shared baseline.
   sound's table of shared strengths. Without Track Link, it checks the edited clip has room for them.
 - The check first binds every clip to the shared strengths. Baselines a bind left uncaptured, after it failed for
   memory, fill the table with the clip's routes, so they are counted before the template deletes any.
+- It binds them even for a template adding no routes, e.g. MPE. Its parameter edits would otherwise bind them, and
+  could fail for memory after the template had changed its envelope modes.
 - With Affect Entire, every drum of the kit with a row in the clip is checked before any changes.
 
 ### Clearing a route
@@ -1033,9 +1047,10 @@ the same routes, as linked edits already do, so unlinked edits change only value
 #### Where baselines are saved
 
 An output's baselines are saved once, on the instrument or sound (`presetPatchedParams`, `presetUnpatchedParams`,
-`presetPatchCables` and `presetMidiValues`), as decimal values, separately from each clip's layered strings. Putting
-the baseline into the clip strings would repeat it in every clip and need a rule for which clip's copy wins on load;
-writing it in the same `1:` hex form as clip values is possible. Left as it is for now.
+`presetPatchCables` and `presetMidiValues`), as decimal values, separately from each clip's layered strings, with
+route polarities by name (`presetPatchCablePolarities`). Putting the baseline into the clip strings would repeat it in
+every clip and need a rule for which clip's copy wins on load; writing it in the same `1:` hex form as clip values is
+possible. Left as it is for now.
 
 #### Earliest compatible firmware
 

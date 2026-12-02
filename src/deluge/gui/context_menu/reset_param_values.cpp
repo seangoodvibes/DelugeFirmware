@@ -72,27 +72,18 @@ bool ResetParamValues::acceptCurrentOption() {
 	    deluge::modulation::params::UNPATCHED_TEMPO);
 	uint64_t time_before = currentSong->timePerTimerTickBig;
 	int64_t tempo_before = tempo->getUnclampedValue();
-	// Snapshot every value the reset changes before changing any, so a failure here changes nothing.
-	Error error = stack->paramManager->resetValuesToPreset(stack, *action, false);
-	if (error != Error::NONE) {
+	bool changed = false;
+	Error error = stack->paramManager->resetValuesAsAction(stack, *action, changed);
+	if (!changed) {
 		if (memory_for_tempo != nullptr) {
 			delugeDealloc(memory_for_tempo);
 		}
 		actionLogger.discardNewestAction();
-		display->displayError(error);
-		return false;
-	}
-	// With nothing differing from its baseline, keep the redo history, which the reset hasn't cleared yet.
-	if (action->firstConsequence == nullptr) {
-		if (memory_for_tempo != nullptr) {
-			delugeDealloc(memory_for_tempo);
+		if (error != Error::NONE) {
+			display->displayError(error);
 		}
-		actionLogger.discardNewestAction();
 		return false;
 	}
-	actionLogger.deleteLog(AFTER);
-	// Failing to recreate a route or CC leaves the values reset so far undoable.
-	error = stack->paramManager->resetValuesToPreset(stack, *action, true);
 	// Tap tempo and tempo taken from a clip keep an exact clock which the rounded scalar can't hold, so refresh the
 	// clock only when the reset changed the tempo scalar. Only then does undo restore the clock: otherwise it would
 	// set back one tempo automation may have moved on from since.

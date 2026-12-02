@@ -99,6 +99,8 @@ public:
 	// Reads the baselines a song saves for the output: RESULT_TAG_UNUSED for another tag, and INSUFFICIENT_RAM
 	// without memory to hold them, as loading without them would lose them.
 	Error readPresetValuesTag(Deserializer& reader, char const* tagName);
+	// A song's baselines for the output, which readPresetValuesTag() reads back.
+	void writePresetValuesToFile(Serializer& writer) const;
 	void processSRRAndBitcrushing(std::span<StereoSample> buffer, int32_t* postFXVolume, ParamManager* paramManager);
 	static void writeParamAttributesToFile(Serializer& writer, ParamManager* paramManager, bool writeAutomation,
 	                                       int32_t* valuesForOverride = nullptr);

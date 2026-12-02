@@ -66,13 +66,15 @@ void AutoParam::copyOverridingFrom(AutoParam* otherParam) {
 		return;
 	}
 	int64_t offset = otherParam->getAutomationOffset();
-	int64_t value = otherParam->isAutomated() || offset != 0 ? int64_t{otherParam->getNodeBase()} + offset
-	                                                         : otherParam->getUnclampedClipValue();
 	if (isAutomated()) {
-		setCurveValue(value - getNodeBase());
+		// A curve is relative to the clip value it plays over, so it takes the source's curve value against the
+		// source's.
+		setCurveValue(int64_t{otherParam->getNodeBase()} + offset - getNodeBase());
 		return;
 	}
-	clipValue()->setUnclampedValue(value);
+	// The clip value takes the source's whole, with the source's automation over it, so it moves the same way as the
+	// source's with a later baseline change, e.g. when the next repeat lacks the automation recorded into this one.
+	clipValue()->setUnclampedValue(otherParam->getUnclampedClipValue() + offset);
 	clearAutomationOffset();
 }
 

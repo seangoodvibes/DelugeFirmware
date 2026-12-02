@@ -98,52 +98,6 @@ ModControllableAudio::~ModControllableAudio() {
 	freePresets();
 }
 
-namespace {
-// A song writes an output's baselines keyed by name, in decimal. Each fixed parameter has one.
-template <size_t N>
-void writePresetParams(Serializer& writer, const char* tag, params::Kind kind, const std::array<int32_t, N>& values,
-                       const std::bitset<N>& known) {
-	if (known.none()) {
-		return;
-	}
-	params::ParamType first = kind == params::Kind::PATCHED ? 0 : params::UNPATCHED_START;
-	writer.writeOpeningTagBeginning(tag);
-	for (size_t p = 0; p < N; ++p) {
-		char const* name = params::paramKeyForFile(kind, first + p);
-		if (known[p] && strcmp(name, "none") != 0) {
-			writer.writeAttribute(name, values[p]);
-		}
-	}
-	writer.closeTag();
-}
-
-// A patch route's baseline name: its destination, then its sources from the nearest to the destination. A route has a
-// baseline only if the preset has it.
-std::array<char, 80> patchRouteKey(uint32_t id) {
-	std::array<char, 80> key{};
-	ParamDescriptor route(static_cast<int32_t>(id));
-	std::array<char const*, 3> parts{
-	    params::paramNameForFile(params::Kind::UNPATCHED_SOUND, route.getJustTheParam()),
-	    sourceToString(route.getTopLevelSource()),
-	    route.hasSecondSource() ? sourceToString(route.getSecondSourceFromTop()) : nullptr,
-	};
-	size_t length = 0;
-	for (char const* part : parts) {
-		size_t part_length = (part != nullptr) ? strlen(part) : 0;
-		if (part_length == 0 || length + part_length + 2 > key.size()) {
-			break;
-		}
-		if (length != 0) {
-			key[length++] = '.';
-		}
-		memcpy(&key[length], part, part_length);
-		length += part_length;
-	}
-	return key;
-}
-
-} // namespace
-
 void ModControllableAudio::cloneFrom(ModControllableAudio* other) {
 	clonePresetsFrom(*other);
 	lpfMode = other->lpfMode;
@@ -522,22 +476,8 @@ void ModControllableAudio::writeAttributesToFile(Serializer& writer) {
 }
 
 void ModControllableAudio::writeTagsToFile(Serializer& writer, bool savingSong) {
-	if (savingSong && presets_ != nullptr) {
-		if (presets_->hasPatchCables) {
-			writer.writeOpeningTagBeginning("presetPatchCables");
-			for (int32_t c = 0; c < presets_->patchCables.count; ++c) {
-				const auto& entry = presets_->patchCables.entries[c];
-				std::array<char, 80> key = patchRouteKey(entry.id);
-				if (key[0] != 0) {
-					writer.writeAttribute(key.data(), entry.value);
-				}
-			}
-			writer.closeTag();
-		}
-		writePresetParams(writer, "presetPatchedParams", params::Kind::PATCHED, presets_->patched,
-		                  presets_->patchedKnown);
-		writePresetParams(writer, "presetUnpatchedParams", unpatchedParamKind_, presets_->unpatched,
-		                  presets_->unpatchedKnown);
+	if (savingSong) {
+		writePresetValuesToFile(writer);
 	}
 	// Delay
 	writer.writeOpeningTagBeginning("delay");

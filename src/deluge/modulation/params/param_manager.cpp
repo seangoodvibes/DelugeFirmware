@@ -20,6 +20,7 @@
 #include "gui/views/view.h"
 #include "memory/general_memory_allocator.h"
 #include "model/action/action.h"
+#include "model/action/action_logger.h"
 #include "model/clip/instrument_clip.h"
 #include "model/consequence/consequence.h"
 #include "model/consequence/consequence_param_change.h"
@@ -747,6 +748,12 @@ public:
 		bool cable = collection->getParamKind() == deluge::modulation::params::Kind::PATCH_CABLE;
 		if (!created_) {
 			if (time == BEFORE && cable) {
+				// The snapshot, undone first, recreates the route, but restoring one without automation, offset or
+				// baseline deletes it again. The clip had it, at zero strength, so it comes back.
+				if (collection->getClipValueStorage(stack->paramId) == nullptr
+				    && collection->getAutoParamFromId(stack, true)->autoParam == nullptr) {
+					return Error::INSUFFICIENT_RAM;
+				}
 				setPolarity(static_cast<PatchCableSet*>(collection), stack->paramId);
 			}
 			return Error::NONE;
@@ -946,7 +953,7 @@ PLACE_SDRAM_TEXT bool resetChangesParameter(ParamCollection* collection, ClipPar
 
 PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCollectionSummary* summary,
                                            ModelStackWithThreeMainThings* model_stack, int32_t id, bool create,
-                                           Action& action, bool apply) {
+                                           Action& action, bool apply, bool& changed) {
 	auto* scalar = collection->getClipValueStorage(id);
 	bool existed = scalar != nullptr;
 	if (!resetChangesParameter(collection, scalar, id, create)) {
@@ -983,6 +990,7 @@ PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCol
 	if (scalar == nullptr) {
 		return Error::NONE;
 	}
+	changed = true;
 	if (!existed) {
 		createdResetEntry(action, collection, id);
 	}
@@ -1024,7 +1032,11 @@ PLACE_SDRAM_TEXT Error resetPatchCableValues(PatchCableSet* cables, const PatchC
 } // namespace
 
 PLACE_SDRAM_TEXT Error ParamManager::resetValuesToPreset(ModelStackWithThreeMainThings* modelStack, Action& action,
-                                                         bool apply) {
+                                                         bool apply, bool* changed) {
+	bool changed_any = false;
+	if (changed != nullptr) {
+		*changed = false;
+	}
 	if (modelStack->modControllable == nullptr) {
 		return Error::NONE;
 	}
@@ -1038,6 +1050,21 @@ PLACE_SDRAM_TEXT Error ParamManager::resetValuesToPreset(ModelStackWithThreeMain
 	if (modelStack->modControllable->presetValuesMayBeLate()) {
 		return Error::INSUFFICIENT_RAM;
 	}
+	// Deleting or recreating a route rebuilds the clip's patching. Memory for that first, so a route the reset
+	// deletes can't stay, playing nothing, in a slot.
+	PatchingReservation reservation;
+	for (auto* summary = summaries; apply && summary->paramCollection != nullptr; ++summary) {
+		if (summary->paramCollection->getParamKind() != Kind::PATCH_CABLE) {
+			continue;
+		}
+		auto* cables = static_cast<PatchCableSet*>(summary->paramCollection);
+		bool routes =
+		    cables->numPatchCables != 0
+		    || static_cast<ModControllableAudio*>(modelStack->modControllable)->getPresetPatchCableValues().count != 0;
+		if (routes && !reservation.add(cables)) {
+			return Error::INSUFFICIENT_RAM;
+		}
+	}
 	for (auto* summary = summaries; summary->paramCollection != nullptr; ++summary) {
 		auto* collection = summary->paramCollection;
 		auto kind = collection->getParamKind();
@@ -1047,7 +1074,11 @@ PLACE_SDRAM_TEXT Error ParamManager::resetValuesToPreset(ModelStackWithThreeMain
 			continue;
 		}
 		auto reset = [&](int32_t id, bool create) {
-			return resetParameterValue(collection, summary, modelStack, id, create, action, apply);
+			Error error = resetParameterValue(collection, summary, modelStack, id, create, action, apply, changed_any);
+			if (changed != nullptr) {
+				*changed = changed_any;
+			}
+			return error;
 		};
 		Error error = Error::NONE;
 		if (kind == Kind::PATCH_CABLE) {
@@ -1072,4 +1103,23 @@ PLACE_SDRAM_TEXT Error ParamManager::resetValuesToPreset(ModelStackWithThreeMain
 		}
 	}
 	return Error::NONE;
+}
+
+PLACE_SDRAM_TEXT Error ParamManager::resetValuesAsAction(ModelStackWithThreeMainThings* modelStack, Action& action,
+                                                         bool& changed) {
+	changed = false;
+	// Snapshot every value the reset changes before changing any, so a failure here changes nothing.
+	Error error = resetValuesToPreset(modelStack, action, false);
+	// Nothing differs from its baseline.
+	if (error != Error::NONE || action.firstConsequence == nullptr) {
+		return error;
+	}
+	// Failing to recreate a route or CC leaves the values reset so far undoable.
+	error = resetValuesToPreset(modelStack, action, true, &changed);
+	// A reset which failed before changing anything, e.g. without a slot for the only route it recreates, keeps the
+	// redo history. Otherwise it replaces it.
+	if (changed) {
+		actionLogger.deleteLog(AFTER);
+	}
+	return error;
 }

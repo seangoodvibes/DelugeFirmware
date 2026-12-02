@@ -30,9 +30,13 @@
 #include "storage/parameter_value_io.h"
 #include "storage/storage_manager.h"
 #include "util/functions.h"
+#include <algorithm>
 #include <array>
 #include <bitset>
+#include <cstddef>
 #include <cstring>
+#include <iterator>
+#include <span>
 #include <utility>
 
 namespace params = deluge::modulation::params;
@@ -155,6 +159,49 @@ void readPresetParams(Deserializer& reader, const char* tag, params::Kind kind, 
 			known->set(p);
 		}
 	});
+}
+
+// A song writes an output's baselines keyed by name, in decimal. Each fixed parameter has one.
+template <size_t N>
+void writePresetParams(Serializer& writer, const char* tag, params::Kind kind, const std::array<int32_t, N>& values,
+                       const std::bitset<N>& known) {
+	if (known.none()) {
+		return;
+	}
+	params::ParamType first = kind == params::Kind::PATCHED ? 0 : params::UNPATCHED_START;
+	writer.writeOpeningTagBeginning(tag);
+	for (size_t p = 0; p < N; ++p) {
+		char const* name = params::paramKeyForFile(kind, first + p);
+		if (known.test(p) && strcmp(name, "none") != 0) {
+			writer.writeAttribute(name, values.at(p));
+		}
+	}
+	writer.closeTag();
+}
+
+// A patch route's baseline name: its destination, then its sources from the nearest to the destination. A route has a
+// baseline only if the preset has it.
+std::array<char, 80> patchRouteKey(uint32_t id) {
+	std::array<char, 80> key{};
+	ParamDescriptor route(static_cast<int32_t>(id));
+	std::array<char const*, 3> parts{
+	    params::paramNameForFile(params::Kind::UNPATCHED_SOUND, route.getJustTheParam()),
+	    sourceToString(route.getTopLevelSource()),
+	    route.hasSecondSource() ? sourceToString(route.getSecondSourceFromTop()) : nullptr,
+	};
+	size_t length = 0;
+	for (char const* part : parts) {
+		size_t part_length = (part != nullptr) ? strlen(part) : 0;
+		if (part_length == 0 || length + part_length + 2 > key.size()) {
+			break;
+		}
+		if (length != 0) {
+			key.at(length++) = '.';
+		}
+		memcpy(std::next(key.data(), static_cast<std::ptrdiff_t>(length)), part, part_length);
+		length += part_length;
+	}
+	return key;
 }
 
 // The route a name from patchRouteKey() names, or 0, which names none.
@@ -339,15 +386,60 @@ PLACE_SDRAM_TEXT void ModControllableAudio::readPresetPatchCables(Deserializer& 
 	}
 }
 
+PLACE_SDRAM_TEXT void ModControllableAudio::writePresetValuesToFile(Serializer& writer) const {
+	if (presets_ == nullptr) {
+		return;
+	}
+	if (presets_->hasPatchCables) {
+		auto entries = std::span(presets_->patchCables.entries).first(presets_->patchCables.count);
+		writer.writeOpeningTagBeginning("presetPatchCables");
+		for (const auto& entry : entries) {
+			std::array<char, 80> key = patchRouteKey(entry.id);
+			if (key.front() != 0) {
+				writer.writeAttribute(key.data(), entry.value);
+			}
+		}
+		writer.closeTag();
+		// Each route's polarity, which a reset recreating it gives it, in a tag of its own, which firmware reading
+		// only the strengths skips.
+		if (std::ranges::any_of(entries, [](const auto& entry) { return entry.has_polarity; })) {
+			writer.writeOpeningTagBeginning("presetPatchCablePolarities");
+			for (const auto& entry : entries) {
+				std::array<char, 80> key = patchRouteKey(entry.id);
+				if (key.front() != 0 && entry.has_polarity) {
+					// Each polarity's name is a string literal, so null-terminated.
+					// NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
+					writer.writeAttribute(key.data(), polarityToString(entry.polarity).data());
+				}
+			}
+			writer.closeTag();
+		}
+	}
+	writePresetParams(writer, "presetPatchedParams", params::Kind::PATCHED, presets_->patched, presets_->patchedKnown);
+	writePresetParams(writer, "presetUnpatchedParams", unpatchedParamKind_, presets_->unpatched,
+	                  presets_->unpatchedKnown);
+}
+
 PLACE_SDRAM_TEXT Error ModControllableAudio::readPresetValuesTag(Deserializer& reader, char const* tagName) {
 	bool cables = strcmp(tagName, "presetPatchCables") == 0;
+	bool polarities = strcmp(tagName, "presetPatchCablePolarities") == 0;
 	bool patched = strcmp(tagName, "presetPatchedParams") == 0;
-	if (!cables && !patched && strcmp(tagName, "presetUnpatchedParams") != 0) {
+	if (!cables && !polarities && !patched && strcmp(tagName, "presetUnpatchedParams") != 0) {
 		return Error::RESULT_TAG_UNUSED;
 	}
 	PresetValues* presets = ensurePresets();
 	if (cables) {
 		readPresetPatchCables(reader, presets);
+	}
+	else if (polarities) {
+		// Written after the strengths, so each names a route read already.
+		readNamedParameterObject(reader, "presetPatchCablePolarities", [&](char const* name, Deserializer& value) {
+			uint32_t id = patchRouteFromKey(name);
+			char const* polarity = value.readTagOrAttributeValue();
+			if (presets != nullptr && id != 0) {
+				presets->patchCables.notePolarity(id, stringToPolarity(polarity), true);
+			}
+		});
 	}
 	else if (patched) {
 		readPresetParams(reader, "presetPatchedParams", params::Kind::PATCHED,

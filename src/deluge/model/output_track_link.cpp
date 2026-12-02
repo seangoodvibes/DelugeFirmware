@@ -558,6 +558,18 @@ PLACE_SDRAM_TEXT bool bindUnboundPresetValues(Output* output, Song* song, ModCon
 	    true);
 	return error == Error::NONE;
 }
+// Gives a route its polarity, if the set has it and its source has one. Rendering reads the polarity directly, so no
+// patching setup is needed.
+PLACE_SDRAM_TEXT void setRoutePolarity(PatchCableSet* cables, int32_t id, Polarity polarity) {
+	PatchSource source = PatchSource::NOT_AVAILABLE;
+	ParamDescriptor destination;
+	PatchCableSet::dissectParamId(id, &destination, &source);
+	uint8_t c = cables->getPatchCableIndex(source, destination);
+	if (c != 255 && PatchCable::hasPolarity(source)) {
+		cables->patchCables[c].polarity = polarity;
+	}
+}
+
 // Visit both session and arrangement clips, including the matching drum row when the baseline belongs to a sound
 // within a kit, and the owner's backed-up managers, which a restored kit row or instrument uses. Materialize missing
 // dynamic parameters there before the shared value changes. New entries inherit the old baseline with no local
@@ -578,7 +590,15 @@ PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, Mo
 			return error;
 		}
 	}
-	return visitOutputParameters(
+	// A route created takes the polarity the edit gives it, or else its baseline's, which a reset recreating it gives
+	// it too. The baseline then keeps the polarity the edit gave it.
+	std::optional<Polarity> polarity = Output::CreatedRoutePolarity::current();
+	bool chosen = polarity.has_value();
+	if (kind == Kind::PATCH_CABLE && !chosen) {
+		polarity = static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues().polarity(id);
+	}
+	bool created = false;
+	Error error = visitOutputParameters(
 	    output, song, owner, kind, id,
 	    [&](ModelStackWithParamId* stack, Clip*) -> Error {
 		    // A route a clip created on its own is bound to a zero baseline until its baseline slot exists.
@@ -594,22 +614,18 @@ PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, Mo
 		    }
 		    if (!existed) {
 			    collection->getClipValueStorage(id)->setValue(baseline);
-			    std::optional<Polarity> polarity = Output::CreatedRoutePolarity::current();
+			    created = true;
 			    if (kind == Kind::PATCH_CABLE && polarity.has_value()) {
-				    auto* cables = static_cast<PatchCableSet*>(collection);
-				    PatchSource source = PatchSource::NOT_AVAILABLE;
-				    ParamDescriptor destination;
-				    PatchCableSet::dissectParamId(id, &destination, &source);
-				    uint8_t c = cables->getPatchCableIndex(source, destination);
-				    if (c != 255 && PatchCable::hasPolarity(source)) {
-					    // Rendering reads the polarity directly, so no patching setup is needed.
-					    cables->patchCables[c].polarity = *polarity;
-				    }
+				    setRoutePolarity(static_cast<PatchCableSet*>(collection), id, *polarity);
 			    }
 		    }
 		    return Error::NONE;
 	    },
 	    true);
+	if (error == Error::NONE && kind == Kind::PATCH_CABLE && created && chosen) {
+		static_cast<ModControllableAudio*>(owner)->notePresetPatchCablePolarity(id, *polarity);
+	}
+	return error;
 }
 } // namespace
 
@@ -644,14 +660,18 @@ PLACE_SDRAM_TEXT bool Output::linkedRoutesFit(ModelStackWithThreeMainThings cons
                                               std::span<const int32_t> ids, PatchCableSet const* emptied,
                                               PatchingReservation& reservation) {
 	Output* output = ParamCollection::getLinkedOutput(modelStack);
-	if (output == nullptr || ids.empty() || modelStack->modControllable == nullptr) {
+	if (output == nullptr || modelStack->modControllable == nullptr) {
 		return true;
 	}
 	// The first edit binds every clip to the baselines, which a bind that failed for memory leaves to capture then.
-	// Capture them now, so the routes they fill the table with are counted.
+	// Capture them now, so the routes they fill the table with are counted, and so a template adding no routes
+	// can't fail its linked parameter edits for memory after changing anything.
 	if (!bindUnboundPresetValues(output, modelStack->song, modelStack->modControllable, Kind::PATCH_CABLE,
-	                             ids.front())) {
+	                             ids.empty() ? 0 : ids.front())) {
 		return false;
+	}
+	if (ids.empty()) {
+		return true;
 	}
 	// A shared strength needs a baseline slot too: the route's own, a free one, or a zero one another route gives up.
 	// Deleting the edited clip's cables frees none.
