@@ -10,6 +10,8 @@ namespace parameter_test {
 extern int32_t patching_recalculations;
 // Events a clip told playback to expect, through PlaybackHandler::expectEvent().
 extern int32_t expected_events;
+// Elapsed ticks between scheduled events. Negative when no test has set the transport position.
+extern int32_t elapsed_swung_ticks;
 // Playback while a test records automation live: the clock's internal tick, in samples, and whether the song plays
 // its clips. Zero and false, outside such a test, make reaching either fail the test.
 extern uint32_t time_per_internal_tick;

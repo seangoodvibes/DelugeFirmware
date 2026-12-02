@@ -253,7 +253,8 @@ void PatchCableStrength::writeCurrentValue() {
 	int64_t magic_constant = (922337203685477 * 5000) / kMaxMenuPatchCableValue;
 	auto final_value = static_cast<int32_t>((magic_constant * this->getValue()) >> 32);
 	{
-		// Routes the linked edit creates, in every clip lacking it, take the polarity the menu shows.
+		// Routes the linked edit creates, in every clip lacking it, take the polarity the menu shows when the edited
+		// clip lacks it too. Otherwise they take its route's (ParamCollection::setValueFromControl()).
 		std::optional<Output::CreatedRoutePolarity> polarity;
 		if (linked && !patch_cable_exists_ && !isInHorizontalMenu()) {
 			polarity.emplace(polarity_in_the_ui_);

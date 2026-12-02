@@ -70,8 +70,9 @@ Binding preserves the clip value, and recalculates its offset against the new ow
 - Such a dormant curve is still repeated, trimmed, shifted and appended with the clip's other curves. One an edit
   has flagged as automated since, e.g. by undoing the deletion of the clip's automation, is visited once, with the
   flagged cables.
-- Restoring a dormant curve's primary route during playback takes the curve up from where playback is, as
-  starting playback does, and schedules its next node at once.
+- Restoring a dormant curve's primary route during playback takes the curve up from the live play position, as
+  starting playback does, and schedules its next node at once. The live position can be past the last event the
+  clip processed.
 
 ### Converting old files
 
@@ -84,7 +85,8 @@ Binding preserves the clip value, and recalculates its offset against the new ow
   - a synth's, which may become the baseline, in `Sound::readFromFile()`.
 - Each converts by its own arpeggiator settings. A clip which takes its rate from its synth or from another clip,
   without one of its own, notes whether that source converted it, and converts it only if its own settings need it
-  and the source's didn't.
+  and the source's didn't. Each clip records, while loading, whether its rate is converted, as its settings don't
+  show it for a rate it took from its synth.
 - Where the source converted a rate the clip's settings wouldn't have, the clip keeps the converted rate, which only
   an unsynced arpeggiator plays.
 
@@ -596,10 +598,13 @@ its values move with the shared baseline.
 - A linked edit updates the active clip, even when made from a different clip.
 - It creates a missing MIDI CC or patch route in the other clips and in the owner's backed-up managers. A created
   parameter inherits the baseline with a zero offset.
-- A route the patch cable menu creates this way takes the polarity the menu shows in every clip
-  (`Output::CreatedRoutePolarity`). Routes clips already have keep theirs.
-- Every clip binds to the baselines before the edit reads the one it replaces. So after a bind failed for memory,
-  e.g. on load, the edit captures that baseline from the clips' values, and undo restores it rather than zero.
+- A route the edit creates takes the polarity of the edited clip's route. Where the edited clip lacks it too, a
+  route the patch cable menu creates takes the polarity the menu shows (`Output::CreatedRoutePolarity`). Routes
+  clips already have keep theirs.
+- A clip a bind failed for, e.g. on load, binds before the edit reads the baseline it replaces, capturing that
+  baseline from the clips' values, so undo restores it rather than zero.
+- Every clip binds again once the parameter has a baseline slot, so a route a clip created on its own, bound to a
+  zero baseline until then, moves with the edit.
 - Setting an unchanged shared value still creates the route or CC in clips which lack it.
 - A sound template, gold knob or learned MIDI knob leaves a route the edited clip lacks to the linked edit, which
   creates it in every clip once all of them have room.
@@ -675,6 +680,7 @@ refused with nothing changed, keeping the action and the history where they were
 | Deletes a route before creating others | Credit for that route's slot, for the routes created after it |
 | Redoes a reset which recreated MIDI CCs | Room in each clip's CC array for all of them, which undo deleting a clip's only CC frees |
 | Restores a row's parameters held in the song's backed-up managers, e.g. redoing a kit clip's creation | All of the above, for the row they go back to |
+| Reverts a linked edit which had no memory for its route snapshot, so sets the value as a linked edit does | A free slot in each clip lacking the route, or, clearing it, memory to rebuild the patching of each clip it deletes the route from |
 
 A route an action deletes before creating others is one of these:
 

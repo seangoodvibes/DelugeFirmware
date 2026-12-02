@@ -31,8 +31,10 @@
 #include "modulation/params/param_control.h"
 #include "modulation/params/param_control_value.h"
 #include "modulation/params/param_manager.h"
+#include "modulation/patch/patch_cable_set.h"
 #include "playback/playback_handler.h"
 #include <cstring>
+#include <optional>
 
 ParamCollection::ParamCollection(int32_t newObjectSize, ParamCollectionSummary* summary) : objectSize(newObjectSize) {
 	for (int32_t i = 0; i < kMaxNumUnsignedIntegerstoRepAllParams; i++) { // Just do both even if we're only using one.
@@ -130,6 +132,19 @@ void ParamCollection::setValueFromControl(int32_t value, ModelStackWithParamId c
 	auto layer = controlLayer(getParamKind(), true, controlsEditClipValue(modelStack), output != nullptr,
 	                          length != 0 && modelStack->timelineCounterIsSet());
 	if (layer == ControlLayer::PRESET) {
+		// Routes the edit creates in clips lacking it take the polarity of the edited clip's, so switching clips
+		// doesn't change the modulation.
+		std::optional<Output::CreatedRoutePolarity> polarity;
+		if (getParamKind() == Kind::PATCH_CABLE && clip != nullptr) {
+			auto* cables = static_cast<PatchCableSet*>(this);
+			PatchSource source = PatchSource::NOT_AVAILABLE;
+			ParamDescriptor destination;
+			PatchCableSet::dissectParamId(modelStack->paramId, &destination, &source);
+			uint8_t c = cables->getPatchCableIndex(source, destination);
+			if (c != 255) {
+				polarity.emplace(cables->patchCables[c].polarity);
+			}
+		}
 		Error error = output->setPresetParameter(modelStack->song, modelStack->modControllable, getParamKind(),
 		                                         modelStack->paramId, value);
 		if (error != Error::NONE) {

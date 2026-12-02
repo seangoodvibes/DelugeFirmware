@@ -177,7 +177,13 @@ void PlaybackHandler::expectEvent() {
 int32_t PlaybackHandler::getActualArrangementRecordPos() {
 	unexpectedService();
 }
+namespace parameter_test {
+int32_t elapsed_swung_ticks = -1;
+}
 int32_t PlaybackHandler::getNumSwungTicksInSinceLastActionedSwungTick(uint32_t* /*timeRemainder*/) {
+	if (parameter_test::elapsed_swung_ticks >= 0) {
+		return parameter_test::elapsed_swung_ticks;
+	}
 	unexpectedService();
 }
 bool Session::willClipContinuePlayingAtEnd(ModelStackWithTimelineCounter const* /*modelStack*/) {

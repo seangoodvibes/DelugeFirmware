@@ -2973,8 +2973,9 @@ doReadBendRange:
 						if (error != Error::NONE) {
 							goto someError;
 						}
-						// That clip converted its rate if its own arp needed it.
-						arp_rate_converted = arpRateConverts(instrumentWasLoadedByReferenceFromClip->arpSettings);
+						// That clip noted whether its rate is converted, which its own settings don't show if it took
+						// the rate from its synth.
+						arp_rate_converted = instrumentWasLoadedByReferenceFromClip->arp_rate_converted_on_load_;
 					}
 				}
 			}
@@ -2990,7 +2991,9 @@ doReadBendRange:
 	    && (output != nullptr ? output->type : outputTypeWhileLoading) == OutputType::SYNTH
 	    && paramManager.containsAnyMainParamCollections() && !arp_rate_converted && arpRateConverts(arpSettings)) {
 		paramManager.getPatchedParamSet()->params[params::GLOBAL_ARP_RATE].shiftValues((1 << 30) + (1 << 28));
+		arp_rate_converted = true;
 	}
+	arp_rate_converted_on_load_ = arp_rate_converted;
 
 	// Pre V3.2.0 (and also for some of 3.2's alpha phase), bend range wasn't adjustable, wasn't written in the file,
 	// and was always 12.

@@ -192,8 +192,11 @@ private:
 	// Reserves, in every clip and backup where the snapshot and the current routes differ, either the routes the
 	// change restores, each needing a free slot, or those releaseAddedRoutes() deletes, each freeing one.
 	PLACE_SDRAM_TEXT bool reserveRoutes(Song* song, PatchingReservation& reservation, bool restored) const {
-		if (kind != Kind::PATCH_CABLE || !routes.known()) {
+		if (kind != Kind::PATCH_CABLE) {
 			return true;
+		}
+		if (!routes.known()) {
+			return !restored || reserveUnsnapshottedRoutes(song, reservation);
 		}
 		Error error = visitOutputParameters(
 		    output, song, owner, kind, id,
@@ -211,6 +214,27 @@ private:
 			    AutoParam* param = cables->getParam(id);
 			    bool deletes = param != nullptr && scalar->getOffset() == 0 && !param->isAutomated();
 			    return !deletes || reservation.removeRoute(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
+		    },
+		    true);
+		return error == Error::NONE;
+	}
+
+	// Without a snapshot, reverting sets the value as a linked edit does (revertNow()): it creates the route in each
+	// clip and backup lacking it, needing a free slot there, or, clearing the route, deletes it from each it leaves
+	// without effect. Reserved here, as the linked edit checks too late, once undo has taken the action.
+	PLACE_SDRAM_TEXT bool reserveUnsnapshottedRoutes(Song* song, PatchingReservation& reservation) const {
+		bool creates = value != 0 || offset_shift != 0;
+		Error error = visitOutputParameters(
+		    output, song, owner, kind, id,
+		    [&](ModelStackWithParamId* stack, Clip*) {
+			    auto* cables = static_cast<PatchCableSet*>(stack->paramCollection);
+			    auto* scalar = cables->getClipValueStorage(id);
+			    if (creates) {
+				    return scalar != nullptr || reservation.addRoute(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
+			    }
+			    AutoParam* param = scalar != nullptr ? cables->getParam(id) : nullptr;
+			    bool deletes = param != nullptr && scalar->getOffset() == 0 && !param->isAutomated();
+			    return !deletes || reservation.add(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
 		    },
 		    true);
 		return error == Error::NONE;
@@ -460,14 +484,19 @@ PLACE_SDRAM_TEXT bool anyLacks(Output* output, Song* song, ModControllable* owne
 	    true);
 	return error != Error::NONE;
 }
-// Binds every clip and backup of the output to the owner's baselines. A baseline not known yet, e.g. as an earlier
-// bind failed for memory, is captured from the first clip's value, as on load. False without memory for them.
-PLACE_SDRAM_TEXT bool bindOutputPresetValues(Output* output, Song* song, ModControllable* owner, Kind kind,
-                                             int32_t id) {
+// Binds each clip and backup of the output not bound to the owner's baselines, and every one while those may be late,
+// as an earlier bind failed for memory. A baseline not known yet is captured from the first clip's value, as on load.
+// False without memory for them.
+PLACE_SDRAM_TEXT bool bindUnboundPresetValues(Output* output, Song* song, ModControllable* owner, Kind kind,
+                                              int32_t id) {
 	Error error = visitOutputParameters(
 	    output, song, owner, kind, id,
 	    [&](ModelStackWithParamId* stack, Clip*) {
-		    return owner->bindPresetValues(stack->paramManager) ? Error::NONE : Error::INSUFFICIENT_RAM;
+		    // An owner without baselines counts its managers as bound, as a launch shouldn't allocate them, but one
+		    // whose bind failed is missing baselines it should have.
+		    bool bound = (!owner->presetValuesMayBeLate() && owner->isBoundToPresetValues(stack->paramManager))
+		                 || owner->bindPresetValues(stack->paramManager);
+		    return bound ? Error::NONE : Error::INSUFFICIENT_RAM;
 	    },
 	    true);
 	return error == Error::NONE;
@@ -495,6 +524,8 @@ PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, Mo
 	return visitOutputParameters(
 	    output, song, owner, kind, id,
 	    [&](ModelStackWithParamId* stack, Clip*) -> Error {
+		    // A route a clip created on its own is bound to a zero baseline until its baseline slot exists.
+		    owner->bindPresetValues(stack->paramManager);
 		    auto* collection = stack->paramCollection;
 		    bool existed = collection->getClipValueStorage(id) != nullptr;
 		    if (!existed && !materialize) {
@@ -610,9 +641,9 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 	if (owner == nullptr) {
 		return Error::NONE;
 	}
-	// The edit reads the baseline it replaces, which undo restores, so every clip binds first, capturing it if a bind
-	// failed for memory before, e.g. on load. Materializing the parameter below relies on the binding too.
-	if (!bindOutputPresetValues(this, song, owner, kind, id)) {
+	// The edit reads the baseline it replaces, which undo restores, so a clip a bind failed for, e.g. on load, binds
+	// first, capturing it. Every clip binds again once the parameter has a baseline slot, below.
+	if (!bindUnboundPresetValues(this, song, owner, kind, id)) {
 		return Error::INSUFFICIENT_RAM;
 	}
 	// A clip without the route already follows a zero baseline, so it needs no new route.

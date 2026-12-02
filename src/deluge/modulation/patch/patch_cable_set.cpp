@@ -544,9 +544,9 @@ goAgainWithoutIncrement:
 			newly_playing = newly_playing || starts_playing;
 			if (starts_playing && following) {
 				// Its curve may have passed nodes while playback wasn't following it, so take it up from where
-				// playback is, as starting playback does.
+				// playback is now, as starting playback does: possibly past the last event the clip processed.
 				ParameterPlaybackScope scope(patchCables[c].param.data(), &resolvedStrengths_.at(c));
-				patchCables[c].param.setPlayPos(modelStack->getLastProcessedPos(),
+				patchCables[c].param.setPlayPos(modelStack->getLivePos(),
 				                                modelStack->addAutoParam(param_id, &patchCables[c].param),
 				                                modelStack->isCurrentlyPlayingReversed());
 			}

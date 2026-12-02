@@ -2054,6 +2054,8 @@ TEST(TrackLinkTests, RestoringARouteDuringPlaybackPlaysItsDepthAutomation) {
 	CHECK_EQUAL(24, world.a.paramManager.ticksTilNextEvent);
 	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
 	parameter_test::clips_active = true;
+	// Playback is at the last event the clip processed.
+	parameter_test::elapsed_swung_ticks = 0;
 	struct EndPlayback {
 		EndPlayback() = default;
 		EndPlayback(const EndPlayback&) = delete;
@@ -2063,6 +2065,7 @@ TEST(TrackLinkTests, RestoringARouteDuringPlaybackPlaysItsDepthAutomation) {
 		~EndPlayback() {
 			playbackHandler.playbackState = 0;
 			parameter_test::clips_active = false;
+			parameter_test::elapsed_swung_ticks = -1;
 		}
 	} playback;
 	world.a.lastProcessedPos = 8;
@@ -2204,6 +2207,8 @@ TEST(TrackLinkTests, RestoringARouteDuringPlaybackTakesItsDepthUpFromThePlayPosi
 	CHECK_EQUAL(24, world.a.paramManager.ticksTilNextEvent);
 	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
 	parameter_test::clips_active = true;
+	// Playback is at the last event the clip processed.
+	parameter_test::elapsed_swung_ticks = 0;
 	struct EndPlayback {
 		EndPlayback() = default;
 		EndPlayback(const EndPlayback&) = delete;
@@ -2213,6 +2218,7 @@ TEST(TrackLinkTests, RestoringARouteDuringPlaybackTakesItsDepthUpFromThePlayPosi
 		~EndPlayback() {
 			playbackHandler.playbackState = 0;
 			parameter_test::clips_active = false;
+			parameter_test::elapsed_swung_ticks = -1;
 		}
 	} playback;
 	world.a.lastProcessedPos = 18;
@@ -2300,6 +2306,25 @@ TEST(TrackLinkTests, ARouteALinkedEditCreatesTakesTheMenusPolarityInEveryClip) {
 	CHECK_FALSE(Output::CreatedRoutePolarity::current().has_value());
 }
 
+// A linked edit of a route the edited clip has, e.g. its strength in the patch cable menu or a gold knob, gives the
+// clips lacking it the edited route's polarity, whatever the default.
+TEST(TrackLinkTests, ARouteALinkedEditCreatesTakesTheEditedRoutesPolarity) {
+	LinkedWorld world;
+	world.addRoute(world.a, kRoute, kStrength);
+	LinkedWorld::setPolarity(world.a.paramManager, kRoute, Polarity::UNIPOLAR);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	ModelStackWithParamId* stack = world.stack(memory, world.a, kRoute);
+	{
+		// Only a route the edited clip lacks takes a polarity the caller chooses.
+		Output::CreatedRoutePolarity chosen(Polarity::BIPOLAR);
+		LinkedWorld::cables(world.a.paramManager).setValueFromControl(2 * kStrength, stack);
+	}
+	CHECK_EQUAL(2 * kStrength, world.linkedValue(kRoute));
+	for (LinkedClip* clip : world.clips()) {
+		CHECK(LinkedWorld::polarity(clip->paramManager, kRoute) == Polarity::UNIPOLAR);
+	}
+}
+
 // Undoing a linked clear needs a free cable slot for the route in each clip it restores it to. A clip whose slots a
 // preset save has filled since refuses the undo, keeping the action and the earlier history.
 TEST(TrackLinkTests, UndoingALinkedClearWithoutASlotForTheRouteIsRefused) {
@@ -2377,6 +2402,114 @@ TEST(TrackLinkTests, ALinkedClearWithoutMemoryDeletesTheRouteEverywhereOrNowhere
 		}
 		CHECK_EQUAL(should_remain ? kStrength : 0, world.linkedValue(kRoute));
 	}
+}
+
+// A route a clip created on its own, before Track Link, is bound to a zero baseline. The first linked edit of it
+// gives it a baseline slot and binds it there, so it moves with the edit, keeping its local offset.
+TEST(TrackLinkTests, TheFirstLinkedEditMovesARouteAClipCreatedOnItsOwn) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.addRoute(world.a, kRoute, kStrength);
+	world.output.trackLink = true;
+	CHECK(world.setLinked(kRoute, 2 * kStrength) == Error::NONE);
+	CHECK_EQUAL(2 * kStrength, world.linkedValue(kRoute));
+	CHECK_EQUAL(2 * kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+	CHECK_EQUAL(3 * kStrength, LinkedWorld::cables(world.a.paramManager).getClipValueStorage(kRoute)->getValue());
+}
+
+// Restoring a route during playback takes its depth curve up from the live play position, which can be past the
+// last event the clip processed, so a node passed since then plays at once.
+TEST(TrackLinkTests, RestoringARouteBetweenEventsTakesItsDepthUpFromTheLivePosition) {
+	LinkedWorld world;
+	world.output.makeActive(&world.a);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	ParamDescriptor depth_destination;
+	depth_destination.setToHaveParamAndSource(params::LOCAL_LPF_FREQ, PatchSource::LFO_GLOBAL_2);
+	const int32_t depth = PatchCableSet::getParamId(depth_destination, PatchSource::ENVELOPE_1);
+	world.addRoute(world.a, depth, kStrength);
+	PatchCableSet& cables = LinkedWorld::cables(world.a.paramManager);
+	CHECK(cables.getParam(depth)->setNodeAtPos(0, 1 << 27, false) >= 0);
+	CHECK(cables.getParam(depth)->setNodeAtPos(16, 1 << 29, false) >= 0);
+	cables.getParam(depth)->grabValueFromPos(0, 32);
+	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+	// Another lane's next event is at tick 24.
+	auto* fixed = world.a.paramManager.getPatchedParamSet();
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	CHECK(fixed->params[p].setNodeAtPos(0, 0, false) >= 0);
+	CHECK(fixed->params[p].setNodeAtPos(24, 0, false) >= 0);
+	fixed->paramHasAutomationNow(world.a.paramManager.getPatchedParamSetSummary(), p);
+
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a,
+	                                                             &world.a.paramManager);
+	world.a.lastProcessedPos = 0;
+	world.a.paramManager.setPlayPos(0, stack, false);
+	world.a.paramManager.processCurrentPos(stack, 0, false);
+	CHECK_EQUAL(24, world.a.paramManager.ticksTilNextEvent);
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	parameter_test::clips_active = true;
+	struct EndPlayback {
+		EndPlayback() = default;
+		EndPlayback(const EndPlayback&) = delete;
+		EndPlayback& operator=(const EndPlayback&) = delete;
+		EndPlayback(EndPlayback&&) = delete;
+		EndPlayback& operator=(EndPlayback&&) = delete;
+		~EndPlayback() {
+			playbackHandler.playbackState = 0;
+			parameter_test::clips_active = false;
+			parameter_test::elapsed_swung_ticks = -1;
+		}
+	} playback;
+	// Tick 18 has elapsed, but there has been no scheduled event since tick zero.
+	parameter_test::elapsed_swung_ticks = 18;
+	CHECK_EQUAL(18, world.a.getLivePos());
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	parameter_test::elapsed_swung_ticks = 0;
+	world.a.lastProcessedPos = 19;
+	world.a.paramManager.processCurrentPos(stack, 19, false);
+	CHECK_EQUAL(1 << 29, cables.getParam(depth)->getValueAtPos(19, 32));
+	CHECK_EQUAL(1 << 29, cables.getParam(depth)->getCurrentValue());
+	cables.getParam(depth)->deleteAutomationBasicForSetup();
+	fixed->params[p].deleteAutomationBasicForSetup();
+}
+
+// A linked clear without memory for its route snapshot is undone by setting the value as a linked edit does, which
+// needs a free slot in each clip lacking the route. One a preset save has filled since refuses the undo, keeping the
+// action and the earlier history.
+TEST(TrackLinkTests, UndoingALinkedClearWithoutARouteSnapshotOrASlotIsRefused) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.fill(world.b);
+	const int32_t replacement = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, replacement));
+	world.addRoute(world.a, replacement, kStrength);
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	Action* earlier = actionLogger.firstAction[BEFORE];
+	CHECK(earlier != nullptr);
+	// Fail only the optional per-clip route snapshot. Patching and the undo record have storage.
+	parameter_test::failAllocationAfter(10);
+	const Error cleared = world.setLinked(kRoute, 0);
+	parameter_test::resetAllocator();
+	CHECK(cleared == Error::NONE);
+	CHECK(actionLogger.firstAction[BEFORE] != nullptr);
+	CHECK(actionLogger.firstAction[BEFORE] != earlier);
+	CHECK(actionLogger.firstAction[BEFORE]->firstConsequence != nullptr);
+	CHECK(actionLogger.firstAction[BEFORE]->nextAction == earlier);
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	PresetSaveValues saved;
+	DiscardingJsonSerializer writer;
+	LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(writer, false);
+	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
+	parameter_test::displayed_error = Error::NONE;
+	Action* clear = actionLogger.firstAction[BEFORE];
+	const bool reverted = actionLogger.revert(BEFORE, false, false);
+	CHECK_TEXT(actionLogger.firstAction[BEFORE] != nullptr, "A refused undo must preserve earlier edits");
+	CHECK_FALSE(reverted);
+	CHECK(parameter_test::displayed_error == Error::INSUFFICIENT_RAM);
+	CHECK(actionLogger.firstAction[BEFORE] == clear);
+	CHECK(clear->nextAction == earlier);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 }
 
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
