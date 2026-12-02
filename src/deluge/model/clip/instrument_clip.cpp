@@ -3112,7 +3112,12 @@ expressionParam:
 				else if (!strcmp(tagName, "value")) {
 					if (param) {
 
-						Error error = param->readFromFile(reader, readAutomationUpToPos);
+						// A CC read from an older song is sent on the first playback after loading, as one read
+						// from the current format is.
+						Error error = expressionParams != nullptr
+						                  ? param->readFromFile(reader, readAutomationUpToPos)
+						                  : paramManager.getMIDIParamCollection()->readLegacyParam(
+						                        *param, reader, readAutomationUpToPos);
 						if (error != Error::NONE) {
 							return error;
 						}

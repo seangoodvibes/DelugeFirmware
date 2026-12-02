@@ -773,6 +773,13 @@ void AutomationEditorLayoutModControllable::automationModEncoderActionForUnselec
 			// clip scalar layer (or the live value where the collection has none), or record
 			// automation when recording is active.
 			modelStackWithParam->paramCollection->setValueFromControl(newValue, modelStackWithParam);
+			// A linked edit can fail, e.g. without a cable slot in another clip, leaving the value as it was. Show what
+			// the parameter now has, not what was asked for.
+			new_knob_pos = modelStackWithParam->paramCollection->paramValueToKnobPos(
+			    modelStackWithParam->paramCollection->getValueForControl(modelStackWithParam), modelStackWithParam);
+			if (new_knob_pos == knob_pos) {
+				return;
+			}
 
 			if (!getOnArrangerView()) {
 				modelStackWithParam->getTimelineCounter()->instrumentBeenEdited();
@@ -788,7 +795,8 @@ void AutomationEditorLayoutModControllable::automationModEncoderActionForUnselec
 
 			// midi follow and midi feedback enabled
 			// re-send midi cc because learned parameter value has changed
-			view.sendMidiFollowFeedback(modelStackWithParam, new_knob_pos);
+			view.sendMidiFollowFeedback(modelStackWithParam,
+			                            modelStackWithParam->paramCollection->knobPosForFollow(modelStackWithParam));
 		}
 	}
 }

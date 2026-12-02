@@ -719,6 +719,19 @@ TEST(AutoParamTests, LayeredStringReadsNoNodesWhenAutomationIsNotRead) {
 	CHECK_FALSE(param.isAutomated());
 }
 
+// The layered string's hex digits read in either case, as the format allows, and a character which isn't one is
+// corrupt, leaving the parameter as it was, rather than read as some other value.
+TEST(AutoParamTests, LayeredStringsReadHexDigitsInEitherCase) {
+	MemoryDeserializer input;
+	input.bytes = "1:0000000f";
+	CHECK(param.readLayeredFromFile(input, 32) == Error::NONE);
+	LONGS_EQUAL(15, param.getClipValue());
+	MemoryDeserializer corrupt;
+	corrupt.bytes = "1:0000000g";
+	CHECK(param.readLayeredFromFile(corrupt, 32) == Error::FILE_UNSUPPORTED);
+	LONGS_EQUAL(15, param.getClipValue());
+}
+
 TEST(AutoParamTests, MalformedLayeredStringDoesNotChangeLoadedValue) {
 	addCurve();
 	for (char const* bytes : {"1:0000", "2:0000007D", "0x0000007D", "1:w00000000"}) {

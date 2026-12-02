@@ -8,6 +8,8 @@ add_executable(ParameterTests
   track_link_tests.cpp
   ../../../src/deluge/model/output_track_link.cpp
   ../../../src/deluge/model/output_preset.cpp
+  ../../../src/deluge/processing/sound/sound_template.cpp
+  ../../../src/deluge/modulation/params/song_write_baselines.cpp
   ../../../src/deluge/model/song/clip_iterators.cpp
   parameter_control_value_tests.cpp
   param_render_values_tests.cpp
@@ -65,7 +67,6 @@ add_executable(ParameterTests
   ../../../src/deluge/modulation/automation/auto_param_storage.cpp
   ../../../src/deluge/modulation/params/param_node_vector.cpp
   ../../../src/deluge/modulation/params/param_value.cpp
-  ../../../src/deluge/modulation/params/param_control_value.cpp
   ../../../src/deluge/modulation/params/param_control_value.cpp
   ../../../src/deluge/util/container/array/resizeable_array.cpp
   ../../../src/deluge/util/container/array/ordered_resizeable_array.cpp

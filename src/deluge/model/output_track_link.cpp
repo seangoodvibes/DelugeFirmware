@@ -22,8 +22,10 @@
 #include "model/output_parameter_visitors.h"
 #include "modulation/automation/auto_param.h"
 #include "modulation/midi/midi_param_collection.h"
+#include "modulation/params/song_write_baselines.h"
 #include "modulation/patch/patch_cable.h"
 #include "modulation/patch/patch_cable_set.h"
+#include <utility>
 
 namespace {
 using deluge::modulation::params::Kind;
@@ -131,9 +133,11 @@ public:
 	bool reverted_early{false};
 	// Which reservation has counted the deletions of the routes this change added.
 	uint32_t deletions_counted{0};
-	// For a route: the polarity its baseline has, or none known, where the next revert restores it. A route the edit
-	// creates gives its baseline the polarity the edit chose.
+	// For a route: its baseline's polarity, or none known, before and after the change. A route the edit creates gives
+	// its baseline the polarity the edit chose. A revert gives back the other only while the baseline still has the
+	// polarity the change left, so it leaves one a later edit, e.g. a preset save, set.
 	std::optional<Polarity> baseline_polarity;
+	std::optional<Polarity> baseline_polarity_after;
 	PresetParamChange(Output* output, ModControllable* owner, Kind kind, int32_t id, int32_t value)
 	    : output(output), owner(owner), kind(kind), id(id), value(value) {
 		type = PRESET_PARAM_CHANGE;
@@ -313,6 +317,8 @@ private:
 			return Error::INSUFFICIENT_RAM;
 		}
 		int32_t previous = preset != nullptr ? *preset : 0;
+		// The baseline's polarity first, which routes the revert creates take.
+		bool polarity_swapped = swapBaselinePolarity();
 		if (kind != Kind::PATCH_CABLE || preset == nullptr || !routes.known()) {
 			// Without a snapshot, the linked edit creates the route wherever it's missing. Later reverts do the
 			// same.
@@ -321,6 +327,8 @@ private:
 				value = previous;
 				offset_shift = -offset_shift;
 				routes.forget();
+			}
+			else if (polarity_swapped) {
 				swapBaselinePolarity();
 			}
 			return error;
@@ -328,6 +336,9 @@ private:
 		bool patching_changed = false;
 		Error error = restoreRoutes(song, *preset, patching_changed);
 		if (error != Error::NONE) {
+			if (polarity_swapped) {
+				swapBaselinePolarity();
+			}
 			return error;
 		}
 		if (value != previous || offset_shift != 0) {
@@ -346,18 +357,21 @@ private:
 		}
 		value = previous;
 		offset_shift = -offset_shift;
-		swapBaselinePolarity();
 		return error;
 	}
 
-	PLACE_SDRAM_TEXT void swapBaselinePolarity() {
+	// Gives the baseline the polarity it had on the change's other side, if it still has the one the change left.
+	PLACE_SDRAM_TEXT bool swapBaselinePolarity() {
 		if (kind != Kind::PATCH_CABLE) {
-			return;
+			return false;
 		}
 		auto* audio = static_cast<ModControllableAudio*>(owner);
-		std::optional<Polarity> now = audio->getPresetPatchCableValues().polarity(id);
+		if (audio->getPresetPatchCableValues().polarity(id) != baseline_polarity_after) {
+			return false;
+		}
 		audio->restorePresetPatchCablePolarity(id, baseline_polarity);
-		baseline_polarity = now;
+		std::swap(baseline_polarity, baseline_polarity_after);
+		return true;
 	}
 
 	// Notes for redo where the routes are, then deletes each route the snapshot lacks, if nothing has given it an
@@ -488,6 +502,7 @@ PLACE_SDRAM_TEXT PresetParamChange* recordPresetChange(Output* output, Song* son
 		// Without memory for it, undo creates the route wherever it's missing.
 		static_cast<void>(change->routes.take(output, song, owner, id));
 		change->baseline_polarity = static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues().polarity(id);
+		change->baseline_polarity_after = change->baseline_polarity;
 	}
 	action->addConsequence(change);
 	return change;
@@ -768,7 +783,8 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 	if (preset == nullptr && kind == Kind::PATCH_CABLE) {
 		preset = static_cast<ModControllableAudio*>(owner)->reuseZeroPresetPatchCable(song, id);
 	}
-	if (preset == nullptr) {
+	// A song being written keeps writing the baseline as it was, so it's noted first.
+	if (preset == nullptr || !SongWriteBaselines::noteChange(preset)) {
 		return Error::INSUFFICIENT_RAM;
 	}
 	int32_t previous = *preset;
@@ -782,10 +798,16 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 	// A route's change is recorded before creating anything, so undo knows where the route was. Other changes are
 	// recorded once their CCs exist, so an edit without memory for them leaves the redo history. Creating MIDI CCs
 	// isn't undone.
+	PresetParamChange* change = nullptr;
 	if (recordUndo && kind == Kind::PATCH_CABLE) {
-		static_cast<void>(recordPresetChange(this, song, owner, kind, id, previous));
+		change = recordPresetChange(this, song, owner, kind, id, previous);
 	}
 	Error error = materializeOutputParameter(this, song, owner, kind, id, previous, materialize);
+	if (change != nullptr) {
+		// Creating the route can have given its baseline the polarity the edit chose.
+		change->baseline_polarity_after =
+		    static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues().polarity(id);
+	}
 	if (error == Error::NONE && recordUndo && kind != Kind::PATCH_CABLE && !unchanged) {
 		static_cast<void>(recordPresetChange(this, song, owner, kind, id, previous));
 	}
@@ -800,6 +822,9 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 
 PLACE_SDRAM_TEXT Error Output::applyPresetParameter(Song* song, ModControllable* owner, Kind kind, int32_t id,
                                                     int32_t* preset, int32_t value, int64_t offset_shift) {
+	if (!SongWriteBaselines::noteChange(preset)) {
+		return Error::INSUFFICIENT_RAM;
+	}
 	int32_t previous = *preset;
 	if (offset_shift != 0) {
 		shiftPresetOffsets(song, kind, id, preset, offset_shift);

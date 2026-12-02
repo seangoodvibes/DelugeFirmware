@@ -59,6 +59,17 @@ public:
 	// Collections choose which value layer their normal panel controls edit.
 	int32_t getValueForControl(ModelStackWithParamId const* modelStack);
 	virtual int32_t getValueForControl(int32_t paramId, ModelStackWithThreeMainThings const* modelStack) = 0;
+	// A MIDI controller following the parameter (MIDI Follow) shows what the mod-encoder indicators do: the value
+	// playing while a control edits an automated parameter's clip value during playback, otherwise the layer a control
+	// edits.
+	bool controlFollowsPlayingValue(ModelStackWithAutoParam const* modelStack);
+	int32_t getValueForFollow(ModelStackWithAutoParam const* modelStack);
+	// Sets a value a controller following the parameter sent. One following the value playing moves the clip value,
+	// and so the curve over it, by as much as the controller moved.
+	void setValueFromFollow(int32_t value, ModelStackWithAutoParam const* modelStack);
+	// After an edit, the knob position a controller following the parameter shows: what the parameter has, as the edit
+	// may have failed, e.g. a linked edit without a cable slot in another clip, or deleted it.
+	int32_t knobPosForFollow(ModelStackWithAutoParam* modelStack);
 	void setValueFromControl(int32_t value, ModelStackWithParamId const* modelStack, int32_t pos = 0,
 	                         int32_t length = 0, bool mayDeleteNodesInLinearRun = true);
 

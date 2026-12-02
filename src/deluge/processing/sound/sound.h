@@ -268,8 +268,6 @@ public:
 	// Whether the template fits, reserving the patching it rebuilds, e.g. for every drum of a kit before any changes.
 	bool templateFits(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
 	                  PatchingReservation& reservation) const;
-	bool templateRoutesFit(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
-	                       PatchingReservation& reservation) const;
 
 	virtual bool isDrum() { return false; }
 	void setupAsSample(ParamManagerForTimeline* paramManager);

@@ -120,21 +120,6 @@ std::array<ParamValue, 7> dxSynthParams() {
 	}};
 }
 
-struct CableDefault {
-	PatchSource source;
-	int32_t param;
-	int8_t userAmount;
-};
-
-/// The expression cables a new sound gets: pressure to volume, and Y to the brightness control for the synth mode
-std::array<CableDefault, 2> defaultExpressionCables(SynthMode synthMode) {
-	return {{
-	    {PatchSource::AFTERTOUCH, params::LOCAL_VOLUME, 33},
-	    synth_mode::hasModulators(synthMode) ? CableDefault{PatchSource::Y, params::LOCAL_MODULATOR_0_VOLUME, 15}
-	                                         : CableDefault{PatchSource::Y, params::LOCAL_LPF_FREQ, 20},
-	}};
-}
-
 // A new synth (setupAsNewSynth)
 constexpr int32_t kNewSynthOscBVolume = 0x47AE1457; // what the old default synth had
 constexpr int8_t kNewSynthLpfFreq = 40;             // user value
@@ -333,7 +318,7 @@ void Sound::possiblySetupDefaultExpressionPatching(ParamManager* paramManager) {
 
 void Sound::setupDefaultExpressionPatching(ParamManager* paramManager) {
 	PatchCableSet* patchCableSet = paramManager->getPatchCableSet();
-	for (auto [source, p, userAmount] : defaultExpressionCables(synthMode)) {
+	for (auto [source, p, userAmount] : deluge::defaultExpressionCables(synthMode)) {
 		if (patchCableSet->numPatchCables >= kMaxNumPatchCables) {
 			return;
 		}
@@ -3154,51 +3139,11 @@ void Sound::calculateEffectiveVolume() {
 }
 
 // With Track Link, the routes a template adds where the edited clip lacks them are linked edits, which create them in
-// every clip sharing the sound. Whether they fit in all of those, reserving their patching.
-bool Sound::templateRoutesFit(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
-                              PatchingReservation& reservation) const {
-	using deluge::SoundTemplate;
-	// The DX7 and sample templates delete the edited clip's cables first, and leave the sound subtractive.
-	bool empties = soundTemplate == SoundTemplate::DX7 || soundTemplate == SoundTemplate::SAMPLE;
-	PatchCableSet* cables = modelStack->paramManager->getPatchCableSet();
-	std::array<int32_t, 2> ids{};
-	size_t count = 0;
-	auto add = [&](PatchSource s, int32_t p) {
-		ParamDescriptor destination;
-		destination.setToHaveParamOnly(p);
-		if (empties || cables->getPatchCableIndex(s, destination) == 255) {
-			ParamDescriptor route;
-			route.setToHaveParamAndSource(p, s);
-			ids[count++] = static_cast<int32_t>(route.data);
-		}
-	};
-	switch (soundTemplate) {
-	case SoundTemplate::ADSR:
-	case SoundTemplate::DRUM:
-	case SoundTemplate::DX7:
-		for (auto [source, p, userAmount] : defaultExpressionCables(empties ? SynthMode::SUBTRACTIVE : synthMode)) {
-			add(source, p);
-		}
-		break;
-	case SoundTemplate::SAMPLE:
-		add(PatchSource::VELOCITY, params::LOCAL_VOLUME);
-		break;
-	case SoundTemplate::MPE:
-		break;
-	}
-	// The edited clip needs a cable slot for each route it lacks, with Track Link or without.
-	int32_t used = empties ? 0 : cables->numPatchCables;
-	if (used + static_cast<int32_t>(count) > kMaxNumPatchCables) {
-		return false;
-	}
-	return Output::linkedRoutesFit(modelStack, std::span(ids).first(count), empties ? cables : nullptr, reservation);
-}
-
+// every clip sharing the sound (see deluge::soundTemplateFits()).
 PLACE_SDRAM_TEXT bool Sound::templateFits(deluge::SoundTemplate soundTemplate,
                                           ModelStackWithThreeMainThings const* modelStack,
                                           PatchingReservation& reservation) const {
-	return reservation.add(modelStack->paramManager->getPatchCableSet())
-	       && templateRoutesFit(soundTemplate, modelStack, reservation);
+	return deluge::soundTemplateFits(soundTemplate, synthMode, modelStack, reservation);
 }
 
 // One case per template, each a list of the values it sets.
@@ -3264,7 +3209,7 @@ bool Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThr
 		}
 	};
 	auto addExpressionCables = [&] {
-		for (auto [source, p, userAmount] : defaultExpressionCables(synthMode)) {
+		for (auto [source, p, userAmount] : deluge::defaultExpressionCables(synthMode)) {
 			addCable(source, p, userAmount);
 		}
 	};
@@ -3321,17 +3266,7 @@ bool Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThr
 		// The envelopes now carry the expression, so drop cables that would apply it a second time: pressure to
 		// volume (envelope 1 is the volume envelope), and Y to anything envelope 2 is already patched to. Cables
 		// adjusting those cables' depth go with them
-		deleteCablesIf([&](const PatchCable& cable) {
-			auto doublesUp = [&](PatchSource s, int32_t p) {
-				return (s == PatchSource::AFTERTOUCH && p == params::LOCAL_VOLUME)
-				       || (s == PatchSource::Y && cableIndex(PatchSource::ENVELOPE_1, p) != 255);
-			};
-			const ParamDescriptor& to = cable.destinationParamDescriptor;
-			if (to.isJustAParam()) {
-				return doublesUp(cable.from, to.getJustTheParam());
-			}
-			return to.hasJustOneSource() && doublesUp(to.getTopLevelSource(), to.getJustTheParam());
-		});
+		deleteCablesIf([&](const PatchCable& cable) { return deluge::mpeTemplateDropsCable(cable, *patchCableSet); });
 		break;
 
 	case SoundTemplate::DX7:

@@ -1022,7 +1022,9 @@ Error FileWriter::writeBufferToFile() {
 	return Error::NONE;
 }
 
-// Returns Error::WRITE_FAIL on any error, including errors while writing
+// Returns Error::WRITE_FAIL if the file couldn't be written, closed or verified. Otherwise it returns any error
+// reported while serializing (reportError()), e.g. a value there wasn't memory to copy, or NONE. A reported error
+// leaves the file written and closed on disk, holding what could be written, so the caller decides what to do with it.
 Error FileWriter::closeAfterWriting(char const* path, char const* beginningString, char const* endString) {
 
 	if (fileAccessFailedDuringWrite) {

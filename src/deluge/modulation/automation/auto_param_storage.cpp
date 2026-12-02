@@ -24,6 +24,8 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
+#include <optional>
 #include <utility>
 
 int32_t AutoParamData::writeToFile(Serializer& writer, bool writeAutomation, const int32_t* valueForOverride) {
@@ -212,6 +214,14 @@ void writeLayeredValue(Serializer& writer, int64_t value) {
 enum class ValueRead { OK, END, INVALID };
 
 // END means the string has ended, and its closing quote has been read.
+// 8 hex digits, in either case, as 32 bits. Anything else, e.g. a song editor's typo, is corrupt, rather than read as
+// some other value.
+std::optional<uint32_t> readHex32(const char* chars) {
+	uint32_t value = 0;
+	auto [end, error] = std::from_chars(chars, chars + 8, value, 16);
+	return (error == std::errc{} && end == chars + 8) ? std::optional(value) : std::nullopt;
+}
+
 ValueRead readLayeredValue(Deserializer& reader, int64_t& value) {
 	const char* first = reader.readNextCharsOfTagOrAttributeValue(1);
 	if (first == nullptr) {
@@ -222,9 +232,12 @@ ValueRead readLayeredValue(Deserializer& reader, int64_t& value) {
 		if (chars == nullptr) {
 			return ValueRead::END;
 		}
-		uint64_t high = hexToIntFixedLength(chars, 8);
-		uint64_t low = hexToIntFixedLength(chars + 8, 8);
-		value = std::bit_cast<int64_t>((high << 32) | low);
+		std::optional<uint32_t> high = readHex32(chars);
+		std::optional<uint32_t> low = readHex32(chars + 8);
+		if (!high.has_value() || !low.has_value()) {
+			return ValueRead::INVALID;
+		}
+		value = std::bit_cast<int64_t>((uint64_t{*high} << 32) | *low);
 	}
 	else {
 		std::array<char, 8> digits{};
@@ -234,7 +247,11 @@ ValueRead readLayeredValue(Deserializer& reader, int64_t& value) {
 			return ValueRead::END;
 		}
 		std::copy_n(rest, 7, digits.begin() + 1);
-		value = static_cast<int32_t>(hexToIntFixedLength(digits.data(), 8));
+		std::optional<uint32_t> bits = readHex32(digits.data());
+		if (!bits.has_value()) {
+			return ValueRead::INVALID;
+		}
+		value = std::bit_cast<int32_t>(*bits);
 	}
 	// Valid layer values fit comfortably here. Reject corrupt values which could overflow node storage,
 	// interpolation or baseline arithmetic.
@@ -300,7 +317,11 @@ Error AutoParamData::readLayeredFromFile(Deserializer& reader, int32_t readAutom
 			ended = true;
 			break;
 		}
-		uint32_t pos = hexToIntFixedLength(position, 8);
+		std::optional<uint32_t> read_pos = readHex32(position);
+		if (!read_pos.has_value()) {
+			break;
+		}
+		uint32_t pos = *read_pos;
 		bool interpolated = (pos & (uint32_t{1} << 31)) != 0;
 		pos &= ~(uint32_t{1} << 31);
 		int64_t offset = 0;

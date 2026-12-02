@@ -2552,11 +2552,8 @@ allDeleted:
 		node->pos -= lengthToDelete;
 	}
 
-	// If only one node left, that's not allowed, so delete that too. Actually it is allowed now, but let's keep this
-	// safe
-	if (nodes.getNumElements() == 1) {
-		nodes.deleteAtIndex(0);
-	}
+	// A curve with a single node holds its value everywhere. Deleting it would expose the clip value under it, changing
+	// the passage before the deleted time, so it stays.
 }
 
 /// this is used in arranger view to insert time between automation nodes (shift + <>)
@@ -2813,19 +2810,10 @@ doWrap:
 				ParamNode* nextNode = (ParamNode*)nodes.getElementAddress(nextNodeI);
 
 				// If that next node is at the pos we're wanting to nudge to, and would hence get deleted, we can just
-				// copy to it
+				// copy to it. That can leave a single node, which holds the nudged value everywhere: emptying the curve
+				// would expose the clip value under it.
 				if (nextNode->pos == newNodePos) {
-
-					// But if that would all mean that we'd actually end up with only 1 node, well that's not allowed.
-					// (Actually it is now, but let's be safe.)
-					if (nodes.getNumElements() == 1) {
-						nodes.empty();
-					}
-
-					// But yeah normally that'll be fine - just go copy to that node we've collided with
-					else {
-						goto setNodeValue;
-					}
+					goto setNodeValue; // NOLINT(cppcoreguidelines-avoid-goto)
 				}
 
 				// Otherwise, create a new node - at its sorted position. Wrapping left lands it at the end, but

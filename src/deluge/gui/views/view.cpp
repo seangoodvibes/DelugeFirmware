@@ -947,9 +947,8 @@ void View::modEncoderAction_existentParam(int32_t whichModEncoder, int32_t offse
 		return;
 	}
 
-	// midi follow and midi feedback enabled
-	// re-send midi cc because learned parameter value has changed
-	sendMidiFollowFeedback(modelStackWithParam, newKnobPos);
+	// The stack MIDI feedback reads the edited value from, before stutter's copy below drops its timeline.
+	ModelStackWithAutoParam* feedback_stack = modelStackWithParam;
 
 	char newModelStackMemory[MODEL_STACK_MAX_SIZE];
 
@@ -973,6 +972,13 @@ void View::modEncoderAction_existentParam(int32_t whichModEncoder, int32_t offse
 	else {
 		modelStackWithParam->paramCollection->setValueFromControl(newValue, modelStackWithParam);
 	}
+
+	// midi follow and midi feedback enabled
+	// re-send midi cc because learned parameter value has changed. A linked edit can fail, e.g. without a cable slot
+	// in another clip, leaving the value as it was, so this sends the value the parameter now has.
+	sendMidiFollowFeedback(feedback_stack, editing_region
+	                                           ? newKnobPos
+	                                           : feedback_stack->paramCollection->knobPosForFollow(feedback_stack));
 
 	if (activeModControllableModelStack.timelineCounterIsSet()) {
 		bool noteTailsAllowedAfter =

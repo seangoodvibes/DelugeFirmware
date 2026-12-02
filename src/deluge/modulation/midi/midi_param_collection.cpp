@@ -345,8 +345,20 @@ void MIDIParamCollection::notifyParamValueModified(ModelStackWithAutoParam const
 
 Error MIDIParamCollection::readLayeredParam(AutoParam& param, Deserializer& reader, int32_t readAutomationUpToPos) {
 	Error error = param.readLayeredFromFile(reader, readAutomationUpToPos);
+	// A string this firmware doesn't read leaves the parameter as it was, so nothing new needs sending.
+	if (error == Error::FILE_UNSUPPORTED) {
+		return error;
+	}
 	param.clearAutomationOffset();
 	unsent_since_load_ = true;
+	return error;
+}
+
+Error MIDIParamCollection::readLegacyParam(AutoParam& param, Deserializer& reader, int32_t readAutomationUpToPos) {
+	Error error = param.readFromFile(reader, readAutomationUpToPos);
+	if (error == Error::NONE) {
+		unsent_since_load_ = true;
+	}
 	return error;
 }
 

@@ -465,9 +465,11 @@ public:
 	// Tempo automation
 	void clearTempoAutomation();
 	void updateBPMFromAutomation(bool force = false);
-	// Set the clock directly, as tap tempo and tempo from an audio clip do. The tempo scalar
-	// follows, as for an encoder edit, so leaving arrangement playback keeps this tempo; the
-	// clock itself stays exact. Each returns the scalar before, for the undo record.
+	// Set the clock directly, as tap tempo and tempo from an audio clip do. The clock itself stays
+	// exact. Unautomated tempo's scalar follows, as for an encoder edit, so leaving arrangement
+	// playback keeps this tempo. Automated tempo's scalar is left as it was, as the automation holds
+	// absolute tempos, so leaving arrangement playback returns to the scalar's tempo. Each returns
+	// the scalar before, for the undo record.
 	int64_t setClockTempo(uint64_t newTimeBig);
 	int64_t setClockTempoFromNumSamples(double newTempoSamples);
 	// Restore an exact clock for undo, once the tempo scalar is restored. Automation playback

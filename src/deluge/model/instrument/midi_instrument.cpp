@@ -33,6 +33,7 @@
 #include "modulation/midi/midi_param.h"
 #include "modulation/midi/midi_param_collection.h"
 #include "modulation/params/param_set.h"
+#include "modulation/params/song_write_baselines.h"
 #include "storage/parameter_value_io.h"
 #include "storage/preset_save_values.h"
 #include "storage/storage_manager.h"
@@ -439,7 +440,7 @@ void MIDIInstrument::writePresetMidiValuesToFile(Serializer& writer, Clip* clipF
 	if (hasPresetMidiValues_ || clipForSavingOutputOnly != nullptr) {
 		writer.writeOpeningTagBeginning("presetMidiValues");
 		for (int32_t cc = 0; cc < kNumPresetMidiValues; ++cc) {
-			int32_t value = getPresetMidiValue(cc);
+			int32_t value = presetMidiValues_ != nullptr ? SongWriteBaselines::written(&presetMidiValues_[cc]) : 0;
 			if (clipForSavingOutputOnly != nullptr) {
 				auto* collection = clipForSavingOutputOnly->paramManager.getMIDIParamCollection();
 				auto* entry = collection != nullptr ? collection->params.getParamFromCC(cc) : nullptr;

@@ -19,6 +19,7 @@
 
 #include "modulation/automation/auto_param.h"
 #include "modulation/params/param_value.h"
+#include "modulation/params/song_write_baselines.h"
 
 /// A copy of a parameter to save. Writing a file can run playback and MIDI input, which may change the parameter
 /// between the writes of its value and of the clip value and relative data saved with it, so all of them are written
@@ -46,6 +47,11 @@ public:
 			param_.bindClipValue(&clip_);
 		}
 		param_.cloneFrom(&live, true);
+		// The clip value against its baseline as a song being written writes it (SongWriteBaselines), which a linked
+		// edit since the song wrote it can have changed.
+		if (const int32_t* baseline = clip != nullptr ? clip->boundPreset() : nullptr; baseline != nullptr) {
+			clip_.setUnclampedValue(int64_t{SongWriteBaselines::written(baseline)} + clip->getOffset());
+		}
 		return param_.nodeCount() == live.nodeCount();
 	}
 	[[nodiscard]] AutoParam& param() { return param_; }

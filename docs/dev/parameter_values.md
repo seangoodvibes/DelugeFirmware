@@ -69,7 +69,9 @@ preset when the clip was made or loaded. Nothing recorded which values had come 
 | Patch-cable routes | The audio output or sound drum's table keyed by route, allocated with its fixed baselines | Each `PatchCable` |
 | Expression parameters | None | Each expression set |
 
-- Baselines are only read when a value changes outside playback, which is why they live in SDRAM.
+- Rendering reads resolved values, not baselines, which is why baselines live in SDRAM. A baseline is read when a
+  value changes outside playback, and by a curve whose cached evaluation is stale, e.g. on its first tick after a
+  linked edit moved the baseline under it.
 - A kit captures separate baselines for its global effects and for each sound drum.
 - A route absent from the preset has a zero baseline.
 - A route a clip creates on its own starts at zero, as the clip played nothing without it. Drawing the automation
@@ -111,10 +113,14 @@ Binding preserves the clip value, and recalculates its offset against the new ow
 - Cloning a parameter set rebinds its automation to the destination's clip values after the existing memcpy.
 - A clone without automation keeps the source's effective value as its clip value.
 - Recording an audio clip into the arrangement copies each value to the next clip at the loop, including any part
-  past the parameter's range, so every repeat moves the same way with a later baseline change:
+  past the parameter's range, so the next repeat starts where the last one ended:
   - a repeat without automation takes the whole clip value of the clip before it, with the automation playing over
-    that;
+    that, where that plays the same. Where it doesn't, e.g. automation lowering a value pushed past the range, it
+    takes the value playing;
   - an automated repeat keeps its curve against its own clip value, taking the value the clip before it plays.
+- A later shared edit then moves an unautomated repeat as it moves any unautomated clip. A repeat whose curve plays
+  over a clip value clamped at the range's end doesn't move until that value comes back into range, so the two can
+  differ. Only a clip value is saved for an unautomated repeat, which can't hold that two-stage clamp.
 - Cloning a clip's routes copies every route's curve, including one patching can't use now, e.g. one controlling
   the depth of a route a linked clear removed.
 - Such a dormant curve is still repeated, trimmed, shifted and appended with the clip's other curves. One an edit
@@ -148,7 +154,8 @@ Binding preserves the clip value, and recalculates its offset against the new ow
 | --- | --- | --- |
 | Gold knobs and parameter menus | The clip value, even when the parameter has a curve | The output's shared baseline |
 | Any control during live automation recording | The clip's automation | The clip's automation |
-| A held or selected pad, or another explicit region edit | That automation region | That automation region |
+| A gold knob turned while holding note pads, for a parameter local to a synth's voices | A lock on those notes | A lock on those notes |
+| A selected automation pad, another held pad, or another explicit region edit | That automation region | That automation region |
 | Automation editor encoders with no pad held or selected | As gold knobs | As gold knobs |
 | Learned MIDI controls and MIDI Follow | As gold knobs | As gold knobs |
 | Incoming expression, values received on a melodic track's MIDI input channel, performance pads | A live override | A live override |
@@ -170,8 +177,9 @@ Binding preserves the clip value, and recalculates its offset against the new ow
 
 ### Automation nodes
 
-- Nodes store signed 64-bit offsets from the clip value in memory. Changing a clip value shifts the whole curve
-  without rewriting the nodes.
+- Each node stores a signed 56-bit offset from the clip value, in seven bytes after its interpolation flag
+  (`ParamNodeOffset`). Arithmetic on offsets is 64-bit. Changing a clip value shifts the whole curve without rewriting
+  the nodes.
 - Interpolation works on those offsets and clamps only the resolved audible value, so a shifted ramp keeps
   progressing even beyond a parameter limit.
 - Unbound temporary parameters and clipboard nodes use a zero reference, keeping the existing absolute-value paste
@@ -195,8 +203,10 @@ Binding preserves the clip value, and recalculates its offset against the new ow
 
 ### Preset files
 
-- Preset files keep the existing format: each parameter attribute holds its effective value, and the file itself
-  is the baseline.
+- Sound and kit presets keep the existing format: each parameter attribute holds its effective value, and the file
+  itself is the baseline.
+- A MIDI preset writes its nonzero CC baselines in a `presetMidiValues` element, keyed `p` and the CC number, e.g.
+  `p74`.
 - Saving a preset omits the song's historical baseline, so loading it establishes its saved sound as a fresh
   baseline.
 
@@ -253,6 +263,11 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
   input run by the write can't pair one cable's polarity with another's strength.
 - A song writes its route baselines' strengths and polarities from one copy of the baseline table, so a linked edit
   made while it writes can't pair a route's old strength with its new polarity.
+- A linked edit made while a song is written still applies, but the song writes the baseline it changed, and every
+  clip's value against it, as at the start of the write (`SongWriteBaselines`). Otherwise clips written before and
+  after the edit would load at different offsets from the baseline, and switching between them would change the
+  sound. The first change to each baseline notes its value, in a table allocated only then; an edit which can't be
+  noted, without memory or past 64 baselines, is refused.
 - A route gone by the time it's written, e.g. cleared, is written as a route the clip lost, so the routes
   controlling its depth keep their curves. A depth route gone by then isn't written.
 - A song keeps a route controlling the depth of a route a clip lost, e.g. to a linked clear, under that
@@ -266,10 +281,15 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
   the loop start.
 - A MIDI clip's CC instead starts at its clip value, as the legacy format loads it. What an external synth last
   received is unknown, so the first playback start after loading which can send, e.g. with the output not muted,
-  sends each automated CC's value, even one unchanged.
+  sends each automated CC's value, even one unchanged. That includes a CC read from a song saved before layers
+  (`MIDIParamCollection::readLegacyParam()`).
 - Nodes at or past the timeline limit a loader reads up to are dropped.
-- A string which isn't version 1, or is cut short before its clip value, leaves the parameter as it was. A node
-  whose offset is out of range ends the curve there. A saved value beyond 2^52 is rejected.
+- Hex digits read in either case. The firmware writes upper case.
+- A string which isn't version 1, or is cut short before its clip value, or whose clip value isn't hex, leaves the
+  parameter as it was. A node whose position or offset isn't hex, or whose offset is out of range, ends the curve
+  there. A saved value beyond 2^52 is rejected.
+- A MIDI CC's string the firmware doesn't read leaves the CC as it was, including the value its automation plays, and
+  doesn't make the first playback send it.
 - Loading fails, rather than losing values, when there isn't memory to hold them:
   - a curve a loader can't hold every node of. Readers which return no error report it to the deserializer, which
     the load checks once the file is read;
@@ -581,15 +601,29 @@ toolchain.
 
 ### Summary
 
+Whether there's a performance problem is decided by average CPU load, worst-case render time, and underruns and voice
+culls. The other metrics help find the cause of one.
+
 | Measure | Change from `main` |
 | --- | --- |
+| Average CPU load (cycles a frame) | −5.2% to +3.4% over the 34 runs, −0.3% on average. The heaviest songs, above 7,000 cycles a frame, −1.4% to +1.1% |
+| Worst-case render time (the costliest 100 ms) | −5.0% to +2.2%, −0.5% on average. The heaviest songs −0.2% to +0.2% |
+| Underruns | None on either firmware |
+| Voice culls | 2,575 on `main`, 2,584 on the branch, over every run. Per song they move with timing, e.g. Wake Up 2 172 → 180, SONG1I 9 → 2 |
 | Code and static data in internal RAM | +36,444 bytes, so the internal heap is 36,448 bytes (2.07%) smaller |
 | Code and static data in SDRAM | +66,544 bytes, and the SDRAM heap 68,888 bytes (0.10%) smaller |
 | Internal heap a song uses | −35.0 to +14.0 KB over the 19 problem songs |
 | SDRAM heap a song uses | +2.0 to +170.1 KB, mostly 1 KB of baselines per sound, kit row and audio output |
-| Render cost (cycles per frame) | −5.2% to +3.4%; the heaviest songs, above 7,000 cycles a frame, −1.4% to +1.1% |
-| Render headroom | No near misses or underruns on either firmware. Fewest samples still queued: 16 on `main`, 18 on the branch |
-| Voices | The same on both |
+
+For troubleshooting:
+
+- No near misses on either firmware. The fewest samples still queued ranged from 16 to 32 on `main` and 18 to 31 on the
+  branch, lower on some songs (Bnl Comm-Beta 32 → 27) and higher on others ("2" 16 → 23).
+- Peak voices differ by one to three either way as voice timing moves, e.g. Wake Up 2 20 → 23, Glitchy_2 the same.
+- A single render's cost can swing more, e.g. Bnl Comm-Beta's 99th percentile +28.3% while moving between sections,
+  with its costliest 100 ms −0.3%.
+
+Conclusions:
 
 - **CPU is at parity.** The layers' render cost was brought back to `main`'s over the series (see
   [History](#history-how-the-render-cost-was-brought-down)). Rendering reads one resolved value per parameter, as
@@ -819,16 +853,12 @@ different interleaving of the same work gives.
 | Glitchy_2 | 7,160 → 7,239 | +1.1% | +0.7% | +0.0% | 27 → 27 | 0 → 0 | 0 → 0 | 7 / 14 → 6 / 14 | 95 → 106 |
 | I'Ll Make You A Deal 2 | 5,927 → 5,869 | -1.0% | -0.2% | +0.1% | 30 → 27 | 0 → 0 | 0 → 0 | 5 / 14 → 5 / 14 | 2 → 2 |
 
-- **No song lost headroom.** Neither firmware had a near miss or an underrun. The fewest samples queued ranged from 16
-  to 32 on `main` and from 18 to 31 on the branch.
+- **No underruns, and culls move only with timing.** Wake Up 2 172 → 180, against 1,095 → 1,094 for 001 Test.
 - **The heaviest songs are at parity:** 001 Test and 002 Test Mods +0.1%, Wake Up 2 0.0%, SONG1I −1.4%.
-- **Voices and culls match.** Cull counts vary with timing, e.g. Wake Up 2 172 → 180 against 1,095 → 1,094 for 001
-  Test.
 - **Bnl Comm-Beta is +3.4%**, the most of any song. It's one of the lightest songs, 2,703 cycles a frame, with 22 audio
-  clips. Its unpatched sets' separate resolved values cost it about 3.5 L1 data misses a frame (see
-  [Resolved values in a block of their own](#resolved-values-in-a-block-of-their-own)); with them in the set's block
-  it was +0.9%. Its p99 render while moving between sections is +28.3%, but its worst 100 ms is −0.3% and it kept at
-  least 27 samples queued.
+  clips. The extra cost is about 3.5 L1 data misses a frame on the outputs and clips `Song::renderAudio()` visits each
+  render, which collide in the cache because the heap is laid out differently, not on the parameters' resolved values
+  (see [Resolved values in a block of their own](#resolved-values-in-a-block-of-their-own)).
 
 #### History: how the render cost was brought down
 
@@ -899,7 +929,9 @@ What the instruction counts showed along the way:
 
 ### What it resets
 
-The Actions menus of sounds, kits, audio clips, MIDI/CV instruments and the song offer **Reset Param Values**, with
+For users, see [Reset Param Values](../menus/reset_param_values.md).
+
+The Actions menus of sounds, kits, audio clips, MIDI instruments and the song offer **Reset Param Values**, with
 the same confirmation UI as Reset Settings. Cancel leaves all values untouched.
 
 - Confirm restores the clip-value layer to its baseline, without changing relative automation nodes, the current
@@ -954,6 +986,8 @@ A reset is refused before any value changes:
 
 ### Overview
 
+For users, see [Track Link](../menus/track_link.md).
+
 Sound Actions includes a per-output **Track Link** toggle, off by default. While it's on, normal parameter controls
 display and edit the output's baseline. Every clip using the output keeps its own offsets and relative curves, so
 its values move with the shared baseline.
@@ -1001,7 +1035,9 @@ its values move with the shared baseline.
 
 ### Sound templates
 
-- A template reserves its cables' patching before changing anything, so its deletions can't fail.
+- A template reserves its cables' patching before changing anything, so its deletions can't fail. A template which
+  changes none of the edited clip's cables, e.g. MPE on a sound without the cables it drops, or ADSR on one with its
+  expression cables, only sets values, so reserves nothing (`deluge::soundTemplateFits()`).
 - With Track Link, it checks that the routes it adds fit, together, in every clip sharing the sound, and in the
   sound's table of shared strengths. Without Track Link, it checks the edited clip has room for them.
 - The check first binds every clip to the shared strengths. Baselines a bind left uncaptured, after it failed for
@@ -1036,7 +1072,9 @@ its values move with the shared baseline.
 - A route whose baseline slot later edits reused reclaims a zero slot first, which routes that kept a local offset
   follow again.
 - A linked edit creating a route gives its baseline the polarity the edit chose, which a reset recreating the route
-  uses. The record notes the baseline's polarity before, so undo and redo give it back too.
+  uses. The record notes the baseline's polarity before and after the edit, so undo and redo give it back too: before
+  recreating any route, so the routes they create take it. They leave a polarity changed since, e.g. by a preset
+  save.
 - Setting an unchanged shared value which creates missing routes is recorded the same way. A route created or
   recreated, or given back its polarity, without its baseline moving, updates the active clip's sound.
 - A linked MIDI CC edit is recorded for undo only once every clip has the CC, so one without memory for it leaves
@@ -1092,14 +1130,23 @@ A route an action deletes before creating others is one of these:
 - A turn which leaves the knob position unchanged, e.g. past the end of the range, writes nothing, so a value
   saturated past the range keeps its hidden part.
 - A patch route's knob position shows the strength rendering plays, even where its layered value exceeds it.
+- After an edit the display and indicator show the value the parameter has, so a linked edit which failed, e.g.
+  without a cable slot in another clip, leaves them where they were.
 - With two pads selected, an encoder turn rewrites only the ramp between the endpoints, leaving the other endpoint
   whole.
 
 #### MIDI Follow
 
-- Feedback reports the layer an incoming CC edits: the shared baseline with Track Link on, otherwise the clip value.
+- A controller following a parameter shows what the mod-encoder indicators do (`ParamCollection::getValueForFollow()`):
+  - during playback without Track Link, an automated parameter's value playing, so a ring or motorised fader follows
+    the automation;
+  - otherwise the layer an incoming CC edits: the shared baseline with Track Link on, the clip value, or the live
+    value while recording.
+- An incoming CC is picked up from that value. One following the value playing moves the clip value, and so the curve
+  over it, by as much as the controller moved (`setValueFromFollow()`), as a gold knob turn does.
 - An edit of a route the clip lacks sends feedback for that route only.
-- Only automation feedback without Track Link follows the live automated value.
+- Feedback after an edit, from MIDI Follow, the gold knobs or the automation editor, reports the value the parameter
+  has, so a linked edit which failed, e.g. without a cable slot in another clip, doesn't move the controller.
 
 #### Other controls
 
@@ -1369,13 +1416,22 @@ possible. Left as it is for now.
 #### Resolved values in a block of their own
 
 - An unpatched set alone keeps its resolved render values in a 256-byte block of its own, so the set stays in the
-  1 KB size class. That saves 768 bytes of internal heap per audio clip, kit clip and song.
-- On the audio-heavy Bnl Comm-Beta song (22 audio clips) it saves 29.4 KB of internal heap, but adds about 3.5 L1 data
-  misses a frame: +3.4% render cost against `main`, rather than +0.9% with the values in the set's block. No other
-  problem song changed measurably.
-- The misses are spread across the internal heap, not one access per render, so it looks like a cache-layout effect
-  of where the small blocks land. Worth investigating: placing the values next to their set, e.g. in a size class
-  allocated alongside it, or shrinking the set by 76 bytes so they fit in its 1 KB block.
+  1 KB size class. That saves 768 bytes of internal heap per audio clip, kit clip and song: 29.4 KB on the audio-heavy
+  Bnl Comm-Beta song (22 audio clips).
+- That song renders 3.4% slower than on `main`, against +0.9% with the values in the set's 2 KB block, from about 3.5
+  more L1 data misses a frame. They aren't reads of the resolved values: rendering those costs less than before. They
+  fall on the outputs' and clips' fields `Song::renderAudio()` reads each render, e.g. the next output and active clip.
+- A build keeping the values in the set's block, but making one unused 172-byte allocation for each set, has the same
+  misses (2,716 cycles a frame, against 2,736 with the split). So any extra small allocation per clip moves later
+  objects into colliding cache sets on this song. Giving the values a 512-byte block, beside the set rather than among
+  the small objects, makes no difference either.
+- Fitting the set and its values in one 1 KB block would avoid the extra allocation, but changes the layout too, so its
+  effect on any one song can't be predicted. It needs 68 bytes less per set than the 1,084 the set and its values take:
+  - packing the set's flags and sizes saves about 12;
+  - in a set, each parameter's pointers to its clip value and its baseline can be derived from its index, 172 bytes
+    each, but the classes holding them are shared by every collection and read while rendering;
+  - an 8-byte clip value, from 12, would fit and save memory in every collection, but offsets wider than 33 bits would
+    then saturate, losing part of a value pushed past the range by an extreme rebind.
 
 #### Earliest compatible firmware
 

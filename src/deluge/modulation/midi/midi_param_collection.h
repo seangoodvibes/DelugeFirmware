@@ -73,6 +73,9 @@ public:
 	// song saved without layers loads it, rather than the curve's start. What an external synth last received is
 	// unknown, so the first playback start after loading sends each automated CC's value, even an unchanged one.
 	Error readLayeredParam(AutoParam& param, Deserializer& reader, int32_t readAutomationUpToPos);
+	// Reads a parameter of this collection's clip saved in the format before layers. Its first playback after loading
+	// sends it too.
+	Error readLegacyParam(AutoParam& param, Deserializer& reader, int32_t readAutomationUpToPos);
 	// Whether the next playback start sends each automated CC's value, as none has been sent since loading.
 	[[nodiscard]] bool sendsEveryValueOnPlay() const { return unsent_since_load_; }
 

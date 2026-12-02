@@ -33,6 +33,7 @@
 #include "modulation/params/param_manager.h"
 #include "modulation/patch/patch_cable_set.h"
 #include "playback/playback_handler.h"
+#include <algorithm>
 #include <cstring>
 #include <optional>
 
@@ -124,6 +125,43 @@ int32_t ParamCollection::getValueForControl(ModelStackWithParamId const* modelSt
 	return getValueForControl(modelStack->paramId, modelStack);
 }
 
+PLACE_SDRAM_TEXT bool ParamCollection::controlFollowsPlayingValue(ModelStackWithAutoParam const* modelStack) {
+	using namespace deluge::modulation::params;
+	if (modelStack->autoParam == nullptr || !modelStack->autoParam->isAutomated()
+	    || !playbackHandler.isEitherClockActive()) {
+		return false;
+	}
+	auto kind = getParamKind();
+	return controlLayer(kind, getClipValueStorage(modelStack->paramId) != nullptr, controlsEditClipValue(modelStack),
+	                    getLinkedOutput(modelStack, kind, modelStack->paramId) != nullptr)
+	       == ControlLayer::CLIP;
+}
+
+PLACE_SDRAM_TEXT int32_t ParamCollection::getValueForFollow(ModelStackWithAutoParam const* modelStack) {
+	return controlFollowsPlayingValue(modelStack) ? modelStack->autoParam->getCurrentValue()
+	                                              : getValueForControl(modelStack);
+}
+
+PLACE_SDRAM_TEXT int32_t ParamCollection::knobPosForFollow(ModelStackWithAutoParam* modelStack) {
+	// An edit which deleted the parameter can leave autoParam at a cable or CC moved into its place. Whether the value
+	// playing is followed is decided by the parameter's own clip value, which it no longer has, so that's never read.
+	return paramValueToKnobPos(getValueForFollow(modelStack), modelStack);
+}
+
+PLACE_SDRAM_TEXT void ParamCollection::setValueFromFollow(int32_t value, ModelStackWithAutoParam const* modelStack) {
+	using namespace deluge::modulation::params;
+	// Absolute automation, e.g. the song's tempo, takes the value as live input does.
+	if (controlFollowsPlayingValue(modelStack) && !hasAbsoluteAutomation(getParamKind(), modelStack->paramId)) {
+		int64_t moved = int64_t{value} - modelStack->autoParam->getCurrentValue();
+		int64_t target = int64_t{getValueForControl(modelStack)} + moved;
+		if (getParamKind() == Kind::PATCH_CABLE) {
+			target = std::clamp<int64_t>(target, -PatchCable::kMaxStrength, PatchCable::kMaxStrength);
+		}
+		value = ClipParamValue::resolve(target);
+	}
+	setValueFromControl(value, modelStack);
+}
+
 PLACE_SDRAM_TEXT void ParamCollection::setValueFromControl(int32_t value, ModelStackWithParamId const* modelStack,
                                                            int32_t pos, int32_t length,
                                                            bool mayDeleteNodesInLinearRun) {
@@ -169,12 +207,11 @@ PLACE_SDRAM_TEXT void ParamCollection::setValueFromControl(int32_t value, ModelS
 		return;
 	}
 	bool automated = param_stack->autoParam->isAutomated();
-	int32_t old_value = param_stack->autoParam->getCurrentValue();
-	if (old_value != value || automated) {
+	if (param_stack->autoParam->getCurrentValue() != value || automated) {
 		actionLogger.recordClipValueChange(param_stack);
 	}
 	// A clip value is read only by its own parameter, so invalidate just that parameter.
-	clip->setValueForOwner(value);
+	int32_t old_value = setClipValueFromControl(*clip, param_stack->autoParam->data(), value);
 	clipValueChanged(param_stack);
 	if (automated) {
 		view.notifyParamAutomationOccurred(param_stack->paramManager);

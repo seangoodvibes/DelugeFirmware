@@ -18,8 +18,10 @@
 #include "modulation/params/param.h"
 #include "modulation/params/param_descriptor.h"
 #include "modulation/params/param_manager.h"
+#include "modulation/params/song_write_baselines.h"
 #include "modulation/patch/patch_cable_set.h"
 #include "playback/playback_handler.h"
+#include "processing/sound/sound_template.h"
 #include "storage/flash_storage.h"
 #include "storage/preset_save_values.h"
 #include "storage/storage_manager.h"
@@ -3252,6 +3254,12 @@ TEST(TrackLinkTests, AnArrangementRepeatStartsWhereTheLastOneEnded) {
 	CHECK_FALSE(next->params[volume].isAutomated());
 	next->copyOverridingFrom(first);
 	CHECK_EQUAL(first->params[volume].getCurrentValue(), next->params[volume].getCurrentValue());
+	// The next repeat, unautomated, then follows a later shared edit as any unautomated clip does, while the first,
+	// whose curve plays over its clip value clamped at the maximum, can't follow it until that comes back into range.
+	*shared = 0;
+	parameterBaselinesChanged();
+	CHECK_EQUAL(INT32_MAX - kStrength, first->params[volume].getCurrentValue());
+	CHECK_EQUAL(INT32_MAX - (2 * kStrength), next->params[volume].getCurrentValue());
 }
 
 namespace {
@@ -3510,6 +3518,343 @@ TEST(TrackLinkTests, AResetDeletingARouteRecordsOnlyItsValue) {
 	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == original);
 	LinkedWorld::redo();
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+}
+
+// A linked strength edit which leaves the baseline's polarity as it is doesn't restore it on undo, so undo leaves the
+// polarity a later preset save gave it, which a reset recreating the route uses.
+TEST(TrackLinkTests, UndoingAStrengthEditLeavesAPolaritySavedSince) {
+	LinkedWorld world;
+	{
+		Output::CreatedRoutePolarity menu(Polarity::UNIPOLAR);
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	}
+	LinkedWorld::forgetUndo();
+	CHECK(world.setLinked(kRoute, 2 * kStrength) == Error::NONE);
+	CHECK(world.sound.getPresetPatchCableValues().polarity(kRoute) == Polarity::UNIPOLAR);
+	LinkedWorld::setPolarity(world.a.paramManager, kRoute, Polarity::BIPOLAR);
+	{
+		PresetSaveValues saved;
+		DiscardingJsonSerializer writer;
+		LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(writer, false);
+		CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	}
+	CHECK(world.sound.getPresetPatchCableValues().polarity(kRoute) == Polarity::BIPOLAR);
+	LinkedWorld::undo();
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	world.output.trackLink = false;
+	world.deleteRoute(world.b, kRoute);
+	CHECK(resetClip(world, world.b) != nullptr);
+	CHECK(LinkedWorld::polarity(world.b.paramManager, kRoute) == Polarity::BIPOLAR);
+}
+
+// Undo without memory to note the routes for redo leaves redo creating the route wherever it's missing. Redo gives the
+// baseline back the polarity the edit chose first, so the routes it creates take it.
+TEST(TrackLinkTests, RedoWithoutARouteSnapshotGivesCreatedRoutesTheChosenPolarity) {
+	LinkedWorld world;
+	const auto standard = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2);
+	const auto selected = standard == Polarity::BIPOLAR ? Polarity::UNIPOLAR : Polarity::BIPOLAR;
+	{
+		Output::CreatedRoutePolarity menu(selected);
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	}
+	for (auto* clip : world.clips()) {
+		CHECK(LinkedWorld::polarity(clip->paramManager, kRoute) == selected);
+	}
+	parameter_test::failAllocationAfter(1 + (2 * 3));
+	LinkedWorld::undo();
+	parameter_test::resetAllocator();
+	CHECK_EQUAL(0, world.linkedValue(kRoute));
+	for (auto* clip : world.clips()) {
+		CHECK_FALSE(LinkedWorld::hasRoute(clip->paramManager, kRoute));
+	}
+	LinkedWorld::redo();
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	CHECK(world.sound.getPresetPatchCableValues().polarity(kRoute) == selected);
+	for (auto* clip : world.clips()) {
+		CHECK(LinkedWorld::hasRoute(clip->paramManager, kRoute));
+		CHECK(LinkedWorld::polarity(clip->paramManager, kRoute) == selected);
+	}
+}
+
+namespace {
+// An unlinked clip's filter, automated from kStrength at the loop start to 3 * kStrength half way, read at pos.
+ModelStackWithAutoParam* automatedFilter(std::array<char, MODEL_STACK_MAX_SIZE>& memory, LinkedWorld& world,
+                                         uint32_t pos) {
+	auto* lane = patchedLane(memory, world, world.a, params::LOCAL_LPF_FREQ);
+	CHECK(lane->autoParam->setNodeAtPos(0, kStrength, false) >= 0);
+	CHECK(lane->autoParam->setNodeAtPos(16, 3 * kStrength, false) >= 0);
+	lane->autoParam->grabValueFromPos(pos, 32);
+	return lane;
+}
+} // namespace
+
+// MIDI Follow shows what the mod-encoder indicators do. During playback without Track Link that's an automated
+// parameter's value playing, so a controller ring or motorised fader follows the automation.
+TEST(TrackLinkTests, MidiFollowTracksTheValuePlayingDuringPlayback) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = automatedFilter(memory, world, 16);
+	auto* filter = lane->paramCollection;
+	CHECK_EQUAL(filter->getValueForControl(lane), filter->getValueForFollow(lane));
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	CHECK(filter->controlFollowsPlayingValue(lane));
+	CHECK_EQUAL(3 * kStrength, filter->getValueForFollow(lane));
+	lane->autoParam->grabValueFromPos(0, 32);
+	CHECK_EQUAL(kStrength, filter->getValueForFollow(lane));
+	playbackHandler.playbackState = 0;
+}
+
+// A controller following the value playing moves the clip value, and so the curve over it, by as much as it moved, so
+// its pickup works from where it shows the parameter.
+TEST(TrackLinkTests, AFollowingControllerMovesTheCurveByItsOwnMovement) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = automatedFilter(memory, world, 16);
+	auto* filter = lane->paramCollection;
+	const int32_t clip_value = filter->getValueForControl(lane);
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	filter->setValueFromFollow((3 * kStrength) + (kStrength / 2), lane);
+	CHECK_EQUAL((3 * kStrength) + (kStrength / 2), lane->autoParam->getCurrentValue());
+	lane->autoParam->grabValueFromPos(0, 32);
+	CHECK_EQUAL(kStrength + (kStrength / 2), lane->autoParam->getCurrentValue());
+	playbackHandler.playbackState = 0;
+	CHECK_EQUAL(clip_value + (kStrength / 2), filter->getValueForControl(lane));
+	CHECK(lane->autoParam->isAutomated());
+}
+
+// With Track Link a control edits the shared baseline, which MIDI Follow shows during playback too, as the indicators
+// do.
+TEST(TrackLinkTests, MidiFollowShowsTheSharedBaselineWithTrackLink) {
+	LinkedWorld world;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = automatedFilter(memory, world, 16);
+	auto* filter = lane->paramCollection;
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	CHECK_FALSE(filter->controlFollowsPlayingValue(lane));
+	CHECK_EQUAL(filter->getValueForControl(lane), filter->getValueForFollow(lane));
+	playbackHandler.playbackState = 0;
+}
+
+// A template which changes none of the edited clip's cables, e.g. MPE on a sound without the cables it drops, only
+// sets values, so needs no memory to rebuild its patching. One which drops a cable does.
+TEST(TrackLinkTests, ATemplateChangingNoCableNeedsNoPatchingMemory) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a,
+	                                                             &world.a.paramManager);
+	CHECK_EQUAL(0, world.a.paramManager.getPatchCableSet()->numPatchCables);
+	{
+		PatchingReservation reservation;
+		parameter_test::failAllocationAfter(0);
+		bool fits = deluge::soundTemplateFits(deluge::SoundTemplate::MPE, SynthMode::SUBTRACTIVE, stack, reservation);
+		parameter_test::resetAllocator();
+		CHECK(fits);
+	}
+	world.addRoute(world.a, routeId(PatchSource::AFTERTOUCH, params::LOCAL_VOLUME), kStrength);
+	{
+		PatchingReservation reservation;
+		parameter_test::failAllocationAfter(0);
+		bool fits = deluge::soundTemplateFits(deluge::SoundTemplate::MPE, SynthMode::SUBTRACTIVE, stack, reservation);
+		parameter_test::resetAllocator();
+		CHECK_FALSE(fits);
+	}
+}
+
+// The ADSR template adds the expression cables a sound lacks. On one with both, it changes no cable, so needs no
+// memory to rebuild patching.
+TEST(TrackLinkTests, ATemplateWhoseCablesAreAllThereNeedsNoPatchingMemory) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	for (auto [source, p, user_amount] : deluge::defaultExpressionCables(SynthMode::SUBTRACTIVE)) {
+		world.addRoute(world.a, routeId(source, p), kStrength);
+	}
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a,
+	                                                             &world.a.paramManager);
+	PatchingReservation reservation;
+	parameter_test::failAllocationAfter(0);
+	bool fits = deluge::soundTemplateFits(deluge::SoundTemplate::ADSR, SynthMode::SUBTRACTIVE, stack, reservation);
+	parameter_test::resetAllocator();
+	CHECK(fits);
+}
+
+// A linked edit which fails, here without a cable slot in a clip lacking the route, leaves the strength as it was. The
+// automation editor and the gold knobs show, and send MIDI feedback for, the strength the route has, not the one asked
+// for.
+TEST(TrackLinkTests, AFailedLinkedEditShowsTheStrengthTheRouteHas) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.deleteRoute(world.b, kRoute);
+	world.fill(world.b);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto& cables = LinkedWorld::cables(world.a.paramManager);
+	auto* lane = cables.getAutoParamFromId(world.stack(memory, world.a, kRoute), false);
+	CHECK(lane->autoParam != nullptr);
+	const int32_t actual = cables.paramValueToKnobPos(kStrength, lane);
+	parameter_test::displayed_error = Error::NONE;
+	cables.setValueFromControl(cables.knobPosToParamValue(actual + 1, lane), lane);
+	CHECK(parameter_test::displayed_error == Error::INSUFFICIENT_RAM);
+	parameter_test::displayed_error = Error::NONE;
+	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
+	CHECK_EQUAL(actual, cables.knobPosForFollow(lane));
+}
+
+// An edit turning an unlinked route down to zero deletes it, moving another cable into its slot. During playback its
+// knob position is zero, not the value the automated cable now in its slot plays.
+TEST(TrackLinkTests, AnEditWhichDeletedARouteShowsZero) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	const int32_t other = otherRoute(0);
+	world.addRoute(world.a, kRoute, kStrength);
+	world.addRoute(world.a, other, 2 * kStrength);
+	auto& cables = LinkedWorld::cables(world.a.paramManager);
+	CHECK(cables.getParam(other)->setNodeAtPos(0, 2 * kStrength, false) >= 0);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = cables.getAutoParamFromId(world.stack(memory, world.a, kRoute), false);
+	CHECK(lane->autoParam != nullptr);
+	cables.setValueFromControl(0, lane);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	const int32_t shown = cables.knobPosForFollow(lane);
+	playbackHandler.playbackState = 0;
+	CHECK_EQUAL(cables.paramValueToKnobPos(0, lane), shown);
+}
+
+// Deleting arranger time after the song's last automation step but one leaves that step alone. It holds its value over
+// the passage before the cut: deleting it too would expose the song value under it.
+TEST(TrackLinkTests, DeletingArrangerTimeKeepsTheStepBeforeTheCut) {
+	LinkedWorld world;
+	auto* set = world.a.paramManager.getUnpatchedParamSet();
+	set->kind = Kind::UNPATCHED_GLOBAL;
+	constexpr auto id = params::UNPATCHED_VOLUME;
+	auto& param = set->params[id];
+	auto* summary = world.a.paramManager.getUnpatchedParamSetSummary();
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a,
+	                                                             &world.a.paramManager)
+	                  ->addParamCollectionSummary(summary);
+	set->getClipValueStorage(id)->setValue(0);
+	CHECK(param.setNodeAtPos(0, 100, false) >= 0);
+	CHECK(param.setNodeAtPos(24, 200, false) >= 0);
+	set->paramHasAutomationNow(summary, id);
+	param.grabValueFromPos(4, 32);
+	CHECK_EQUAL(100, param.getCurrentValue());
+	set->deleteTime(stack, 16, 16);
+	LONGS_EQUAL(100, param.getValueAtPos(4, 16));
+}
+
+// A linked edit made while a song is written, between two clips' writes, leaves both clips saved at the same offset
+// from the baseline, as they have in the song: the song writes the baseline, and each clip against it, as at the start.
+TEST(TrackLinkTests, ALinkedEditDuringASongSaveKeepsClipsSavedTogether) {
+	std::string baseline_xml;
+	std::string clip_a;
+	std::string clip_b;
+	{
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		SongWriteBaselines::Writing writing;
+		ObservedXmlWriter baseline;
+		world.sound.writePresetValuesToFile(baseline);
+		baseline_xml = baseline.bytes;
+		ObservedXmlWriter a;
+		ObservedXmlWriter b;
+		LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(a, true);
+		CHECK(world.setLinked(kRoute, 2 * kStrength) == Error::NONE);
+		LinkedWorld::cables(world.b.paramManager).writePatchCablesToFile(b, true);
+		LONGS_EQUAL(0, LinkedWorld::cables(world.a.paramManager).getClipValueStorage(kRoute)->getOffset());
+		LONGS_EQUAL(0, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getOffset());
+		clip_a = a.bytes;
+		clip_b = b.bytes;
+	}
+	LinkedWorld after;
+	readSongBaselines(after, baseline_xml);
+	auto read_clip = [&](LinkedClip& clip, std::string& xml) {
+		XMLDeserializer reader;
+		reader.fileClusterBuffer = xml.data();
+		reader.fileReadBufferCurrentPos = 0;
+		reader.currentReadBufferEndPos = static_cast<int32_t>(xml.size());
+		STRCMP_EQUAL("patchCables", reader.readNextTagOrAttributeName());
+		LinkedWorld::cables(clip.paramManager).readPatchCablesFromFile(reader, 32);
+		CHECK(after.sound.bindPresetValues(&clip.paramManager));
+	};
+	read_clip(after.a, clip_a);
+	read_clip(after.b, clip_b);
+	LONGS_EQUAL(LinkedWorld::cables(after.a.paramManager).getClipValueStorage(kRoute)->getOffset(),
+	            LinkedWorld::cables(after.b.paramManager).getClipValueStorage(kRoute)->getOffset());
+}
+
+// A MIDI CC string this firmware doesn't read leaves the CC as it was, including the value its automation plays.
+TEST(TrackLinkTests, AnUnreadableMidiValueLeavesItsCcAlone) {
+	LinkedMidiOwner owner;
+	LinkedOutput output(&owner);
+	LinkedClip clip(&output);
+	CHECK(clip.paramManager.setupMIDI() == Error::NONE);
+	auto* ccs = clip.paramManager.getMIDIParamCollection();
+	auto* entry = ccs->params.getOrCreateParamFromCC(74);
+	CHECK(entry != nullptr);
+	if (entry == nullptr) {
+		return;
+	}
+	entry->clipValue.setValue(50);
+	CHECK(entry->param.setNodeAtPos(0, 90, false) >= 0);
+	CHECK(entry->param.setNodeAtPos(16, 100, false) >= 0);
+	entry->param.grabValueFromPos(0, 32);
+	LONGS_EQUAL(90, entry->param.getCurrentValue());
+	MemoryDeserializer input;
+	input.bytes = "2:00000000";
+	CHECK(ccs->readLayeredParam(entry->param, input, 32) == Error::FILE_UNSUPPORTED);
+	auto observed = entry->param.getCurrentValue();
+	entry->param.deleteAutomationBasicForSetup();
+	LONGS_EQUAL(90, observed);
+}
+
+// Nudging a step over the loop's end onto the only other step leaves a single step holding the nudged value, rather
+// than an empty curve exposing the clip value under it.
+TEST(TrackLinkTests, NudgingAStepOverTheLoopEndOntoTheOtherKeepsItsValue) {
+	LinkedWorld world;
+	auto* set = world.a.paramManager.getPatchedParamSet();
+	constexpr auto id = params::LOCAL_LPF_FREQ;
+	auto& param = set->params[id];
+	auto* summary = world.a.paramManager.getPatchedParamSetSummary();
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a,
+	                                                             &world.a.paramManager);
+	set->getClipValueStorage(id)->setValue(0);
+	CHECK(param.setNodeAtPos(0, 100, false) >= 0);
+	CHECK(param.setNodeAtPos(31, 200, false) >= 0);
+	set->paramHasAutomationNow(summary, id);
+	param.grabValueFromPos(31, 32);
+	LONGS_EQUAL(200, param.getCurrentValue());
+	world.a.paramManager.nudgeAutomationHorizontallyAtPos(31, 1, 32, nullptr, stack, true, true);
+	LONGS_EQUAL(200, param.getValueAtPos(0, 32));
+}
+
+// A CC read from a song saved before layers is sent on the first playback after loading, as one read from the current
+// format is, even where its first value is unchanged: what an external synth last received is unknown.
+TEST(TrackLinkTests, AnOlderSongsCcIsSentOnTheFirstPlay) {
+	LinkedMidiOwner owner;
+	LinkedOutput output(&owner);
+	LinkedClip clip(&output);
+	CHECK(clip.paramManager.setupMIDI() == Error::NONE);
+	auto* ccs = clip.paramManager.getMIDIParamCollection();
+	auto* entry = ccs->params.getOrCreateParamFromCC(74);
+	CHECK(entry != nullptr);
+	if (entry == nullptr) {
+		return;
+	}
+	MemoryDeserializer input;
+	// The old song stores the current value, then two absolute steps and their positions.
+	input.bytes = "0x1000000010000000000000002000000000000010";
+	// InstrumentClip::readMIDIParamsFromFile reads a CC's legacy 'value' through its collection.
+	CHECK(ccs->readLegacyParam(entry->param, input, 32) == Error::NONE);
+	CHECK(entry->param.isAutomated());
+	LONGS_EQUAL(entry->param.getCurrentValue(), entry->param.getValueAtPos(0, 32));
+	const bool sends_unchanged = ccs->sendsEveryValueOnPlay();
+	entry->param.deleteAutomationBasicForSetup();
+	CHECK(sends_unchanged);
 }
 
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
