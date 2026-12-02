@@ -20,6 +20,7 @@
 #include "model/consequence/consequence.h"
 #include "model/model_stack.h"
 #include "modulation/automation/auto_param.h"
+#include <array>
 #include <cstdint>
 
 class ConsequenceParamChange final : public Consequence {
@@ -40,11 +41,30 @@ public:
 	// Whether a collection is in one of the song's backed-up managers, e.g. a deleted clip's row's, which redoing the
 	// clip's creation gives back to its row before the action's later records revert.
 	static bool isBackedUp(Song* song, ParamCollection const* collection);
-	// For a reset's snapshot: reverting it doesn't transmit a MIDI clip's values unless the clip is active.
-	void silenceInactiveMidiClips() { silent_for_inactive_midi_clips_ = true; }
 
 private:
 	// True if the param lives in the ParamManager of modelStack's NoteRow (kit row params, note expression)
 	bool paramsBelongToNoteRow;
-	bool silent_for_inactive_midi_clips_ = false;
+};
+
+// A change to a parameter's clip value alone, as a reset or a control's edit of the clip value makes. A curve is
+// relative to its clip value, so it is left as it is, and only the value is recorded, whatever automation the
+// parameter has: no copy of its nodes. Reverting exchanges the recorded value with the parameter's current one,
+// recreating a patch route or MIDI CC the change deleted.
+class ConsequenceClipValueChange final : public Consequence {
+public:
+	ConsequenceClipValueChange(ModelStackWithAutoParam const* model_stack, bool silent_for_inactive_midi_clips);
+	Error revert(TimeType time, ModelStack* model_stack) override;
+	bool reservePatching(TimeType time, ModelStack* model_stack, PatchingReservation& reservation) override;
+	[[nodiscard]] bool records(ParamCollection const* collection, int32_t param_id) const;
+	// A preset save moved the baseline under a clip which keeps its offset, so the recorded value moves with it.
+	void shift(int64_t difference) { clip_value_ += difference; }
+
+private:
+	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+	ModelStackWithParamId& recorded() { return *reinterpret_cast<ModelStackWithParamId*>(model_stack_memory_.data()); }
+	alignas(ModelStackWithParamId) std::array<char, sizeof(ModelStackWithParamId)> model_stack_memory_{};
+	int64_t clip_value_;
+	bool belongs_to_note_row_;
+	bool silent_for_inactive_midi_clips_;
 };

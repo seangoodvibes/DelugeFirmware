@@ -100,6 +100,13 @@ PLACE_SDRAM_TEXT void shiftClipHistory(const ParamCollection* collection, int32_
 	for (Action* list : actionLogger.firstAction) {
 		for (Action* action = list; action != nullptr; action = action->nextAction) {
 			for (auto* cons = action->firstConsequence; cons != nullptr; cons = cons->next) {
+				if (cons->type == Consequence::CLIP_VALUE_CHANGE) {
+					auto* change = static_cast<ConsequenceClipValueChange*>(cons);
+					if (change->records(collection, id)) {
+						change->shift(difference);
+					}
+					continue;
+				}
 				if (cons->type != Consequence::PARAM_CHANGE) {
 					continue;
 				}

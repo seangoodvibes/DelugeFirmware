@@ -30,7 +30,6 @@
 #include "storage/parameter_value_io.h"
 #include "storage/storage_manager.h"
 #include "util/functions.h"
-#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cstddef>
@@ -40,6 +39,9 @@
 #include <utility>
 
 namespace params = deluge::modulation::params;
+
+// PatchCablePresetValues keeps a polarity in one bit.
+static_assert(static_cast<uint8_t>(Polarity::UNIPOLAR) == 0 && static_cast<uint8_t>(Polarity::BIPOLAR) == 1);
 
 ModControllableAudio::PresetValues* ModControllableAudio::ensurePresets() {
 	if (presets_ == nullptr) {
@@ -106,9 +108,8 @@ PLACE_SDRAM_TEXT void bindPatchCablePresets(PatchCableSet* cables, PatchCablePre
 			auto& cable = cables->patchCables[c];
 			values.entries[c] = {
 			    .id = static_cast<uint32_t>(PatchCableSet::getParamId(cable.destinationParamDescriptor, cable.from)),
-			    .value = cable.clipValue.getValue(),
-			    .polarity = cable.polarity,
-			    .has_polarity = true};
+			    .value = cable.clipValue.getValue()};
+			values.setPolarityAt(c, cable.polarity);
 		}
 		known = true;
 		// As for fixed parameters, clips may already be bound to these baselines.
@@ -371,7 +372,7 @@ PLACE_SDRAM_TEXT void ModControllableAudio::notePresetPatchCablePolarity(uint32_
 
 PLACE_SDRAM_TEXT void ModControllableAudio::readPresetPatchCables(Deserializer& reader, PresetValues* presets) {
 	if (presets != nullptr) {
-		presets->patchCables.count = 0;
+		presets->patchCables.clear();
 	}
 	// A route the preset doesn't have has no baseline, which reads as zero.
 	readNamedParameterObject(reader, "presetPatchCables", [&](char const* name, Deserializer& value) {
@@ -402,14 +403,16 @@ PLACE_SDRAM_TEXT void ModControllableAudio::writePresetValuesToFile(Serializer& 
 		writer.closeTag();
 		// Each route's polarity, which a reset recreating it gives it, in a tag of its own, which firmware reading
 		// only the strengths skips.
-		if (std::ranges::any_of(entries, [](const auto& entry) { return entry.has_polarity; })) {
+		const auto& table = presets_->patchCables;
+		if (table.polarity_known.any()) {
 			writer.writeOpeningTagBeginning("presetPatchCablePolarities");
-			for (const auto& entry : entries) {
-				std::array<char, 80> key = patchRouteKey(entry.id);
-				if (key.front() != 0 && entry.has_polarity) {
+			for (int32_t c = 0; c < table.count; ++c) {
+				std::array<char, 80> key = patchRouteKey(table.entries.at(c).id);
+				std::optional<Polarity> polarity = table.polarityAt(c);
+				if (key.front() != 0 && polarity.has_value()) {
 					// Each polarity's name is a string literal, so null-terminated.
 					// NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
-					writer.writeAttribute(key.data(), polarityToString(entry.polarity).data());
+					writer.writeAttribute(key.data(), polarityToString(*polarity).data());
 				}
 			}
 			writer.closeTag();

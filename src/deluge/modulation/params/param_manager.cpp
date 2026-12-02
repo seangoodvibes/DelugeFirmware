@@ -720,9 +720,9 @@ PLACE_SDRAM_TEXT PatchCable* findRouteCable(PatchCableSet* cables, int32_t id) {
 	return c != 255 ? &cables->patchCables[c] : nullptr;
 }
 
-// What a parameter's own snapshot can't restore: whether the reset created a patch route or MIDI CC, so undo
+// What a parameter's clip value record can't restore: whether the reset created a patch route or MIDI CC, so undo
 // deletes it again and redo creates it, with the polarity the reset gave it, or the polarity of a route the reset
-// deleted. Undo recreates a deleted route with its default polarity from the snapshot, which is newer and so
+// deleted. Undo recreates a deleted route with its default polarity from the value record, which is newer and so
 // undone first.
 class ConsequenceResetEntry final : public Consequence {
 public:
@@ -748,7 +748,7 @@ public:
 		bool cable = collection->getParamKind() == deluge::modulation::params::Kind::PATCH_CABLE;
 		if (!created_) {
 			if (time == BEFORE && cable) {
-				// The snapshot, undone first, recreates the route, but restoring one without automation, offset or
+				// The value record, undone first, recreates the route, but restoring one without automation, offset or
 				// baseline deletes it again. The clip had it, at zero strength, so it comes back.
 				if (collection->getClipValueStorage(stack->paramId) == nullptr
 				    && collection->getAutoParamFromId(stack, true)->autoParam == nullptr) {
@@ -900,26 +900,11 @@ PLACE_SDRAM_TEXT Error recordResetEntry(Action& action, ModelStackWithParamId co
 	return Error::NONE;
 }
 
-// Snapshot a parameter before the reset changes it. The snapshot must hold every automation node, or undo
-// would delete the curve.
-PLACE_SDRAM_TEXT Error snapshotResetValue(Action& action, ModelStackWithAutoParam* stack) {
-	action.recordParamChangeIfNotAlreadySnapshotted(stack, false);
-	for (auto* cons = action.firstConsequence; cons != nullptr; cons = cons->next) {
-		if (cons->type != Consequence::PARAM_CHANGE) {
-			continue;
-		}
-		auto* change = static_cast<ConsequenceParamChange*>(cons);
-		// Only compare the recorded collection; never dereference it.
-		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
-		const auto& recorded = change->modelStack;
-		if (recorded.paramCollection == stack->paramCollection && recorded.paramId == stack->paramId) {
-			// Like the reset, its undo and redo don't transmit an inactive MIDI clip's values.
-			change->silenceInactiveMidiClips();
-			return change->state.nodes.getNumElements() == stack->autoParam->nodeCount() ? Error::NONE
-			                                                                             : Error::INSUFFICIENT_RAM;
-		}
-	}
-	return Error::INSUFFICIENT_RAM;
+// Record a parameter's clip value before the reset changes it. The reset changes the clip value alone, leaving any
+// curve as it is, so no copy of its nodes is needed. Like the reset, its undo and redo don't transmit an inactive MIDI
+// clip's values.
+PLACE_SDRAM_TEXT Error recordResetValue(Action& action, ModelStackWithAutoParam* stack) {
+	return action.recordClipValueChange(stack, true) ? Error::NONE : Error::INSUFFICIENT_RAM;
 }
 
 // Restore the clip scalar directly rather than through the recording-sensitive control setter,
@@ -980,7 +965,7 @@ PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCol
 				return error;
 			}
 		}
-		return snapshotResetValue(action, stack);
+		return recordResetValue(action, stack);
 	}
 	auto* stack = collection->getAutoParamFromId(model_stack->addParamCollectionAndId(collection, summary, id), create);
 	if (stack->autoParam == nullptr) {
@@ -1108,7 +1093,7 @@ PLACE_SDRAM_TEXT Error ParamManager::resetValuesToPreset(ModelStackWithThreeMain
 PLACE_SDRAM_TEXT Error ParamManager::resetValuesAsAction(ModelStackWithThreeMainThings* modelStack, Action& action,
                                                          bool& changed) {
 	changed = false;
-	// Snapshot every value the reset changes before changing any, so a failure here changes nothing.
+	// Record every value the reset changes before changing any, so a failure here changes nothing.
 	Error error = resetValuesToPreset(modelStack, action, false);
 	// Nothing differs from its baseline.
 	if (error != Error::NONE || action.firstConsequence == nullptr) {

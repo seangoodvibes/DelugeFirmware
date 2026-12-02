@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-250 parameter tests, in the binaries described below.
+255 parameter tests, in the binaries described below.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
 automation relative to the clip value), how those layers are stored, edited, saved, loaded and rendered, and
@@ -67,6 +67,7 @@ fail with its fix removed.
 | A value past a parameter's range clamped by an edit | A hidden overshoot lost, so the value came back wrong after moving into range | `ClipEditRetainsUnclampedCurveOvershoot`<br>`PastingACurvePastTheRangeKeepsItsShape`<br>`HoldingARegionKeepsItsValuePastTheRange`<br>`UndoPreservesScalarOvershootAfterLinkedBaselineChange`<br>`RebindingSamePresetPreservesClippedOvershoot`<br>`RecordingIntoTheArrangementCopiesAClipValuePastItsRangeWhole`<br>`ArrangementRepeatCopiesAnAutomatedValuePastItsRangeWhole`<br>`ArrangementRepeatWithoutTheAutomationCopiesTheWholeValueUnderIt`<br>`AnAutomatedArrangementRepeatTakesTheValueAnUnautomatedSourcePlays` |
 | An action recording a change it never made | Redo, after a reset failed for memory, created a route the reset never had | `RedoLeavesARouteAFailedResetNeverCreated` |
 | A reset losing history or state it should keep | A reset which changed nothing cleared the redo history, one without memory left a route it zeroed in its slot, or undo lost a zero-strength route | `AResetWhichFailsBeforeChangingAnythingKeepsTheRedoHistory`<br>`ResetWithoutMemoryToRemoveARouteChangesNothing`<br>`ResetUndoRestoresAZeroStrengthRouteItDeleted` |
+| Undo records copying state their change leaves alone | A reset or a knob edit of a clip value copied every automation node of its parameter, and a reset without memory for the copy was refused | `AResetRecordsAnAutomatedParametersClipValueAlone`<br>`AClipValueEditRecordsTheValueAlone`<br>`UndoingAResetOfTheAutomatedSongTempoKeepsItsTempos` |
 | A knob or MIDI CC reporting a value that isn't playing | A route's knob showed more than rendering plays; an external synth missed the first CC after loading | `ARoutesKnobShowsTheStrengthPlayed`<br>`AMidiCcLoadsAtItsClipValueSoItsFirstValueIsSent` |
 
 ## Test categories
@@ -199,6 +200,9 @@ a shared baseline has moved in between.
 The trim tests call the production replacement-vector preparation `AutoParam::trimToLength()` uses, then exercise the
 real vector ownership and undo and redo state exchange, without the UI's action logger or a clip-length UI.
 
+An edit of a clip value is recorded as the value alone. Its tests check that the record copies no curve, recreates
+a route the edit deleted, and moves with a baseline a later preset save shifts.
+
 | Test | Group | What it checks |
 | --- | --- | --- |
 | `UndoAndRedoSwapCurveOwnershipWithoutLosingScalarBinding` | AutoParamTests | Undo and redo swap curve ownership without losing scalar binding. |
@@ -210,6 +214,9 @@ real vector ownership and undo and redo state exchange, without the UI's action 
 | `ReusingAZeroPresetSlotLeavesOtherZeroRoutesBound` | AutoParamTests | Reusing a zero preset slot leaves other zero routes bound. |
 | `UndoPreservesAutomatedScalarOvershootAndRelativeNodes` | AutoParamTests | Undo preserves automated scalar overshoot and relative nodes. |
 | `LinkedUndoKeepsWhatARebasedBaselineCannotHoldAsAnOffsetShift` | AutoParamTests | Linked undo keeps what a rebased baseline cannot hold as an offset shift. |
+| `AClipValueEditRecordsTheValueAlone` | TrackLinkTests | A control's edit of an automated parameter's clip value leaves its curve as it is, so its undo record holds the value alone, with no copy of the nodes, and undo gives back the value under the same curve. |
+| `APresetSaveShiftsAnEarlierClipValueEditsRecord` | TrackLinkTests | A preset save moving a baseline shifts the earlier undo records of every other clip, which keeps its offset, so undoing a clip value edit there gives back its offset against the new baseline. |
+| `UndoingAClipValueEditWhichDeletedARouteRecreatesIt` | TrackLinkTests | Editing a route's clip value to zero, over a zero baseline and without automation, deletes the route. Undo of the value alone recreates it at the value it had. |
 
 ### Evaluation cache and render values
 
@@ -620,6 +627,8 @@ bind failed; undo or redo of a reset which fails partway, or needs a cable slot 
 | `ResetRecreatesALinkedMenuRouteWithTheMenusPolarity` | TrackLinkTests | A route the patch cable menu creates with Track Link takes the polarity the menu shows in every clip, and its baseline keeps it, so Reset recreating it in a clip which lost it gives it the same polarity. |
 | `ResetUndoRestoresAZeroStrengthRouteItDeleted` | TrackLinkTests | Reset deletes a route left at zero strength with a zero baseline. Undo gives it back, with its polarity: restoring its snapshot alone would delete it again, as a route without automation, offset or baseline. Redo deletes it again. |
 | `AResetWhichFailsBeforeChangingAnythingKeepsTheRedoHistory` | TrackLinkTests | A reset whose only change, recreating a route, fails for want of a slot changes nothing, so it keeps the redo history, which an unrelated edit left, as a reset with nothing to change does. |
+| `AResetRecordsAnAutomatedParametersClipValueAlone` | TrackLinkTests | A reset changes clip values alone, leaving curves as they are, so it records each value alone. Memory for one record is enough to reset an automated parameter, with none for a copy of its nodes, and undo gives back the clip value under the same curve. |
+| `UndoingAResetOfTheAutomatedSongTempoKeepsItsTempos` | TrackLinkTests | The song's tempo automation is absolute, so a reset of its clip value keeps the tempos the curve plays, rebasing its nodes. Its record, of the value alone, gives back the clip value the same way, so undo and redo keep them too. |
 
 ## Test infrastructure
 

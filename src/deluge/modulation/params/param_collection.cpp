@@ -170,7 +170,7 @@ void ParamCollection::setValueFromControl(int32_t value, ModelStackWithParamId c
 	bool automated = param_stack->autoParam->isAutomated();
 	int32_t old_value = param_stack->autoParam->getCurrentValue();
 	if (old_value != value || automated) {
-		actionLogger.recordUnautomatedParamChange(param_stack);
+		actionLogger.recordClipValueChange(param_stack);
 	}
 	// A clip value is read only by its own parameter, so invalidate just that parameter.
 	clip->setValueForOwner(value);

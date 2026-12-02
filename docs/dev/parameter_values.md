@@ -158,6 +158,8 @@ Binding preserves the clip value, and recalculates its offset against the new ow
   from that value rather than the momentary automated one.
 - Editing a clip value reads no automation nodes. The nodes, the current automation offset and interpolation stay
   intact, so playback follows the shifted curve.
+- Undo records such an edit as the clip value alone (`ConsequenceClipValueChange`), whatever automation the parameter
+  has. The edit changes no node, so its record copies none.
 - Removing automation from an inactive MIDI clip updates its parameter state without sending its clip value to the
   active output.
 
@@ -462,8 +464,10 @@ Emulator A/B/C inspection uses layout offsets compiled from each revision, not a
 | `ParamNodeVector` | 104 bytes | Before allocator rounding, including the pointers to a ramp its collection holds |
 | Automation node | 12 bytes | `ParamNodeOffset` packs the offset into 56 signed bits after the interpolation flag |
 | Resolved render value | 4 bytes | One per fixed parameter, and one per patch cable slot |
-| Patch-route baseline | 12 bytes | Route ID, strength and polarity. 32 per audio output or sound drum, with its fixed baselines |
+| Patch-route baseline | 8 bytes, plus 2 bits | Route ID and strength, and its polarity if known. 32 per audio output or sound drum, with its fixed baselines |
 | Preset-save record entry | 16 bytes | Plus array capacity, only while a preset saves |
+| Clip value undo record (`ConsequenceClipValueChange`) | 64 bytes | An edit or reset of a clip value alone, copying no curve |
+| Parameter undo snapshot (`ConsequenceParamChange`) | 96 bytes | Plus a copy of the curve, 104 bytes and 12 a node, for an edit of automation |
 | `PatchingReservation` | About 800 bytes per patch cable set | Only until the operation which reserved it ends |
 
 - Detaching or rebinding saturated values can need more than 33 bits. A second pointer tag then stores a signed
@@ -626,12 +630,14 @@ A reset is refused before any value changes:
 
 ### Undo
 
-- A reset is one undoable action. Every value it changes is snapshotted first, and a snapshot must hold every
-  automation node.
+- A reset is one undoable action. Every value it changes is recorded first, as its clip value alone
+  (`ConsequenceClipValueChange`): a reset leaves curves as they are, so its record copies none of their nodes.
+- The song's tempo automation is absolute, so a reset of its clip value rebases the nodes to keep the tempos they play.
+  Undo and redo give back the clip value the same way.
 - Undo deletes a route or CC the reset recreated, failing without memory to rebuild the patching rather than
   leaving it. Redo recreates it, giving a route the polarity the reset did.
 - Undo restores the polarity a deleted route had, even if the default polarity has changed since.
-- Undo gives back a route the reset deleted at zero strength, with its polarity. Restoring its snapshot alone would
+- Undo gives back a route the reset deleted at zero strength, with its polarity. Restoring its value alone would
   delete it again, as a route without automation, offset or baseline.
 - A reset which fails partway, e.g. without memory to recreate a route, keeps its action with only what it changed.
   Undo and redo leave alone a route or CC it didn't create.
@@ -747,7 +753,7 @@ refused with nothing changed, keeping the action and the history where they were
 | When the action | It reserves |
 | --- | --- |
 | Gives a clip a route, or takes one away | Memory to rebuild that clip's patching |
-| Restores a route: a parameter snapshot's, a reset's redo, or a linked edit's undo or redo | A free cable slot as well |
+| Restores a route: a parameter snapshot's or clip value record's, a reset's redo, or a linked edit's undo or redo | A free cable slot as well |
 | Deletes a route before creating others | Credit for that route's slot, for the routes created after it |
 | Redoes a reset which recreated MIDI CCs | Room in each clip's CC array for all of them, which undo deleting a clip's only CC frees |
 | Restores a row's parameters held in the song's backed-up managers, e.g. redoing a kit clip's creation | All of the above, for the row they go back to |
@@ -757,7 +763,8 @@ refused with nothing changed, keeping the action and the history where they were
 A route an action deletes before creating others is one of these:
 
 - one a reset's undo deletes;
-- one whose snapshot restores no automation, offset or baseline, e.g. redoing a reset which exchanged routes;
+- one whose snapshot or clip value record restores no automation, offset or baseline, e.g. redoing a reset which
+  exchanged routes;
 - one a linked edit added. The first linked edit of the action to revert deletes every linked edit's added routes
   before any restores one.
 
@@ -898,6 +905,10 @@ code, its tests and this document stay consistent.
   discards the earlier history. Count what each consequence needs in the order the action reverts them.
 - **State derived from several consequences** updates in `Consequence::actionReverted()`, once all of them have
   reverted, as the tempo clock does.
+- **Record only what the change changes.** An undo record holds the state its change replaces and nothing more, so
+  undo and redo reflect the nature of the change and need no memory for state it leaves alone. An edit or reset of a
+  clip value records the value (`ConsequenceClipValueChange`), not the curve a whole-parameter snapshot
+  (`ConsequenceParamChange`) would copy.
 - **Keep the audio path cheap.** Never allocate while rendering, or on a clip launch. Code that runs only on load,
   save, clone, undo/redo or an edit goes in SDRAM, through the linker script or `PLACE_SDRAM_TEXT`, which must never
   be used on code that can run while rendering. Render reads stay one load of a resolved value. Measure a change's

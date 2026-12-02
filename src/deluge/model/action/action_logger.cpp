@@ -275,6 +275,16 @@ void ActionLogger::recordUnautomatedParamChange(ModelStackWithAutoParam const* m
 	action->recordParamChangeIfNotAlreadySnapshotted(modelStack, false);
 }
 
+void ActionLogger::recordClipValueChange(ModelStackWithAutoParam const* modelStack) {
+	if (!modelStack->paramCollection->shouldRecordUnautomatedParamChange(modelStack)) {
+		return;
+	}
+	Action* action = getNewAction(getParameterChangeActionType(), ActionAddition::ALLOWED);
+	if (action != nullptr) {
+		static_cast<void>(action->recordClipValueChange(modelStack));
+	}
+}
+
 void ActionLogger::recordSwingChange(int8_t swingBefore, int8_t swingAfter) {
 
 	Action* action = getNewAction(ActionType::SWING_CHANGE, ActionAddition::ALLOWED);

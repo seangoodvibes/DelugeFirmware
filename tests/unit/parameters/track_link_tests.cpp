@@ -3058,4 +3058,165 @@ TEST(TrackLinkTests, ASongKeepsThePolarityOfEachRoutesBaseline) {
 	CHECK(LinkedWorld::polarity(after.b.paramManager, kRoute) == saved_polarity);
 }
 
+namespace {
+// Whether the newest action records any parameter whole, nodes included, rather than its clip value alone.
+bool newestActionSnapshotsAParameter() {
+	for (auto* cons = actionLogger.firstAction[BEFORE]->firstConsequence; cons != nullptr; cons = cons->next) {
+		if (cons->type == Consequence::PARAM_CHANGE) {
+			return true;
+		}
+	}
+	return false;
+}
+} // namespace
+
+// A reset changes clip values alone, leaving curves as they are, so it records each value alone. Memory for one record
+// is enough to reset an automated parameter, with none for a copy of its nodes, and undo gives back the clip value
+// under the same curve.
+TEST(TrackLinkTests, AResetRecordsAnAutomatedParametersClipValueAlone) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.addRoute(world.b, kRoute, kStrength);
+	auto& cables = LinkedWorld::cables(world.b.paramManager);
+	CHECK(cables.getParam(kRoute)->setNodeAtPos(8, 0, false) >= 0);
+	CHECK(cables.getParam(kRoute)->setNodeAtPos(16, kStrength, false) >= 0);
+	const int32_t at_8 = cables.getParam(kRoute)->getValueAtPos(8, 32);
+	const int32_t at_16 = cables.getParam(kRoute)->getValueAtPos(16, 32);
+	CHECK(world.sound.bindPresetValues(&world.b.paramManager));
+	LinkedWorld::forgetUndo();
+	auto* action =
+	    actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED, ActionOrigin::RESET_PARAM_VALUES);
+	CHECK(action != nullptr);
+	if (action == nullptr) {
+		return;
+	}
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.b,
+	                                                             &world.b.paramManager);
+	parameter_test::failAllocationsAfter(1, 100);
+	const Error recorded = world.b.paramManager.resetValuesToPreset(stack, *action, false);
+	parameter_test::resetAllocator();
+	CHECK(recorded == Error::NONE);
+	CHECK(world.b.paramManager.resetValuesToPreset(stack, *action, true) == Error::NONE);
+	actionLogger.closeAction(ActionType::MISC);
+	CHECK_FALSE(newestActionSnapshotsAParameter());
+	CHECK_EQUAL(0, cables.getClipValueStorage(kRoute)->getValue());
+	CHECK_EQUAL(2, cables.getParam(kRoute)->nodeCount());
+	LinkedWorld::undo();
+	CHECK_EQUAL(kStrength, cables.getClipValueStorage(kRoute)->getValue());
+	CHECK_EQUAL(at_8, cables.getParam(kRoute)->getValueAtPos(8, 32));
+	CHECK_EQUAL(at_16, cables.getParam(kRoute)->getValueAtPos(16, 32));
+	LinkedWorld::redo();
+	CHECK_EQUAL(0, cables.getClipValueStorage(kRoute)->getValue());
+	CHECK_EQUAL(2, cables.getParam(kRoute)->nodeCount());
+}
+
+// A control's edit of an automated parameter's clip value leaves its curve as it is, so its undo record holds the
+// value alone, with no copy of the nodes, and undo gives back the value under the same curve.
+TEST(TrackLinkTests, AClipValueEditRecordsTheValueAlone) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.addRoute(world.b, kRoute, kStrength);
+	auto& cables = LinkedWorld::cables(world.b.paramManager);
+	CHECK(cables.getParam(kRoute)->setNodeAtPos(8, 0, false) >= 0);
+	CHECK(cables.getParam(kRoute)->setNodeAtPos(16, kStrength, false) >= 0);
+	const int32_t at_16 = cables.getParam(kRoute)->getValueAtPos(16, 32);
+	LinkedWorld::forgetUndo();
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	cables.setValueFromControl(2 * kStrength, world.stack(memory, world.b, kRoute));
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	CHECK(actionLogger.firstAction[BEFORE] != nullptr);
+	CHECK_FALSE(newestActionSnapshotsAParameter());
+	CHECK_EQUAL(2 * kStrength, cables.getClipValueStorage(kRoute)->getValue());
+	LinkedWorld::undo();
+	CHECK_EQUAL(kStrength, cables.getClipValueStorage(kRoute)->getValue());
+	CHECK_EQUAL(at_16, cables.getParam(kRoute)->getValueAtPos(16, 32));
+	LinkedWorld::redo();
+	CHECK_EQUAL(2 * kStrength, cables.getClipValueStorage(kRoute)->getValue());
+}
+
+// The song's tempo automation is absolute, so a reset of its clip value keeps the tempos the curve plays, rebasing its
+// nodes. Its record, of the value alone, gives back the clip value the same way, so undo and redo keep them too.
+TEST(TrackLinkTests, UndoingAResetOfTheAutomatedSongTempoKeepsItsTempos) {
+	LinkedWorld world;
+	auto& manager = world.song.paramManager;
+	CHECK(manager.setupUnpatched() == Error::NONE);
+	auto* unpatched = manager.getUnpatchedParamSet();
+	unpatched->kind = Kind::UNPATCHED_GLOBAL;
+	ModControllable* owner = &world.song.globalEffectable;
+	CHECK(owner->bindPresetValues(&manager));
+	constexpr int32_t tempo = params::UNPATCHED_TEMPO;
+	ClipParamValue* clip = unpatched->getClipValueStorage(tempo);
+	const int32_t baseline = clip->getPresetValue();
+	clip->setValue(baseline + kStrength);
+	auto& param = unpatched->params[tempo];
+	CHECK(param.setNodeAtPos(8, kStrength, false) >= 0);
+	CHECK(param.setNodeAtPos(16, 2 * kStrength, false) >= 0);
+	const int32_t at_8 = param.getValueAtPos(8, 32);
+	const int32_t at_16 = param.getValueAtPos(16, 32);
+	LinkedWorld::forgetUndo();
+	auto* action =
+	    actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED, ActionOrigin::RESET_PARAM_VALUES);
+	CHECK(action != nullptr);
+	if (action == nullptr) {
+		return;
+	}
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack =
+	    setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, owner, &world.song, &manager);
+	CHECK(manager.resetValuesToPreset(stack, *action, false) == Error::NONE);
+	CHECK(manager.resetValuesToPreset(stack, *action, true) == Error::NONE);
+	actionLogger.closeAction(ActionType::MISC);
+	CHECK_FALSE(newestActionSnapshotsAParameter());
+	auto check = [&](int32_t clip_value) {
+		CHECK_EQUAL(clip_value, clip->getValue());
+		CHECK_EQUAL(at_8, param.getValueAtPos(8, 32));
+		CHECK_EQUAL(at_16, param.getValueAtPos(16, 32));
+	};
+	check(baseline);
+	LinkedWorld::undo();
+	check(baseline + kStrength);
+	LinkedWorld::redo();
+	check(baseline);
+}
+
+// A preset save moving a baseline shifts the earlier undo records of every other clip, which keeps its offset, so
+// undoing a clip value edit there gives back its offset against the new baseline.
+TEST(TrackLinkTests, APresetSaveShiftsAnEarlierClipValueEditsRecord) {
+	LinkedWorld world;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	world.output.trackLink = false;
+	LinkedWorld::forgetUndo();
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	LinkedWorld::cables(world.b.paramManager).setValueFromControl(2 * kStrength, world.stack(memory, world.b, kRoute));
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	LinkedWorld::cables(world.a.paramManager).getClipValueStorage(kRoute)->setValue(3 * kStrength);
+	{
+		PresetSaveValues saved;
+		PresetSaveValues::record(&LinkedWorld::cables(world.a.paramManager), kRoute, 3 * kStrength);
+		CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
+	}
+	CHECK_EQUAL(4 * kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+	LinkedWorld::undo();
+	CHECK_EQUAL(3 * kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+}
+
+// Editing a route's clip value to zero, over a zero baseline and without automation, deletes the route. Undo of the
+// value alone recreates it at the value it had.
+TEST(TrackLinkTests, UndoingAClipValueEditWhichDeletedARouteRecreatesIt) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.addRoute(world.b, kRoute, kStrength);
+	LinkedWorld::forgetUndo();
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	LinkedWorld::cables(world.b.paramManager).setValueFromControl(0, world.stack(memory, world.b, kRoute));
+	actionLogger.closeAction(ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	LinkedWorld::undo();
+	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+	CHECK_EQUAL(kStrength, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getValue());
+	LinkedWorld::redo();
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+}
+
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
