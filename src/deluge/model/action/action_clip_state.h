@@ -24,7 +24,9 @@ class Clip;
 class ActionClipState {
 public:
 	ActionClipState();
-	virtual ~ActionClipState();
+	// Not virtual: an Action's states are raw memory which grabFromClip() fills in, never constructed, so they have
+	// no vtable pointer to dispatch through. Nothing derives from this.
+	~ActionClipState();
 	void grabFromClip(Clip* thisClip);
 
 	int32_t yScrollSessionView[2];
