@@ -478,13 +478,14 @@ private:
 
 // The undo record of a linked edit, joining one already in the open action. A new one notes, before the edit,
 // where its route is.
-// Where linked edits being made come from, for the action logger, which refuses most actions from a UI which isn't the
-// root. Edits held while a song was written apply under the save screen (Output::SongWrite).
-ActionOrigin linked_edit_origin = ActionOrigin::LINKED_PARAMETER_MENU;
+// Whether the edits held while a song was written are being applied (Output::SongWrite, below).
+bool applyingHeldEdits();
 
 PLACE_SDRAM_TEXT PresetParamChange* recordPresetChange(Output* output, Song* song, ModControllable* owner, Kind kind,
                                                        int32_t id, int32_t previous) {
-	Action* action = actionLogger.getParameterChangeAction(linked_edit_origin);
+	// The action logger refuses most actions from a UI which isn't the root. Held edits apply under the save screen.
+	Action* action = actionLogger.getParameterChangeAction(applyingHeldEdits() ? ActionOrigin::HELD_LINKED_EDIT
+	                                                                           : ActionOrigin::LINKED_PARAMETER_MENU);
 	if (action == nullptr) {
 		return nullptr;
 	}
@@ -785,6 +786,11 @@ struct HeldEdit {
 constexpr int32_t kMaxHeldEdits = 64;
 HeldEdit* held_edits = nullptr;
 int32_t num_held_edits = 0;
+
+// The write has ended and its edits are still held: only while its destructor applies them.
+PLACE_SDRAM_TEXT bool applyingHeldEdits() {
+	return num_held_edits != 0 && !Output::SongWrite::writing();
+}
 } // namespace
 
 PLACE_SDRAM_TEXT Output::SongWrite::SongWrite(Song* song) {
@@ -798,8 +804,7 @@ PLACE_SDRAM_TEXT Output::SongWrite::~SongWrite() {
 	Song* song = writing_song;
 	writing_song = nullptr;
 	// The save screen is still the current UI, which the action logger would otherwise refuse the edits' undo
-	// records from, leaving them applied and not undoable.
-	linked_edit_origin = ActionOrigin::HELD_LINKED_EDIT;
+	// records from, leaving them applied and not undoable. It's told they're held edits (applyingHeldEdits()).
 	for (const HeldEdit& edit : std::span(held_edits, num_held_edits)) {
 		std::optional<CreatedRoutePolarity> polarity;
 		if (edit.polarity.has_value()) {
@@ -810,7 +815,6 @@ PLACE_SDRAM_TEXT Output::SongWrite::~SongWrite() {
 			display->displayError(error);
 		}
 	}
-	linked_edit_origin = ActionOrigin::LINKED_PARAMETER_MENU;
 	num_held_edits = 0;
 	if (held_edits != nullptr) {
 		delugeDealloc(held_edits);
