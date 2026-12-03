@@ -67,6 +67,15 @@ jobs:
           # another suite's.
           ../unit/parameters/ParameterTests -ojunit -k ParameterTests
 
+      # Undefined behaviour stops the test which reaches it (TESTS_UBSAN in tests/CMakeLists.txt).
+      - name: Run the unit, instrument and parameter tests under UBSan
+        run: |
+          cmake -B build-ubsan -S tests -G Ninja -DTESTS_UBSAN=ON
+          cmake --build build-ubsan --target UnitTests InstrumentTests ParameterTests
+          build-ubsan/unit/UnitTests
+          build-ubsan/unit/instruments/InstrumentTests
+          build-ubsan/unit/parameters/ParameterTests
+
       - name: Upload Test Results
         uses: actions/upload-artifact@v7
         if: always()
