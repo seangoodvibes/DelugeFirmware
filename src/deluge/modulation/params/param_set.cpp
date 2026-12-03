@@ -95,8 +95,13 @@ void ParamSet::beenCloned(bool copyAutomation, int32_t reverseDirectionWithLengt
 	forgetRampSteps();
 	bindAutomationValues();
 	int32_t numParams = getNumParams();
+	bool automated = false;
 	for (int32_t p = 0; p < numParams; p++) {
 		params[p].beenCloned(copyAutomation, reverseDirectionWithLength);
+		automated = automated || params[p].isAutomated();
+	}
+	if (automated) {
+		prepareRampSteps(numParams_);
 	}
 }
 
@@ -132,6 +137,7 @@ void ParamSet::shiftParamVolumeByDB(int32_t p, float offset) {
 
 void ParamSet::paramHasAutomationNow(ParamCollectionSummary* summary, int32_t p) {
 	summary->whichParamsAreAutomated[p >> 5] |= ((uint32_t)1 << (p & 31));
+	prepareRampSteps(numParams_);
 	parameterValuesChanged();
 }
 
@@ -196,7 +202,7 @@ void ParamSet::tickSamples(int32_t numSamples, ModelStackWithParamCollection* mo
 	// Ramps held in parameters were started against the baselines of the last tick.
 	uint32_t baseline_epoch = parameter_baseline_epoch;
 	bool baselines_unchanged = tickedBaselineEpoch_ == baseline_epoch;
-	// Only a collection with an interpolating parameter needs the step array.
+	// Only a collection with an interpolating parameter reads the step array, which gaining automation allocated.
 	int32_t* ramps = nullptr;
 
 	FOR_EACH_FLAGGED_PARAM(modelStack->summary->whichParamsAreInterpolating);

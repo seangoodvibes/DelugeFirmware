@@ -4132,4 +4132,118 @@ TEST(TrackLinkTests, RecordingAutomationLeavesOtherCollectionsResolved) {
 	world.a.paramManager.getPatchedParamSet()->params[p].deleteAutomationBasicForSetup();
 }
 
+// An interpolating parameter played through ParamSet::tickSamples(), the path rendering uses, holds its ramp in the
+// collection: each tick adds the step to the resolved render value. It follows the arithmetic the curve defines
+// through a control's edit of the clip value and a linked edit of the baseline made mid-ramp, and no tick allocates:
+// the step array came with the automation.
+TEST(TrackLinkTests, AHeldRampFollowsTheCurveThroughEditsWithoutAllocating) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	auto* patched = world.a.paramManager.getPatchedParamSet();
+	// A ramp from 0 at tick 0 to kStrength at tick 16.
+	CHECK(patched->params[p].setNodeAtPos(0, 0, true) >= 0);
+	CHECK(patched->params[p].setNodeAtPos(16, kStrength, true) >= 0);
+	patched->paramHasAutomationNow(world.a.paramManager.getPatchedParamSetSummary(), p);
+
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a,
+	                                                             &world.a.paramManager);
+	world.a.lastProcessedPos = 0;
+	world.a.paramManager.setPlayPos(0, stack, false);
+	world.a.paramManager.processCurrentPos(stack, 0, false);
+	const int32_t* slot = patched->resolvedValueSlot(p);
+	CHECK(slot != nullptr);
+	if (slot == nullptr) {
+		return;
+	}
+	constexpr uint32_t kInverse = uint32_t{1} << 20;
+	constexpr int32_t kSamples = 128;
+	// Half the distance over 16 ticks, a half tick.
+	const int64_t step = automationSampleIncrement(int64_t{1} << 23, kInverse, kSamples);
+	CHECK_EQUAL(1572864, step);
+	parameter_test::time_per_internal_tick_inverse = kInverse;
+	// The first read resolves the collection; later ones are one load.
+	CHECK_EQUAL(0, world.a.paramManager.patchedRenderValues().get(p));
+	const size_t allocations = parameter_test::allocationAttempts();
+	int64_t expected = 0;
+	for (int32_t i = 0; i < 20; ++i) {
+		world.a.paramManager.tickSamples(kSamples, stack);
+		expected += step;
+		LONGS_EQUAL(expected, *slot);
+	}
+	LONGS_EQUAL(allocations, parameter_test::allocationAttempts());
+
+	// A control's edit of the clip value mid-ramp moves the curve with it.
+	constexpr int32_t kClipShift = 1 << 20;
+	ClipParamValue* clip = patched->getClipValueStorage(p);
+	clip->setValueForOwner(clip->getValue() + kClipShift);
+	patched->clipValueChanged(
+	    stack->addParamCollectionAndId(patched, world.a.paramManager.getPatchedParamSetSummary(), p)
+	        ->addAutoParam(&patched->params[p]));
+	expected += kClipShift;
+	LONGS_EQUAL(expected, *slot);
+	for (int32_t i = 0; i < 5; ++i) {
+		world.a.paramManager.tickSamples(kSamples, stack);
+		expected += step;
+		LONGS_EQUAL(expected, *slot);
+	}
+
+	// A baseline change mid-ramp, as a linked edit from another clip makes, moves it too, at the next render read.
+	constexpr int32_t kBaselineShift = 1 << 21;
+	const int32_t baseline = world.sound.getPresetValue(Kind::PATCHED, p);
+	CHECK(world.output.setPresetParameter(&world.song, &world.sound, Kind::PATCHED, p, baseline + kBaselineShift)
+	      == Error::NONE);
+	expected += kBaselineShift;
+	LONGS_EQUAL(expected, world.a.paramManager.patchedRenderValues().get(p));
+	for (int32_t i = 0; i < 5; ++i) {
+		world.a.paramManager.tickSamples(kSamples, stack);
+		expected += step;
+		LONGS_EQUAL(expected, *slot);
+	}
+	// Reading through the layers stores the ramp back into the curve, which then agrees.
+	LONGS_EQUAL(expected, patched->params[p].getCurrentValue());
+	LONGS_EQUAL(expected, world.a.paramManager.patchedRenderValues().get(p));
+	parameter_test::time_per_internal_tick_inverse = 0;
+	LinkedWorld::forgetUndo();
+	patched->params[p].deleteAutomationBasicForSetup();
+}
+
+// A clone of an automated collection gets a step array of its own with the automation it copies, so its first tick
+// doesn't allocate either.
+TEST(TrackLinkTests, ACloneOfAnAutomatedSetTicksWithoutAllocating) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	auto* patched = world.a.paramManager.getPatchedParamSet();
+	CHECK(patched->params[p].setNodeAtPos(0, 0, true) >= 0);
+	CHECK(patched->params[p].setNodeAtPos(16, kStrength, true) >= 0);
+	patched->paramHasAutomationNow(world.a.paramManager.getPatchedParamSetSummary(), p);
+	{
+		ParamManagerForTimeline clone;
+		CHECK(clone.cloneParamCollectionsFrom(&world.a.paramManager, true, true) == Error::NONE);
+		CHECK(world.sound.bindPresetValues(&clone));
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		auto* stack =
+		    setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a, &clone);
+		world.a.lastProcessedPos = 0;
+		clone.setPlayPos(0, stack, false);
+		clone.processCurrentPos(stack, 0, false);
+		constexpr uint32_t kInverse = uint32_t{1} << 20;
+		constexpr int32_t kSamples = 128;
+		const int64_t step = automationSampleIncrement(int64_t{1} << 23, kInverse, kSamples);
+		parameter_test::time_per_internal_tick_inverse = kInverse;
+		CHECK_EQUAL(0, clone.patchedRenderValues().get(p));
+		const int32_t* slot = clone.getPatchedParamSet()->resolvedValueSlot(p);
+		const size_t allocations = parameter_test::allocationAttempts();
+		clone.tickSamples(kSamples, stack);
+		clone.tickSamples(kSamples, stack);
+		LONGS_EQUAL(allocations, parameter_test::allocationAttempts());
+		LONGS_EQUAL(2 * step, *slot);
+		parameter_test::time_per_internal_tick_inverse = 0;
+		clone.getPatchedParamSet()->params[p].deleteAutomationBasicForSetup();
+	}
+	patched->params[p].deleteAutomationBasicForSetup();
+}
+
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

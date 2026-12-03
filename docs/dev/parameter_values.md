@@ -571,16 +571,21 @@ A curve's memory is separate from the arrays that rendering reads, so it's rarel
 advances it.
 
 - While a bound, current curve ramps by a 32-bit step per half tick and stays below its limits, its collection
-  holds the ramp: the parameter's resolved render value is its current value, and a step array, allocated on the
-  collection's first tick and indexed like the render values, holds its step. Ticks then advance only the render
-  value.
+  holds the ramp: the parameter's resolved render value is its current value, and a step array, indexed like the
+  render values, holds its step. Ticks then advance only the render value.
+- The step array is allocated when the collection first has automation: when a parameter gains its first node, when
+  automation is read from a file, and when a clone copies it. Ticks run while rendering, so they don't allocate it.
+  If the allocation fails it isn't tried again, and the collection's curves advance without held ramps. A tick
+  still allocates it for a collection which gained automation some other way, so no path has to be covered for
+  playback to be right.
 - The curve records where its ramp is held. Its offset is brought up to date (the held value minus the base it was
   evaluated against) whenever anything else obtains the curve through `LazyParamNodeVector::get()`. Node queries,
   which don't involve the value, leave the ramp held.
 - Patch cable sets store held ramps before moving cables between indices.
 - A collection's tick loop only advances held ramps if no baseline has changed since its previous tick. Otherwise
   each parameter takes the general path, which stores the ramp and evaluates the curve again.
-- Only collections with interpolating automation pay for the step array.
+- Only collections with automation pay for the step array: 4 bytes for each parameter or cable slot, so 220 bytes
+  for a sound's fixed parameters, 172 for an unpatched set and 128 for a patch cable set, each in a 256-byte block.
 
 ### Notifications
 
@@ -762,6 +767,7 @@ What a song pays for, compared with `main`:
 | A synth clip or kit row | None: its collections fill the same 4 KB block | 1 KB for its output's or drum's baselines, once per output or drum |
 | An audio clip, or a kit clip's own parameters | 256 B for its resolved values | 1 KB per audio output |
 | An automated parameter | 64 B for its curve's header | – |
+| A collection with automation | 256 B for its step array, for each of the fixed parameters and the cable set which has any | – |
 | A MIDI instrument | – | 512 B for its CC baselines |
 
 #### Heap while playing

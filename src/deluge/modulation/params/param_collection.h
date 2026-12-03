@@ -147,6 +147,9 @@ protected:
 	int32_t* rampSteps(int32_t count) {
 		return (rampSteps_ != nullptr || rampStepsFailed_) ? rampSteps_ : allocateRampSteps(count);
 	}
+	// Allocates the step array where a collection gains or takes on automation, e.g. an edit, a load or a clone, so
+	// the first tick to hold a ramp, which runs while rendering, finds it there.
+	void prepareRampSteps(int32_t count) { static_cast<void>(rampSteps(count)); }
 	// For a clone, whose copied pointer is its source's.
 	void forgetRampSteps() {
 		rampSteps_ = nullptr;
@@ -164,7 +167,7 @@ private:
 	int32_t* renderValues_ = nullptr;
 	mutable uint32_t renderVersion_ = 0;
 	// Steps of ramps held for parameters with interpolating automation, indexed like
-	// renderValues_. Allocated by the first tick that can hold one; a clone allocates its own.
+	// renderValues_. Allocated when the collection first has automation; a clone allocates its own.
 	int32_t* rampSteps_ = nullptr;
 	bool rampStepsFailed_ = false;
 	[[gnu::noinline]] int32_t* allocateRampSteps(int32_t count);

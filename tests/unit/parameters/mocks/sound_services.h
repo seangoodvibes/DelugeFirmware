@@ -16,6 +16,9 @@ extern int32_t elapsed_swung_ticks;
 // its clips. Zero and false, outside such a test, make reaching either fail the test.
 extern uint32_t time_per_internal_tick;
 extern bool clips_active;
+// Internal ticks per sample, as a 32-bit fraction, for a test which ticks interpolating automation as rendering
+// does. Zero, outside such a test, makes asking for it fail the test.
+extern uint32_t time_per_internal_tick_inverse;
 // The last error shown, e.g. by the action logger when an undo fails.
 extern Error displayed_error;
 } // namespace parameter_test

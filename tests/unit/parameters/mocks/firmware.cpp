@@ -88,7 +88,10 @@ uint32_t PlaybackHandler::getTimePerInternalTick() {
 	return parameter_test::time_per_internal_tick;
 }
 uint32_t PlaybackHandler::getTimePerInternalTickInverse(bool /*unused*/) {
-	unexpectedService();
+	if (parameter_test::time_per_internal_tick_inverse == 0) {
+		unexpectedService();
+	}
+	return parameter_test::time_per_internal_tick_inverse;
 }
 // The tests choose routes a sound accepts.
 PatchCableAcceptance Sound::maySourcePatchToParam(PatchSource /*unused*/, uint8_t /*unused*/,
@@ -104,6 +107,7 @@ namespace parameter_test {
 int32_t patching_recalculations = 0;
 int32_t expected_events = 0;
 uint32_t time_per_internal_tick = 0;
+uint32_t time_per_internal_tick_inverse = 0;
 bool clips_active = false;
 Error displayed_error = Error::NONE;
 } // namespace parameter_test

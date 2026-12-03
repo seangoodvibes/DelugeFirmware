@@ -549,6 +549,7 @@ goAgainWithoutIncrement:
 
 		if (patchCables[c].param.isAutomated()) {
 			flagCable(modelStack->summary->whichParamsAreAutomated, c);
+			prepareRampSteps(kMaxNumPatchCables);
 
 			int32_t param_id = getParamId(patchCables[c].destinationParamDescriptor, patchCables[c].from);
 			bool starts_playing = std::ranges::find(std::span(playing).first(num_playing), param_id)
@@ -854,7 +855,7 @@ void PatchCableSet::tickSamples(int32_t numSamples, ModelStackWithParamCollectio
 	// Ramps held in parameters were started against the baselines of the last tick.
 	uint32_t baseline_epoch = parameter_baseline_epoch;
 	bool baselines_unchanged = tickedBaselineEpoch_ == baseline_epoch;
-	// Only a collection with an interpolating parameter needs the step array.
+	// Only a collection with an interpolating parameter reads the step array, which gaining automation allocated.
 	int32_t* ramps = nullptr;
 
 	FOR_EACH_FLAGGED_PARAM(modelStack->summary->whichParamsAreInterpolating)
@@ -1135,6 +1136,14 @@ void PatchCableSet::beenCloned(bool copyAutomation, int32_t reverseDirectionWith
 done:
 	destinations[GLOBALITY_LOCAL] = newDestinations[GLOBALITY_LOCAL];
 	destinations[GLOBALITY_GLOBAL] = newDestinations[GLOBALITY_GLOBAL];
+
+	// After the destination tables, which the clone can't patch without.
+	for (c = 0; std::cmp_less(c, numPatchCables); c++) {
+		if (patchCables[c].param.isAutomated()) {
+			prepareRampSteps(kMaxNumPatchCables);
+			break;
+		}
+	}
 }
 
 void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAutomationUpToPos) {
@@ -1591,6 +1600,7 @@ void PatchCableSet::notifyParamValueModified(ModelStackWithAutoParam const* mode
 
 		if (automatedNow) {
 			flagCable(modelStack->summary->whichParamsAreAutomated, c);
+			prepareRampSteps(kMaxNumPatchCables);
 		}
 		else {
 			unflagCable(modelStack->summary->whichParamsAreAutomated, c);
