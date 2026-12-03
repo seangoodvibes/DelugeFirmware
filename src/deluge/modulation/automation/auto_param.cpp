@@ -749,7 +749,7 @@ adjustNodeJustReached:
 	// node here isn't interpolated.)
 	if ((!noNeedToJumpToValue || mustUpdateValueAtEveryNode) && (getOverridingTime() == 0u)) {
 		int32_t old_value = getCurrentValue();
-		setCurveValue(value_just_reached);
+		setCurveValueForPlayback(value_just_reached);
 
 		// The call to notifyParamModifiedInSomeWay() below normally has the ability to delete this AutoParam, which we
 		// want it not to. It won't if we still contain automation, which I think we have to... Let's just verify that.
@@ -823,7 +823,7 @@ void AutoParam::setupInterpolation(ModelStackWithAutoParam const* modelStack, Pa
 
 	// Preserve the old rounding in absolute coordinates, without clipping the
 	// curve before interpolation when a clip adjustment takes it past a limit.
-	int64_t base = getNodeBase();
+	int64_t base = getNodeBaseForPlayback();
 	int64_t half_distance = ((base + nextNodeInOurDirection->offset) >> 1) - ((base + getCurveValue()) >> 1);
 
 	if (half_distance == 0) {
@@ -1635,7 +1635,7 @@ void AutoParam::setPlayPos(uint32_t pos, ModelStackWithAutoParam const* modelSta
 	setOverridingTime(0);
 	if (nodes.getNumElements()) {
 		int32_t old_value = getCurrentValue();
-		setCurveValue(getOffsetAtPos(pos, modelStack, reversed));
+		setCurveValueForPlayback(getOffsetAtPos(pos, modelStack, reversed));
 
 		// Get next node
 		int32_t rightI = nodes.search(pos + (int32_t)!reversed, GREATER_OR_EQUAL);

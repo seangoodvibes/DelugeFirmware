@@ -249,6 +249,26 @@ protected:
 			announceValueChange();
 		}
 	}
+	// The base playback evaluates the curve against, which is the clip value. While the curve's evaluation is current
+	// that's the base it holds, so a node event, like a tick, reads neither the clip value nor the baseline it refers
+	// to, which is in SDRAM.
+	[[nodiscard]] int32_t getNodeBaseForPlayback() const {
+		const ParamNodeVector* curve = nodes.get();
+		if (curve != nullptr && clipValue() != nullptr && curve->value.isCurrent()) [[likely]] {
+			return curve->value.currentBase();
+		}
+		return getNodeBase();
+	}
+	// As setCurveValue(), for the value playback reaches at a node or a new play position.
+	void setCurveValueForPlayback(int64_t offset) {
+		if (clipValue() == nullptr) {
+			setStandaloneValue(ClipParamValue::resolve(offset));
+		}
+		else if (nodes.get() != nullptr) {
+			nodes.get()->value.setOffsetForBase(offset, getNodeBaseForPlayback());
+			announceValueChange();
+		}
+	}
 	[[nodiscard]] uint32_t getOverridingTime() const {
 		return (nodes.get() != nullptr) ? nodes.get()->renewedOverridingAtTime : 0;
 	}

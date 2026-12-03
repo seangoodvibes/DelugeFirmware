@@ -525,7 +525,9 @@ Emulator A/B/C inspection uses layout offsets compiled from each revision, not a
 ### Evaluating curves
 
 - A curve reuses its evaluated value while the global baseline version (`parameter_baseline_epoch`) is unchanged, so
-  automation ticks and render reads of automated parameters don't read the clip or baseline layers.
+  automation ticks and render reads of automated parameters don't read the clip or baseline layers. Nor do
+  playback's node events and changes of play position, which take the base the curve was evaluated against
+  (`getNodeBaseForPlayback()`).
 - `ClipParamValue` edits, binding changes and baseline writes advance the version. Code that writes baseline storage
   directly must call `parameterBaselinesChanged()`.
 - A control edit of a clip value is the exception, since only its own parameter reads it.

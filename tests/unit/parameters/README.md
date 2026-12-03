@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-305 parameter tests, in the binaries described below.
+306 parameter tests, in the binaries described below.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
 automation relative to the clip value), how those layers are stored, edited, saved, loaded and rendered, and
@@ -74,6 +74,7 @@ fail with its fix removed.
 | A reset losing history or state it should keep | A reset which changed nothing cleared the redo history, one without memory left a route it zeroed in its slot, undo lost a zero-strength route, or a reset was refused memory for patching it didn't rebuild | `AResetWhichFailsBeforeChangingAnythingKeepsTheRedoHistory`<br>`ResetWithoutMemoryToRemoveARouteChangesNothing`<br>`ResetUndoRestoresAZeroStrengthRouteItDeleted`<br>`AResetChangingNoRouteNeedsNoPatchingMemory` |
 | A template refused for memory it didn't need | MPE on a sound without the cables it drops reported insufficient RAM | `ATemplateChangingNoCableNeedsNoPatchingMemory`<br>`ATemplateWhoseCablesAreAllThereNeedsNoPatchingMemory` |
 | A live input making every collection resolve its values again | Continuous pitch bend or a learned CC made every playing track resolve all its parameters on its next render | `ALiveInputUpdatesOnlyItsOwnResolvedValue`<br>`ALiveInputToARouteUpdatesOnlyItsOwnResolvedStrength` |
+| Playback reading baselines | A playing curve read its clip value, and through it the baseline in SDRAM, at every node and change of play position | `ANodeEventLeavesTheBaselineUnread` |
 | Allocating while rendering | A collection's first tick to hold a ramp, which runs inside the render, allocated its step array | `AHeldRampFollowsTheCurveThroughEditsWithoutAllocating`<br>`ACloneOfAnAutomatedSetTicksWithoutAllocating` |
 | Recording automation making every collection resolve its values again | Each node a recorded knob turn or MPE gesture inserted or deleted made every playing track resolve all its parameters on its next render | `RecordingAutomationLeavesOtherCollectionsResolved` |
 | Undo records copying state their change leaves alone | A reset or a knob edit of a clip value copied every automation node of its parameter, and a reset without memory for the copy was refused | `AResetRecordsAnAutomatedParametersClipValueAlone`<br>`AClipValueEditRecordsTheValueAlone`<br>`UndoingAResetOfTheAutomatedSongTempoKeepsItsTempos` |
@@ -478,6 +479,7 @@ them.
 | `ALiveInputUpdatesOnlyItsOwnResolvedValue` | TrackLinkTests | A live input, e.g. a learned CC, changes one parameter. Only its own resolved render value changes, so other playing clips, which may be on other tracks, don't resolve all of theirs again. |
 | `ALiveInputToARouteUpdatesOnlyItsOwnResolvedStrength` | TrackLinkTests | A live input to a route's strength updates only the strength its set resolved for that cable. |
 | `AHeldRampFollowsTheCurveThroughEditsWithoutAllocating` | TrackLinkTests | An interpolating parameter ticked as rendering ticks it holds its ramp in the collection, and its resolved value follows the curve's arithmetic through a clip value edit and a linked baseline edit made mid-ramp. No tick allocates: the step array came with the automation. |
+| `ANodeEventLeavesTheBaselineUnread` | TrackLinkTests | Playback's node events and changes of play position work from the base the curve was last evaluated against while that's current, as ticks do, so a playing curve doesn't read its baseline. An announced baseline change is taken up. |
 | `ACloneOfAnAutomatedSetTicksWithoutAllocating` | TrackLinkTests | A clone of an automated collection gets a step array of its own with the automation it copies, so its first tick doesn't allocate either. |
 | `RecordingAutomationLeavesOtherCollectionsResolved` | TrackLinkTests | Recording a knob turn inserts and deletes nodes on every event. A node edit leaves the curve's current offset alone, so only the recorded parameter's resolved value changes, and no other collection resolves its values again. |
 | `MidiFollowShowsTheSharedBaselineWithTrackLink` | TrackLinkTests | With Track Link a control edits the shared baseline, which MIDI Follow shows during playback too, as the indicators do. |

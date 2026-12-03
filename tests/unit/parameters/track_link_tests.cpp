@@ -4246,4 +4246,39 @@ TEST(TrackLinkTests, ACloneOfAnAutomatedSetTicksWithoutAllocating) {
 	patched->params[p].deleteAutomationBasicForSetup();
 }
 
+// Playback's node events work from the base the curve was last evaluated against while that's current, as its ticks
+// do, so a playing curve doesn't read its clip value's baseline, which is in SDRAM, at every node. A baseline change
+// is announced, which is when the curve takes it up.
+TEST(TrackLinkTests, ANodeEventLeavesTheBaselineUnread) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = patchedLane(memory, world, world.a, p);
+	CHECK(lane->autoParam->setNodeAtPos(0, kStrength, false) >= 0);
+	CHECK(lane->autoParam->setNodeAtPos(16, 2 * kStrength, false) >= 0);
+	world.a.paramManager.getPatchedParamSet()->paramHasAutomationNow(world.a.paramManager.getPatchedParamSetSummary(),
+	                                                                 p);
+	lane->autoParam->grabValueFromPos(0, 32);
+	CHECK_EQUAL(kStrength, world.a.paramManager.patchedRenderValues().get(p));
+
+	// The baseline's storage is written with no announcement, which nothing in the firmware does, so a read of it
+	// would show in the value.
+	constexpr int32_t kShift = 1 << 20;
+	int32_t* baseline = world.sound.getPresetValueStorage(Kind::PATCHED, p);
+	CHECK(baseline != nullptr);
+	if (baseline == nullptr) {
+		return;
+	}
+	*baseline += kShift;
+	lane->autoParam->setPlayPos(16, lane, false);
+	LONGS_EQUAL(2 * kStrength, lane->autoParam->getCurrentValue());
+	// Announced, it's taken up.
+	parameterBaselinesChanged();
+	LONGS_EQUAL((2 * kStrength) + kShift, world.a.paramManager.patchedRenderValues().get(p));
+	*baseline -= kShift;
+	parameterBaselinesChanged();
+	lane->autoParam->deleteAutomationBasicForSetup();
+}
+
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
