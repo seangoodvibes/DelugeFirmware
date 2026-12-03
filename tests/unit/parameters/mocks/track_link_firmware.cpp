@@ -39,7 +39,12 @@ NoteRow* NoteRowVector::getElement(int32_t /*index*/) {
 	unexpectedCall();
 }
 
-Song::Song() = default;
+// The action logger copies these two when it starts an action, so they have the values the firmware's constructor
+// gives them.
+Song::Song() {
+	tripletsOn = false;
+	affectEntire = false;
+}
 Song::~Song() = default;
 int32_t Song::getLastProcessedPos() const {
 	unexpectedCall();

@@ -756,13 +756,35 @@ For AddressSanitizer and UndefinedBehaviorSanitizer, use a separate build direct
 
 ```sh
 cmake -S tests -B build/parameter-sanitizers -G Ninja \
-  -DCMAKE_C_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' \
-  -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' \
-  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined'
+  -DCMAKE_C_FLAGS='-fsanitize=address,undefined,vptr -fno-omit-frame-pointer' \
+  -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined,vptr -fno-omit-frame-pointer' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined,vptr' \
+  -DPARAMETER_TESTS_VPTR_TYPEINFO=ON
 cmake --build build/parameter-sanitizers --target ParameterTests
-ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+ASAN_OPTIONS=detect_leaks=1 \
+  UBSAN_OPTIONS=halt_on_error=1:suppressions=$PWD/tests/unit/parameters/ubsan_suppressions.txt \
   ctest --test-dir build/parameter-sanitizers -R '^ParameterTests$' --output-on-failure
 ```
+
+- `vptr` is named because gcc's `undefined` includes UBSan's vptr check and clang's on macOS doesn't. The check
+  describes each downcast and member call with the class's `typeinfo`, which the compiler emits with a class's first
+  virtual function that's defined out of the class. The tests don't build the sources of 31 such classes, so
+  `PARAMETER_TESTS_VPTR_TYPEINFO` adds `mocks/sanitizer_typeinfo.cpp`, which defines those functions for the
+  sanitizer build alone, and gives the UI placeholders in `mocks/ui_objects.cpp` a vptr naming their class. If a
+  class's first such function changes, the sanitizer build stops linking with a missing `typeinfo`: define the new
+  one in that file.
+- `ubsan_suppressions.txt` suppresses the one thing the check finds which is the fixture's doing: its sound is a
+  `ModControllableAudio`, which the firmware reaches through `Sound` at four places.
+
+To check every resolved render read against the parameters' layers, build with the firmware's verifier:
+
+```sh
+cmake -S tests -B build/parameter-verify -G Ninja -DPARAMETER_TESTS_RESOLVED_VERIFY=ON
+cmake --build build/parameter-verify --target ParameterTests
+build/parameter-verify/unit/parameters/ParameterTests
+```
+
+The run prints the verifier's counters and fails if any read mismatched. The x86 PR workflow runs it.
 
 The top-level test configuration selects 32-bit builds on Linux and native builds on macOS; Linux therefore also
 needs the usual multilib toolchain and sanitizer libraries.

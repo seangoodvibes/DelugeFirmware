@@ -108,3 +108,14 @@ target_compile_features(parameter_test_headers PRIVATE cxx_std_23)
 # The XML writer includes the firmware build's generated version header.
 set_property(SOURCE ../../../src/deluge/storage/Serializer.cpp APPEND PROPERTY
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/mocks/xml_writer")
+
+# UBSan's vptr check needs the typeinfo of classes whose sources these tests don't build. See the file's comment.
+# Configure with -DPARAMETER_TESTS_VPTR_TYPEINFO=ON for a build with -fsanitize=undefined or -fsanitize=vptr.
+option(PARAMETER_TESTS_VPTR_TYPEINFO "Emit typeinfo for unlinked firmware classes, for UBSan's vptr check" OFF)
+if(PARAMETER_TESTS_VPTR_TYPEINFO)
+  target_sources(ParameterTests PRIVATE mocks/sanitizer_typeinfo.cpp)
+  # The UI placeholders then carry a vptr naming their class.
+  set_source_files_properties(mocks/ui_objects.cpp PROPERTIES COMPILE_DEFINITIONS PARAMETER_TESTS_VPTR_TYPEINFO)
+  # It holds no logic to check, and an instrumented copy would keep the unlinked classes' vtables.
+  set_source_files_properties(mocks/sanitizer_typeinfo.cpp PROPERTIES COMPILE_OPTIONS "-fno-sanitize=all")
+endif()
