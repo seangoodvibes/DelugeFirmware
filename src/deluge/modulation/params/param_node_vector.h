@@ -184,12 +184,16 @@ private:
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 		vectorAndBinding_ = reinterpret_cast<uintptr_t>(vector) | (vectorAndBinding_ & kBindingTag);
 	}
-	// Structural edits can leave an allocated curve empty, which reads as unautomated.
-	void invalidateValue() const {
+	// Structural edits leave the curve's current offset as it was, so the parameter's value changes only when the
+	// curve gains its first node or loses its last: an allocated curve without nodes reads as unautomated.
+	// was_empty: whether it had no nodes before the edit.
+	void invalidateValue(bool was_empty) const {
 		if (get() != nullptr) {
 			get()->value.invalidate();
 		}
-		parameterValuesChanged();
+		if (was_empty != (getNumElements() == 0)) {
+			parameterValuesChanged();
+		}
 	}
 	uintptr_t vectorAndBinding_ = 0;
 };

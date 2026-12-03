@@ -133,8 +133,9 @@ Error LazyParamNodeVector::insertAtIndex(int32_t i, int32_t numToInsert, void* t
 	if (!allocate()) {
 		return Error::INSUFFICIENT_RAM;
 	}
+	bool was_empty = getNumElements() == 0;
 	Error error = get()->insertAtIndex(i, numToInsert, thingNotToStealFrom);
-	invalidateValue();
+	invalidateValue(was_empty);
 	freeIfEmpty();
 	return error;
 }
@@ -143,8 +144,9 @@ int32_t LazyParamNodeVector::insertAtKey(int32_t key, bool isDefinitelyLast) {
 	if (!allocate()) {
 		return -1;
 	}
+	bool was_empty = getNumElements() == 0;
 	int32_t i = get()->insertAtKey(key, isDefinitelyLast);
-	invalidateValue();
+	invalidateValue(was_empty);
 	freeIfEmpty();
 	return i;
 }
@@ -153,8 +155,9 @@ bool LazyParamNodeVector::ensureEnoughSpaceAllocated(int32_t numAdditionalElemen
 	if (!allocate()) {
 		return false;
 	}
+	bool was_empty = getNumElements() == 0;
 	bool success = get()->ensureEnoughSpaceAllocated(numAdditionalElementsNeeded);
-	invalidateValue();
+	invalidateValue(was_empty);
 	if (!success) {
 		freeIfEmpty();
 	}
@@ -165,8 +168,9 @@ void LazyParamNodeVector::deleteAtIndex(int32_t i, int32_t numToDelete, bool may
 	if (get() == nullptr) {
 		return;
 	}
+	bool was_empty = getNumElements() == 0;
 	get()->deleteAtIndex(i, numToDelete, mayShortenMemoryAfter);
-	invalidateValue();
+	invalidateValue(was_empty);
 	if (mayShortenMemoryAfter) {
 		freeIfEmpty();
 	}

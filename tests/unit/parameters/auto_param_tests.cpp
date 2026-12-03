@@ -341,10 +341,12 @@ TEST(AutoParamTests, PlaybackScopeWritesItsParameterWithoutAdvancingTheVersion) 
 		// Any other parameter changing still announces itself.
 		other.grabValueFromPos(0, 32);
 		CHECK(parameter_value_epoch != version);
-		// So does a structural edit of the advancing parameter.
+		// A structural edit of a curve which keeps nodes leaves its current value, so it announces nothing, e.g.
+		// each node a knob turn records.
 		version = parameter_value_epoch;
 		CHECK(param.setNodeAtPos(24, 150, false) >= 0);
-		CHECK(parameter_value_epoch != version);
+		CHECK_EQUAL(version, parameter_value_epoch);
+		CHECK_EQUAL(slot, param.getValueForRender());
 	}
 	uint32_t version = parameter_value_epoch;
 	param.grabValueFromPos(0, 32);

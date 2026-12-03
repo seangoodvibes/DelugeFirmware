@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-302 parameter tests, in the binaries described below.
+303 parameter tests, in the binaries described below.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
 automation relative to the clip value), how those layers are stored, edited, saved, loaded and rendered, and
@@ -74,6 +74,7 @@ fail with its fix removed.
 | A reset losing history or state it should keep | A reset which changed nothing cleared the redo history, one without memory left a route it zeroed in its slot, undo lost a zero-strength route, or a reset was refused memory for patching it didn't rebuild | `AResetWhichFailsBeforeChangingAnythingKeepsTheRedoHistory`<br>`ResetWithoutMemoryToRemoveARouteChangesNothing`<br>`ResetUndoRestoresAZeroStrengthRouteItDeleted`<br>`AResetChangingNoRouteNeedsNoPatchingMemory` |
 | A template refused for memory it didn't need | MPE on a sound without the cables it drops reported insufficient RAM | `ATemplateChangingNoCableNeedsNoPatchingMemory`<br>`ATemplateWhoseCablesAreAllThereNeedsNoPatchingMemory` |
 | A live input making every collection resolve its values again | Continuous pitch bend or a learned CC made every playing track resolve all its parameters on its next render | `ALiveInputUpdatesOnlyItsOwnResolvedValue`<br>`ALiveInputToARouteUpdatesOnlyItsOwnResolvedStrength` |
+| Recording automation making every collection resolve its values again | Each node a recorded knob turn or MPE gesture inserted or deleted made every playing track resolve all its parameters on its next render | `RecordingAutomationLeavesOtherCollectionsResolved` |
 | Undo records copying state their change leaves alone | A reset or a knob edit of a clip value copied every automation node of its parameter, and a reset without memory for the copy was refused | `AResetRecordsAnAutomatedParametersClipValueAlone`<br>`AClipValueEditRecordsTheValueAlone`<br>`UndoingAResetOfTheAutomatedSongTempoKeepsItsTempos` |
 | A knob or MIDI CC reporting a value that isn't playing | A route's knob showed more than rendering plays; an external synth missed the first CC after loading | `ARoutesKnobShowsTheStrengthPlayed`<br>`AMidiCcLoadsAtItsClipValueSoItsFirstValueIsSent` |
 
@@ -475,6 +476,7 @@ them.
 | `ReorderedBaselineFieldsKeepRoutePolarities` | TrackLinkTests | A song whose route polarities come before their strengths, as an edited or regenerated file can have, reads the same as one in the order the firmware writes. |
 | `ALiveInputUpdatesOnlyItsOwnResolvedValue` | TrackLinkTests | A live input, e.g. a learned CC, changes one parameter. Only its own resolved render value changes, so other playing clips, which may be on other tracks, don't resolve all of theirs again. |
 | `ALiveInputToARouteUpdatesOnlyItsOwnResolvedStrength` | TrackLinkTests | A live input to a route's strength updates only the strength its set resolved for that cable. |
+| `RecordingAutomationLeavesOtherCollectionsResolved` | TrackLinkTests | Recording a knob turn inserts and deletes nodes on every event. A node edit leaves the curve's current offset alone, so only the recorded parameter's resolved value changes, and no other collection resolves its values again. |
 | `MidiFollowShowsTheSharedBaselineWithTrackLink` | TrackLinkTests | With Track Link a control edits the shared baseline, which MIDI Follow shows during playback too, as the indicators do. |
 | `AFailedLinkedEditShowsTheStrengthTheRouteHas` | TrackLinkTests | A linked edit which fails, here without a cable slot in a clip lacking the route, leaves the strength as it was. The automation editor and the gold knobs show, and send MIDI feedback for, the strength the route has, not the one asked for. |
 | `AnEditWhichDeletedARouteShowsZero` | TrackLinkTests | An edit turning an unlinked route down to zero deletes it, moving another cable into its slot. During playback its knob position is zero, not the value the automated cable now in its slot plays. |

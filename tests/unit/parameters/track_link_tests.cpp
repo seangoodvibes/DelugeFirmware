@@ -103,6 +103,11 @@ public:
 	Error clone(ModelStackWithTimelineCounter* /*modelStack*/, bool /*shouldFlattenReversing*/) const override {
 		unexpected("clone");
 	}
+	// Recording live asks where playback will cut the clip. The tests have no playback mode to ask, and nothing cuts
+	// this clip.
+	[[nodiscard]] int32_t getPosAtWhichPlaybackWillCut(ModelStackWithTimelineCounter const* /*stack*/) const override {
+		return 2147483647;
+	}
 	void expectNoFurtherTicks(Song* /*song*/, bool /*actuallySoundChange*/) override {
 		unexpected("expectNoFurtherTicks");
 	}
@@ -4081,6 +4086,50 @@ TEST(TrackLinkTests, DeletingArrangerTimeOverEveryStepKeepsTheValueAfterTheCut) 
 	LONGS_EQUAL(200, param.getValueAtPos(20, 32));
 	set->deleteTime(stack, 0, 16);
 	LONGS_EQUAL(200, param.getValueAtPos(4, 16));
+}
+
+// Recording a knob turn into an automated parameter inserts and deletes nodes on every event. A node edit leaves the
+// curve's current offset alone, so it changes no value: only the recorded parameter's resolved value moves, and the
+// other collections of the song keep theirs, rather than every clip resolving all its values again on each event.
+TEST(TrackLinkTests, RecordingAutomationLeavesOtherCollectionsResolved) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.a.armedForRecording = true;
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = patchedLane(memory, world, world.a, p);
+	CHECK(lane->autoParam->setNodeAtPos(0, kStrength, false) >= 0);
+	CHECK(lane->autoParam->setNodeAtPos(24, 2 * kStrength, false) >= 0);
+	world.a.paramManager.getPatchedParamSet()->paramHasAutomationNow(world.a.paramManager.getPatchedParamSetSummary(),
+	                                                                 p);
+	lane->autoParam->grabValueFromPos(0, 32);
+
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	playbackHandler.recording = RecordingMode::NORMAL;
+	playbackHandler.ticksLeftInCountIn = 0;
+	// 8820 samples to clear after a recorded value / 2205 samples a tick: 4 ticks of a 32-tick loop.
+	parameter_test::time_per_internal_tick = 2205;
+	parameter_test::clips_active = true;
+
+	static_cast<void>(world.a.paramManager.patchedRenderValues());
+	static_cast<void>(world.b.paramManager.patchedRenderValues());
+	// The first event of the action records the curve for undo, whose copy announces itself.
+	lane->autoParam->setValueForLiveInput(kStrength, lane, 0);
+	const uint32_t version = parameter_value_epoch;
+	const int32_t nodes = lane->autoParam->nodeCount();
+	for (int32_t i = 1; i < 16; ++i) {
+		lane = patchedLane(memory, world, world.a, p);
+		lane->autoParam->setValueForLiveInput(kStrength + (i * 4096), lane, i);
+		CHECK_EQUAL(kStrength + (i * 4096), world.a.paramManager.patchedRenderValues().get(p));
+	}
+	LONGS_EQUAL(version, parameter_value_epoch);
+	CHECK(lane->autoParam->nodeCount() > nodes);
+	playbackHandler.playbackState = 0;
+	playbackHandler.recording = RecordingMode::OFF;
+	parameter_test::time_per_internal_tick = 0;
+	parameter_test::clips_active = false;
+	LinkedWorld::forgetUndo();
+	world.a.paramManager.getPatchedParamSet()->params[p].deleteAutomationBasicForSetup();
 }
 
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
