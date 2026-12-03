@@ -198,11 +198,8 @@ PLACE_SDRAM_TEXT void ParamCollection::setValueFromControl(int32_t value, ModelS
 		// Routes the edit creates in clips lacking it take the polarity of the edited clip's, so switching clips
 		// doesn't change the modulation.
 		std::optional<Output::CreatedRoutePolarity> polarity;
-		std::optional<Polarity> edited = getParamKind() == Kind::PATCH_CABLE
-		                                     ? static_cast<PatchCableSet*>(this)->routePolarity(modelStack->paramId)
-		                                     : std::nullopt;
-		if (edited.has_value()) {
-			polarity.emplace(*edited);
+		if (getParamKind() == Kind::PATCH_CABLE) {
+			polarity.emplace(static_cast<PatchCableSet*>(this), modelStack->paramId);
 		}
 		Error error = output->setPresetParameter(modelStack->song, modelStack->modControllable, getParamKind(),
 		                                         modelStack->paramId, value);

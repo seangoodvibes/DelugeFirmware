@@ -283,6 +283,7 @@ void AutoParamData::writeLayeredToFile(Serializer& writer) const {
 	}
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 Error AutoParamData::readLayeredFromFile(Deserializer& reader, int32_t readAutomationUpToPos) {
 	if (!reader.prepareToReadTagOrAttributeValueOneCharAtATime()) {
 		return Error::FILE_UNSUPPORTED;
@@ -366,8 +367,8 @@ Error AutoParamData::readLayeredFromFile(Deserializer& reader, int32_t readAutom
 	// Playback sets the value from the curve wherever it starts; until then, use the loop's start.
 	if (isAutomated()) {
 		// Normal growth keeps a few spare nodes too, so a few left over aren't worth a copy.
-		constexpr int32_t kSpareNodesKept = 8;
-		if (reserved > kSpareNodesKept) {
+		constexpr int32_t spare_nodes_kept = 8;
+		if (reserved > spare_nodes_kept) {
 			nodes.releaseUnusedSpace();
 		}
 		setCurveValue(getOffsetAtPos(0, readAutomationUpToPos));

@@ -432,7 +432,8 @@ void ParamSet::insertTime(ModelStackWithParamCollection* modelStack, int32_t pos
 }
 
 /// this is used in arranger view to delete time between automation nodes (shift + <>)
-void ParamSet::deleteTime(ModelStackWithParamCollection* modelStack, int32_t startPos, int32_t lengthToDelete) {
+PLACE_SDRAM_TEXT void ParamSet::deleteTime(ModelStackWithParamCollection* modelStack, int32_t startPos,
+                                           int32_t lengthToDelete) {
 
 	FOR_EACH_FLAGGED_PARAM(modelStack->summary->whichParamsAreAutomated);
 

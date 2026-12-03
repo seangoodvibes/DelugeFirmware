@@ -164,6 +164,8 @@ bool LazyParamNodeVector::ensureEnoughSpaceAllocated(int32_t numAdditionalElemen
 	return success;
 }
 
+// Not const: it moves the nodes it owns.
+// NOLINTNEXTLINE(readability-make-member-function-const)
 void LazyParamNodeVector::releaseUnusedSpace() {
 	ParamNodeVector* vector = get();
 	if (vector == nullptr || vector->getNumElements() == 0) {

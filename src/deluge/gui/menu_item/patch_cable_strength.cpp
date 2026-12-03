@@ -281,6 +281,10 @@ void PatchCableStrength::writeCurrentValue() {
 			patch_cable_exists_ = true;
 		}
 	}
+	if (linked) {
+		// A linked edit another clip has no room for is refused. Show, and turn on from, the strength kept.
+		readCurrentValue();
+	}
 
 	if (getRootUI() == &automationView) {
 		int32_t p = model_stack_with_param->paramId;

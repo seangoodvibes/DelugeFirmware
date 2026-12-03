@@ -2493,7 +2493,8 @@ void AutoParam::transposeCCValuesToChannelPressureValues() {
 }
 
 /// this is used in arranger view to delete time between automation nodes (shift + <>)
-void AutoParam::deleteTime(int32_t startPos, int32_t lengthToDelete, ModelStackWithAutoParam* modelStack) {
+PLACE_SDRAM_TEXT void AutoParam::deleteTime(int32_t startPos, int32_t lengthToDelete,
+                                            ModelStackWithAutoParam* modelStack) {
 
 	// No need to do any revertability with an Action here - ParamCollection::backUpAllAutomatedParamsToAction() should
 	// have already been called.
@@ -2502,31 +2503,54 @@ void AutoParam::deleteTime(int32_t startPos, int32_t lengthToDelete, ModelStackW
 
 	int32_t start = nodes.search(startPos, GREATER_OR_EQUAL);
 	int32_t end = nodes.search(endPos, GREATER_OR_EQUAL);
-
 	int32_t numToDelete = end - start;
-	if (numToDelete > 0) {
+	int32_t numNodes = nodes.getNumElements();
 
-		// The passage after the cut keeps playing the value it had where the cut ends. Unless a node starts it there,
-		// the first node cut becomes one at the cut point holding that value. That's so whether or not nodes follow
-		// the cut: with none following, the passage held the last node cut, which is also what plays before the first
-		// node, so no node is needed at 0 to keep that.
-		if (end >= nodes.getNumElements() || nodes.getElement(end)->pos > endPos) {
-			ParamNode* cutNode = nodes.getElement(start);
-			cutNode->offset = getOffsetAtPos(endPos, modelStack);
-			cutNode->pos = startPos;
-			cutNode->interpolated = false;
+	// The passage before the cut keeps playing as it did. A ramp running into or across the cut from a node before it
+	// would otherwise end, after the cut, where the curve after it goes on, changing its slope or, if a step follows,
+	// turning it into a hold. A node one tick before the cut ends it at the value it had reached.
+	bool rampIn = start > 0 && start < numNodes && nodes.getElement(start)->interpolated
+	              && nodes.getElement(start - 1)->pos < startPos - 1;
+	// The passage after the cut keeps playing the value it had where the cut ends. Unless a node starts it there, a
+	// node at the cut point holds that value, where nodes are cut or the ramp into the cut now ends before it. That's
+	// so whether or not nodes follow the cut: with none following, the passage held the last node cut, which is also
+	// what plays before the first node, so no node is needed at 0 to keep that.
+	bool holdAfter = (numToDelete > 0 || rampIn) && (end >= numNodes || nodes.getElement(end)->pos > endPos);
+	int64_t rampOffset = rampIn ? getOffsetAtPos(startPos - 1, modelStack) : 0;
+	int64_t holdOffset = holdAfter ? getOffsetAtPos(endPos, modelStack) : 0;
 
-			// Ok, that's one node we're not doing to delete after all
-			numToDelete--;
-			start++;
+	// The nodes cut become those, so that only a ramp across the cut with none in it inserts one.
+	int32_t needed = static_cast<int32_t>(rampIn) + static_cast<int32_t>(holdAfter);
+	if (needed > numToDelete) {
+		if (nodes.insertAtIndex(start, needed - numToDelete) == Error::NONE) {
+			numToDelete = needed;
 		}
-
-		if (numToDelete > 0) {
-			nodes.deleteAtIndex(start, numToDelete);
+		else {
+			// Without memory for it, the ramp ends where the cut does, as before.
+			rampIn = false;
+			holdAfter = holdAfter && numToDelete > 0;
+			needed = static_cast<int32_t>(holdAfter);
 		}
 	}
+	if (numToDelete > needed) {
+		nodes.deleteAtIndex(start + needed, numToDelete - needed);
+	}
 
-	for (int32_t i = start; i < nodes.getNumElements(); i++) {
+	int32_t i = start;
+	if (rampIn) {
+		ParamNode* node = nodes.getElement(i++);
+		node->pos = startPos - 1;
+		node->offset = rampOffset;
+		node->interpolated = true;
+	}
+	if (holdAfter) {
+		ParamNode* node = nodes.getElement(i++);
+		node->pos = startPos;
+		node->offset = holdOffset;
+		node->interpolated = false;
+	}
+
+	for (; i < nodes.getNumElements(); i++) {
 		ParamNode* node = nodes.getElement(i);
 		node->pos -= lengthToDelete;
 	}

@@ -146,20 +146,32 @@ public:
 	Error setPresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
 	                         int32_t value, bool recordUndo = true, int64_t offset_shift = 0);
 	// While one lives, a route a linked edit creates takes this polarity, e.g. the one a menu shows, rather than its
-	// source's default. Routes which already exist keep theirs.
+	// baseline's. Routes which already exist keep theirs. One made for the edited clip's route gives that route's
+	// polarity, read when the edit creates routes, or else the polarity of the one made around it, if any.
 	class CreatedRoutePolarity {
 	public:
-		explicit CreatedRoutePolarity(Polarity polarity) : previous_(active_polarity) { active_polarity = polarity; }
-		~CreatedRoutePolarity() { active_polarity = previous_; }
+		explicit CreatedRoutePolarity(Polarity polarity) : outer_(active_scope), chosen_(polarity) {
+			active_scope = this;
+		}
+		CreatedRoutePolarity(PatchCableSet* edited, int32_t id) : outer_(active_scope), edited_(edited), id_(id) {
+			active_scope = this;
+		}
+		~CreatedRoutePolarity() { active_scope = outer_; }
 		CreatedRoutePolarity(const CreatedRoutePolarity&) = delete;
 		CreatedRoutePolarity& operator=(const CreatedRoutePolarity&) = delete;
 		CreatedRoutePolarity(CreatedRoutePolarity&&) = delete;
 		CreatedRoutePolarity& operator=(CreatedRoutePolarity&&) = delete;
-		[[nodiscard]] static std::optional<Polarity> current() { return active_polarity; }
+		[[nodiscard]] static std::optional<Polarity> current();
+		// What an edit held while a song is written keeps, to make the same choice once it applies.
+		[[nodiscard]] static std::optional<Polarity> chosen();
+		[[nodiscard]] static PatchCableSet* edited();
 
 	private:
-		std::optional<Polarity> previous_;
-		inline static std::optional<Polarity> active_polarity;
+		CreatedRoutePolarity* outer_;
+		PatchCableSet* edited_{};
+		int32_t id_{};
+		std::optional<Polarity> chosen_;
+		inline static CreatedRoutePolarity* active_scope = nullptr;
 	};
 	// While a song is written, linked edits, e.g. from a learned controller whose MIDI input the write services, wait
 	// and apply in order once it's written, each recorded for undo. The song then holds every shared baseline, route
@@ -188,9 +200,9 @@ public:
 	// Makes value the baseline stored at preset and announces it, creating no parameters and recording no undo.
 	Error applyPresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
 	                           int32_t* preset, int32_t value, int64_t offset_shift);
-	// Whether a control's edit of the patch route it addresses goes to the linked baseline while this clip lacks the
-	// route. The setter then creates it in every clip sharing the output once all of them have room, unless the edit
-	// clears it, so the control mustn't create it first. An edit of a region stays in its clip.
+	// Whether a control's edit of the patch route or MIDI CC it addresses goes to the linked baseline while this clip
+	// lacks it. The setter then creates it in every clip sharing the output once all of them have room, unless the
+	// edit clears a route, so the control mustn't create it first. An edit of a region stays in its clip.
 	static bool linkedEditCreatesRoute(ModelStackWithParamId const* modelStack, bool region);
 	// A control recalling a linked route's shared strength, e.g. a MIDI knob sent its position, creates the route
 	// in clips lacking it, at the full strength the position approximates.

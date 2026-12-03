@@ -218,7 +218,7 @@ noParam:
 
 	int32_t paramId = modKnobCCAssignments[modKnobMode * kNumPhysicalModKnobs + whichModEncoder];
 
-	return getParamToControlFromInputMIDIChannel(paramId, modelStack);
+	return getParamForCC(paramId, modelStack, allowCreation);
 }
 
 // modelStack->autoParam will be NULL in this rare case!!
@@ -234,6 +234,11 @@ int32_t MIDIInstrument::getKnobPosForNonExistentParam(int32_t whichModEncoder, M
 
 ModelStackWithAutoParam*
 MIDIInstrument::getParamToControlFromInputMIDIChannel(int32_t cc, ModelStackWithThreeMainThings* modelStack) {
+	return getParamForCC(cc, modelStack, true);
+}
+
+ModelStackWithAutoParam* MIDIInstrument::getParamForCC(int32_t cc, ModelStackWithThreeMainThings* modelStack,
+                                                       bool allowCreation) {
 	// ensure that we are trying to create a param for a valid cc number
 	bool is_cc_valid = ((cc >= 0) && (cc < kNumCCExpression));
 
@@ -273,10 +278,12 @@ expressionParam:
 	ModelStackWithParamId* modelStackWithParamId =
 	    modelStack->addParamCollectionAndId(summary->paramCollection, summary, paramId);
 
-	return summary->paramCollection->getAutoParamFromId(
-	    modelStackWithParamId,
-	    true); // Yes we do want to force creating it even if we're not recording - so the level indicator can update
-	           // for the user
+	// Yes we do want to force creating it even if we're not recording - so the level indicator can update for the
+	// user. A linked edit of a CC this clip lacks, though, creates it in every clip sharing the output, once all of
+	// them have room (Output::linkedEditCreatesRoute()), so a control which doesn't ask for it doesn't create it here
+	// first: a refused edit would leave it in this clip only.
+	bool create = allowCreation || ParamCollection::getLinkedOutput(modelStackWithParamId) == nullptr;
+	return summary->paramCollection->getAutoParamFromId(modelStackWithParamId, create);
 }
 
 void MIDIInstrument::ccReceivedFromInputMIDIChannel(int32_t cc, int32_t value,

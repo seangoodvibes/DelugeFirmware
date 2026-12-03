@@ -4552,4 +4552,212 @@ TEST(TrackLinkTests, ALinkedEditOfAFixedParameterBindsNoBoundClip) {
 	CHECK(world.sound.binds > 0);
 }
 
+// A learned MIDI knob sent the position it's at recalls the route in clips lacking it. During a song's write, the
+// position it's at is that of the edit held, which creates the route itself once applied, or clears it, so the recall
+// changes nothing, as it does once that edit has applied: it doesn't hold the strength from before the edit again.
+TEST(TrackLinkTests, ARepeatedCCDuringASongSaveKeepsTheEditHeld) {
+	for (int32_t requested : {2 * kStrength, 0}) {
+		for (bool during_save : {false, true}) {
+			LinkedWorld world;
+			CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+			world.deleteRoute(world.b, kRoute);
+			std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+			auto* lane = world.stack(memory, world.a, kRoute)->addAutoParam(nullptr);
+			auto* set = lane->paramCollection;
+			{
+				std::optional<Output::SongWrite> writing;
+				if (during_save) {
+					writing.emplace(&world.song);
+				}
+				set->setValueFromControl(requested, lane);
+				// The same CC again: the controller is at the position the control now reads.
+				LONGS_EQUAL(set->paramValueToKnobPos(requested, lane),
+				            set->paramValueToKnobPos(set->getValueForControl(lane), lane));
+				CHECK(Output::recallLinkedRoute(lane) == Error::NONE);
+			}
+			LONGS_EQUAL_TEXT(requested, world.linkedValue(kRoute), during_save ? "during save" : "outside save");
+			CHECK_EQUAL(requested != 0, LinkedWorld::hasRoute(world.b.paramManager, kRoute));
+		}
+	}
+}
+
+// Edits of a route from two clips, the first having it unipolar and the second bipolar, create it in a third clip
+// lacking it. The first edit creates it, with the first clip's polarity, whether or not a song is being written, when
+// the second replaces the first held.
+TEST(TrackLinkTests, ARouteEditedFromTwoClipsDuringASongSaveTakesTheFirstClipsPolarity) {
+	for (bool during_save : {false, true}) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		LinkedWorld::setPolarity(world.a.paramManager, kRoute, Polarity::UNIPOLAR);
+		LinkedWorld::setPolarity(world.b.paramManager, kRoute, Polarity::BIPOLAR);
+		world.deleteRoute(world.c, kRoute);
+		{
+			std::optional<Output::SongWrite> writing;
+			if (during_save) {
+				writing.emplace(&world.song);
+			}
+			std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+			auto* from_a = world.stack(memory, world.a, kRoute);
+			from_a->paramCollection->setValueFromControl(2 * kStrength, from_a);
+			auto* from_b = world.stack(memory, world.b, kRoute);
+			from_b->paramCollection->setValueFromControl(3 * kStrength, from_b);
+		}
+		LONGS_EQUAL(3 * kStrength, world.linkedValue(kRoute));
+		CHECK_TEXT(LinkedWorld::polarity(world.c.paramManager, kRoute) == Polarity::UNIPOLAR,
+		           during_save ? "during save" : "outside save");
+	}
+}
+
+// A clip's route is unipolar, its baseline bipolar. Clearing the route deletes it, so raising it again from that clip
+// recreates it with the baseline's polarity. During a song's write the clip still has its route when the raise is
+// held: the polarity is read when the edit applies, after the clear.
+TEST(TrackLinkTests, ARouteClearedAndRaisedDuringASongSaveTakesItsBaselinesPolarity) {
+	for (bool during_save : {false, true}) {
+		LinkedWorld world;
+		{
+			Output::CreatedRoutePolarity chosen(Polarity::BIPOLAR);
+			CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		}
+		LinkedWorld::setPolarity(world.a.paramManager, kRoute, Polarity::UNIPOLAR);
+		{
+			std::optional<Output::SongWrite> writing;
+			if (during_save) {
+				writing.emplace(&world.song);
+			}
+			std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+			auto* lane = world.stack(memory, world.a, kRoute);
+			lane->paramCollection->setValueFromControl(0, lane);
+			lane = world.stack(memory, world.a, kRoute);
+			lane->paramCollection->setValueFromControl(2 * kStrength, lane);
+		}
+		LONGS_EQUAL(2 * kStrength, world.linkedValue(kRoute));
+		CHECK_TEXT(LinkedWorld::polarity(world.a.paramManager, kRoute) == Polarity::BIPOLAR,
+		           during_save ? "during save" : "outside save");
+	}
+}
+
+// With every baseline slot taken, creating a route fails. Clearing another frees a slot, so trying again succeeds.
+// During a song's write the second try isn't merged into the first, held before the clear, which would fail again.
+TEST(TrackLinkTests, RetryingARouteAfterFreeingASlotDuringASongSaveCreatesIt) {
+	const int32_t replacement = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	for (bool during_save : {false, true}) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		for (int32_t i = 0; world.sound.getPresetPatchCableValues().count < kMaxNumPatchCables; ++i) {
+			CHECK(world.setLinked(otherRoute(i), kStrength) == Error::NONE);
+		}
+		{
+			std::optional<Output::SongWrite> writing;
+			if (during_save) {
+				writing.emplace(&world.song);
+			}
+			// Held during the write, it's refused once applied.
+			CHECK(world.setLinked(replacement, kStrength) == (during_save ? Error::NONE : Error::INSUFFICIENT_RAM));
+			CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+			CHECK(world.setLinked(replacement, 2 * kStrength) == Error::NONE);
+		}
+		parameter_test::displayed_error = Error::NONE;
+		LONGS_EQUAL(0, world.linkedValue(kRoute));
+		LONGS_EQUAL_TEXT(2 * kStrength, world.linkedValue(replacement), during_save ? "during save" : "outside save");
+		CHECK(LinkedWorld::hasRoute(world.a.paramManager, replacement));
+	}
+}
+
+// A ramp running into deleted arranger time, or across it, keeps playing the passage before the cut as it did, and
+// the passage after the cut plays what it played before. Song volume ramps from 0 at tick 0. Ticks 16 to 31 go.
+TEST(TrackLinkTests, DeletingArrangerTimeKeepsARampRunningIntoTheCut) {
+	struct Case {
+		int32_t rampEnd;
+		int32_t rampValue;
+		int32_t stepPos; // A step after the ramp, or 0 for none
+		int32_t stepValue;
+		int32_t nodesAfter;
+	};
+	// Into the cut, ending in it; then also followed by a step past it; and across it with no node in it.
+	for (Case c : {Case{24, 2400, 0, 0, 3}, Case{24, 2400, 40, 3200, 4}, Case{48, 4800, 0, 0, 4}}) {
+		LinkedWorld world;
+		auto& manager = world.song.paramManager;
+		CHECK(manager.setupUnpatched() == Error::NONE);
+		auto* set = manager.getUnpatchedParamSet();
+		set->kind = Kind::UNPATCHED_GLOBAL;
+		auto* owner = &world.song.globalEffectable;
+		CHECK(owner->bindPresetValues(&manager));
+		constexpr auto id = params::UNPATCHED_VOLUME;
+		auto& param = set->params[id];
+		auto* summary = manager.getUnpatchedParamSetSummary();
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		auto* stack =
+		    setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, owner, &world.song, &manager)
+		        ->addParamCollectionSummary(summary);
+		set->getClipValueStorage(id)->setValue(0);
+		CHECK(param.setNodeAtPos(0, 0, false) >= 0);
+		CHECK(param.setNodeAtPos(c.rampEnd, c.rampValue, true) >= 0);
+		if (c.stepPos != 0) {
+			CHECK(param.setNodeAtPos(c.stepPos, c.stepValue, false) >= 0);
+		}
+		set->paramHasAutomationNow(summary, id);
+		constexpr int32_t kLength = 2147483647;
+		std::array<int32_t, 64> before{};
+		for (int32_t pos = 0; pos < 64; ++pos) {
+			before.at(pos) = param.getValueAtPos(pos, kLength);
+		}
+		LONGS_EQUAL(800, before.at(8));
+		set->deleteTime(stack, 16, 16);
+		LONGS_EQUAL(c.nodesAfter, param.nodeCount());
+		for (int32_t pos = 0; pos < 16; ++pos) {
+			LONGS_EQUAL(before.at(pos), param.getValueAtPos(pos, kLength));
+		}
+		for (int32_t pos = 32; pos < 64; ++pos) {
+			LONGS_EQUAL(before.at(pos), param.getValueAtPos(pos - 16, kLength));
+		}
+	}
+}
+
+// A MIDI clip's gold knob doesn't create a CC the clip lacks when Track Link is on, but leaves it to the linked edit,
+// which creates it in every clip once all of them have room. Refused for memory, the edit leaves it in none, rather
+// than in the edited clip only, which would then send and save it.
+TEST(TrackLinkTests, AMidiGoldKnobLeavesACcTheClipLacksToTheLinkedEdit) {
+	Song song;
+	LinkedMidiOwner owner;
+	LinkedOutput output(&owner);
+	output.trackLink = true;
+	LinkedClip a(&output);
+	LinkedClip b(&output);
+	int32_t index = 0;
+	for (LinkedClip* clip : {&a, &b}) {
+		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
+		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
+	}
+	// Clip b's CCs fill its memory, so another needs more.
+	for (int32_t cc : {1, 10, 11, 12, 13, 14, 15, 16}) {
+		CHECK(b.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(cc) != nullptr);
+	}
+	constexpr int32_t cc = 2;
+	currentSong = &song;
+	for (bool room : {false, true}) {
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		auto* three = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &song, &owner, &a, &a.paramManager);
+		auto* summary = a.paramManager.getMIDIParamCollectionSummary();
+		auto* id = three->addParamCollectionAndId(summary->paramCollection, summary, cc);
+		// As MIDIInstrument::getParamFromModEncoder() looks it up for a linked clip.
+		auto* lane = summary->paramCollection->getAutoParamFromId(id, false);
+		CHECK(lane->autoParam == nullptr);
+		CHECK(Output::linkedEditCreatesRoute(lane, false));
+		parameter_test::displayed_error = Error::NONE;
+		if (!room) {
+			parameter_test::failAllocationsAfter(0, 2);
+		}
+		lane->paramCollection->setValueFromControl(kStrength, lane);
+		parameter_test::resetAllocator();
+		CHECK(parameter_test::displayed_error == (room ? Error::NONE : Error::INSUFFICIENT_RAM));
+		parameter_test::displayed_error = Error::NONE;
+		LONGS_EQUAL(room ? kStrength : 0, owner.baselines.at(cc));
+		for (LinkedClip* clip : {&a, &b}) {
+			CHECK_EQUAL(room, clip->paramManager.getMIDIParamCollection()->params.getParamFromCC(cc) != nullptr);
+		}
+	}
+	currentSong = nullptr;
+	actionLogger.deleteAllLogs();
+}
+
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

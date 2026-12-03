@@ -203,6 +203,10 @@ Binding preserves the clip value, and recalculates its offset against the new ow
   the curve. Deleting time keeps a node at the cut, holding the value at its far edge, unless a node starts the
   passage after it. That's so when the cut takes every node, or the last one with earlier ones left: the passage
   after the cut plays what it played before.
+- The passage before the cut plays what it played before too. A ramp running into the cut, or across it, from a
+  node before it ends at a node one tick before the cut, at the value it had reached there, rather than ramping on to
+  the value after the cut, or holding before a step. A cut taking no node inserts one for that; without memory for
+  it, the ramp ends at the cut as before.
 
 ## Persistence
 
@@ -277,10 +281,17 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
   - A control reads the value held for its parameter (`Output::SongWrite::held()`), as if the edit had applied. So
     a relative controller's steps add up, and an absolute one moved away and back ends where it began: read
     against the baseline from before the write, its return would be taken for no change and dropped.
-  - Once the song is written, the edits apply in the order made. A later edit of the same parameter replaces the
-    one held, keeping its place, so a control swept during the write holds one edit. A route's edit which clears
-    it where the one held creates it, or the other way round, is held after the others instead: edits made between
-    the two may count on the slot the first freed or took.
+  - Once the song is written, the edits apply in the order made, so they end as they would have applied at once. A
+    later edit of the same parameter replaces the one held, keeping its place, so a control swept during the write
+    holds one edit. A route's edit is held after the others instead if it clears the route where the one held
+    creates it, or the other way round, or if an edit held since clears a route: the edits made between may count
+    on the slot the first held took or freed, or the later edit on the slot one between freed.
+  - A route an edit creates takes the polarity it would have applied with at once. The edit keeps the edited clip's
+    cables and any polarity chosen, e.g. by the menu, and reads the clip's route when it applies
+    (`Output::CreatedRoutePolarity`): an edit held before it may have deleted or created that route. An edit which
+    replaces one held keeps the polarity the first would have given, since that one created the routes.
+  - A control recalling a route which has an edit held does nothing: that edit creates the route wherever it's
+    lacking once applied, unless it clears it, as it would have done applied at once.
   - Each is recorded for undo. They apply under the save screen, which the action logger otherwise takes no
     parameter action from (`ActionOrigin::HELD_LINKED_EDIT`).
 - An edit of one clip's values still applies at once, as each parameter is written from a copy taken before its
@@ -620,9 +631,9 @@ advances it.
   or taking a `Serializer` or `Deserializer`. Other such code is marked `PLACE_SDRAM_TEXT`.
 - `PLACE_SDRAM_TEXT` must never be used on code that can run while rendering.
 - Edit and undo code is marked so: the undo records and `ActionLogger::revert()`, automation copy and paste, the
-  route keys of song files, Track Link's records and the sound template checks. Code the playback tick can call
-  stays in internal RAM, e.g. `Action::recordParamChangeDefinitely()` while recording, `trimToLength()` and
-  `setValueForRegion()`.
+  route keys of song files, Track Link's records, the sound template checks and the arranger's deletion of time.
+  Code the playback tick can call stays in internal RAM, e.g. `Action::recordParamChangeDefinitely()` while
+  recording, `trimToLength()` and `setValueForRegion()`.
 
 ## Performance compared with main
 
@@ -630,22 +641,25 @@ The whole series, measured against `main` at `b6d9dafcdb`, both Release builds f
 
 - Code size is this commit's. Measure it again, with `task-elfsize.py` against the same `main`, whenever the code
   changes.
-- Heap, CPU, render headroom and voices were measured at `bc5d4ac542`, an earlier head of the series, before review
-  fixes most of which don't change the render path: the edit, undo and save code they changed runs outside
-  rendering. Three later ones do run while a song plays: where a collection's step array is allocated, what a node
-  event reads, and how a patch cable set refreshes the strengths it resolved.
+- Commit ids below are on the review branch (`Refactor-params-for-outputs-v4-review`), which keeps each review's
+  fixes as commits of their own.
+- Heap, CPU, render headroom and voices were measured at an earlier head of the series, with the code of
+  `8780f87f5c`, before review fixes most of which don't change the render path: the edit, undo and save code they
+  changed runs outside rendering. Three later ones do run while a song plays: where a collection's step array is
+  allocated, what a node event reads, and how a patch cable set refreshes the strengths it resolved. The third
+  review's fixes change no code that renders.
 - A reviewer ran the CPU tables again, with separate builds, card images and harness. No run on any firmware had
   an underrun.
-  - At `4705ad65e0`: as saved −2.8% to +1.9% in cycles a frame over the same 19 files, −0.3% on average, with
+  - At `8780f87f5c`: as saved −2.8% to +1.9% in cycles a frame over the same 19 files, −0.3% on average, with
     2,449 → 2,452 culls; the 10 arrangements −5.3% to +1.4%; section launches on 13 songs −3.1% to +0.4%. Each
     song's change as saved was within 1.4 points of the table's, except Bnl Comm-Beta's, below.
-  - With the first review's fixes (`5c9bcf54bf`): as saved −2.7% to +1.2% against `main` over the 18 songs, −0.5%
+  - With the first review's fixes (`960dda3eb9`): as saved −2.7% to +1.2% against `main` over the 18 songs, −0.5%
     on average, each within 0.6% of the head before the fixes; arrangements −4.4% to +1.1%; section launches −3.5%
     to +0.8%.
-  - With the second review's fixes (`8e7a829291`), which change no code that renders: as saved −2.9% to +3.1%,
+  - With the second review's fixes (`a75ef13612`), which change no code that renders: as saved −2.9% to +3.1%,
     −0.4% on average, with 2,452 culls. Each song is within 0.7% of the build before, except Glitchy_2 at +1.9%,
     a song whose two runs on one firmware differ by as much: 7,394 and 7,193 cycles a frame here, 7,169 and 7,319
-    on `main`, 7,304 and 7,438 at `4705ad65e0`.
+    on `main`, 7,304 and 7,438 at `8780f87f5c`.
 
 ### Summary
 
@@ -658,8 +672,8 @@ culls. The other metrics help find the cause of one.
 | Worst-case render time (the costliest 100 ms) | −5.0% to +2.2%, −0.5% on average. The heaviest songs −0.2% to +0.2% |
 | Underruns | None on either firmware |
 | Voice culls | 2,575 on `main`, 2,584 on the branch, over every run. Per song they move with timing, e.g. Wake Up 2 172 → 180, SONG1I 9 → 2 |
-| Code and static data in internal RAM | +38,024 bytes, so the internal heap is 38,016 bytes (2.16%) smaller |
-| Code and static data in SDRAM | +68,960 bytes, and the SDRAM heap 71,448 bytes (0.11%) smaller |
+| Code and static data in internal RAM | +37,360 bytes, so the internal heap is 37,344 bytes (2.12%) smaller |
+| Code and static data in SDRAM | +70,684 bytes, and the SDRAM heap 73,144 bytes (0.11%) smaller |
 | Internal heap a song uses | −35.0 to +14.0 KB over the 18 problem songs and the synth preset shared with them |
 | SDRAM heap a song uses | +2.0 to +170.1 KB, mostly 1 KB of baselines per sound, kit row and audio output |
 
@@ -714,18 +728,18 @@ guest's clock from them, so the codec drains as fast as a heavier render lets it
 
 | Memory | Section | `main` | Branch | Change |
 | --- | --- | ---: | ---: | ---: |
-| Internal RAM | text | 617,992 | 654,384 | +36,392 |
+| Internal RAM | text | 617,992 | 653,720 | +35,728 |
 | | rodata | 333,268 | 334,836 | +1,568 |
 | | data | 10,528 | 10,528 | 0 |
 | | bss | 214,664 | 214,728 | +64 |
-| | **total** | 1,176,452 | 1,214,476 | **+38,024** |
-| SDRAM | text | 704,520 | 772,152 | +67,632 |
-| | rodata | 144,748 | 145,684 | +936 |
+| | **total** | 1,176,452 | 1,213,812 | **+37,360** |
+| SDRAM | text | 704,520 | 773,876 | +69,356 |
+| | rodata | 144,756 | 145,692 | +936 |
 | | data | 48,436 | 48,484 | +48 |
 | | bss | 164,908 | 165,252 | +344 |
-| | **total** | 1,062,612 | 1,131,572 | **+68,960** |
-| Heap | internal | 1,759,628 | 1,721,612 | −38,016 (−2.16%) |
-| | external | 65,994,260 | 65,922,812 | −71,448 (−0.11%) |
+| | **total** | 1,062,620 | 1,133,304 | **+70,684** |
+| Heap | internal | 1,759,628 | 1,722,284 | −37,344 (−2.12%) |
+| | external | 65,994,260 | 65,921,116 | −73,144 (−0.11%) |
 
 #### Reading the PR's size table
 
@@ -742,15 +756,15 @@ The PR's check prints the same table. Each row:
 
 - **Code is memory.** The firmware runs from RAM: the whole image is copied into internal RAM and SDRAM at boot. Every
   byte the image grows comes out of the heap in the same memory.
-- **Internal:** the image grows 38,024 bytes and the heap shrinks 38,016. The 8 bytes are alignment.
-- **External:** the image grows 68,960 bytes and the heap shrinks 71,448. The C++ unwind tables (`.exceptions`, in
-  SDRAM), which the table doesn't list, grow 2,488 bytes.
+- **Internal:** the image grows 37,360 bytes and the heap shrinks 37,344. The 16 bytes are alignment.
+- **External:** the image grows 70,684 bytes and the heap shrinks 73,144. The C++ unwind tables (`.exceptions`, in
+  SDRAM), which the table doesn't list, grow 2,456 bytes; the other 4 are alignment.
 - **What else moves SDRAM rodata.** The image holds its version string, which ends in `-dirty` when the tree has
   uncommitted changes, and one source file's path, from a log call in `time_stretcher.cpp`. So two builds of one
   commit differ by 8 bytes with the first, and by up to a few tens with the length of the folder they were built
-  in. Both columns here are builds of committed trees, in folders whose paths differ by two characters.
-- **And internal text.** The branch column is the build of `8e7a829291`. A commit with the same sources and another
-  id built 16 bytes more internal code, with functions at other addresses: the build's layout depends on the
+  in. Both columns here are builds of committed trees, in folders whose paths are the same length.
+- **And internal text.** The branch column is a build of this commit's code, at the commit id it had before the
+  documents last changed. A commit with the same sources and another id built 16 bytes more internal code, with functions at other addresses: the build's layout depends on the
   commit's id, which is in the version string. So a later commit which changes no code can still move this table
   by a few bytes.
 - **Earlier heads.** The PR's table, from an earlier head (`c1099f3`), showed internal +46,630 and external +51,904.
@@ -762,26 +776,26 @@ The PR's check prints the same table. Each row:
 Each symbol's size in both ELFs, grouped by what it belongs to. Totals are the symbols' sizes, which leave out
 padding between them.
 
-The table is from the head before the review fixes (`4705ad65e0`: internal +37,084, SDRAM +68,512). Those fixes
-add 940 bytes of internal code and 448 of SDRAM code, under "Automation curves and playback", "Parameter
-collections and patching" and "Track Link". Most of the internal code is playback's node events writing a curve's
-value without reading its baseline (526), node storage reserved in one allocation while a file is read (340), and
-a clone allocating the ramp steps its automation needs (118); the arranger's cut of time is 312 bytes smaller. The
-SDRAM code is mostly a control's read of an edit held while a song is written, and giving back node storage a
-file didn't need.
+The table is this commit's code. Against the head before the review fixes (`8780f87f5c`: internal +37,173, SDRAM
++68,196), the review fixes add 270 bytes of internal code and 2,148 of SDRAM code. Under "Automation curves and
+playback", 924 internal bytes: playback's node events writing a curve's value without reading its baseline, node
+storage reserved in one allocation while a file is read, and a clone allocating the ramp steps its automation needs.
+"Parameter collections and patching" keeps 750 internal bytes fewer, as the arranger's deletion of time, 1,018
+bytes, now runs from SDRAM. The SDRAM code is mostly that, the edits held while a song is written and the polarity
+they give the routes they create, and giving back node storage a file didn't need.
 
 | Part of the change | Internal RAM | SDRAM | Where it grew |
 | --- | ---: | ---: | --- |
-| Automation curves and playback | +13,426 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
-| Parameter collections and patching | +13,321 | +2,032 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation |
-| Sounds, clips and songs | +6,664 | +1,430 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode |
-| Preset baselines and file formats | +1,612 | +27,612 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
-| Undo records | −1,044 | +7,260 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
-| Track Link | +294 | +15,102 | Linked edits, their undo records and reservations |
+| Automation curves and playback | +14,350 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
+| Parameter collections and patching | +12,571 | +3,074 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation. Deleting arranger time runs from SDRAM |
+| Sounds, clips and songs | +6,686 | +1,422 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode |
+| Preset baselines and file formats | +1,612 | +27,688 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
+| Undo records | −980 | +7,284 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
+| Track Link | +304 | +16,116 | Linked edits, their undo records and reservations, and the edits held while a song is written |
 | Reset Param Values | +316 | +4,602 | The reset, its records and its menu |
 | Controls, menus and views | +284 | +2,474 | Menus and views reading and writing the layer a control edits |
 | Other | +2,300 | +746 | Switch tables and static initialisers |
-| **Total** | **+37,173** | **+68,196** | |
+| **Total** | **+37,443** | **+70,344** | |
 
 ### Memory
 
@@ -864,6 +878,7 @@ and at its most while playing as saved, `main` → branch.
 | Change | Saves | Where |
 | --- | --- | --- |
 | Edit, undo and file code marked `PLACE_SDRAM_TEXT` (see [Code placement](#code-placement)) | About 10 KB of internal code, moved to SDRAM | The static image |
+| Deleting arranger time (`ParamSet::deleteTime()`, with `AutoParam::deleteTime()` inlined) marked `PLACE_SDRAM_TEXT` | 1,018 bytes of internal code, 440 on `main`, moved to SDRAM. Only the arranger's delete and its undo call it | The static image |
 | A standalone unpatched set's resolved values in a block of their own | 768 B of internal heap per audio clip, kit clip and song: 1 KB + 256 B rather than 2 KB. 29.4 KB on the audio-heavy Bnl song | The heap |
 
 Investigated, not changed:
@@ -1094,7 +1109,9 @@ its values move with the shared baseline.
   zero baseline until then, moves with the edit.
 - Setting an unchanged shared value still creates the route or CC in clips which lack it.
 - A sound template, gold knob or learned MIDI knob leaves a route the edited clip lacks to the linked edit, which
-  creates it in every clip once all of them have room.
+  creates it in every clip once all of them have room. So does a MIDI clip's gold knob a CC it lacks: other lookups
+  of a CC create it in the clip, but one created ahead of a linked edit refused for memory would stay in that clip
+  only.
 - A route a clip creates on its own, e.g. for an automation lane, follows the shared strength.
 - A learned MIDI knob sent its current position recalls a route's full shared strength in every clip lacking it,
   whichever clip receives it. The routes it recreates take the polarity of the receiving clip's route.
@@ -1230,7 +1247,8 @@ A route an action deletes before creating others is one of these:
 - Feedback after an edit, from MIDI Follow, the gold knobs, the automation editor or a Sound Editor menu, reports the
   value the controller follows, which the parameter has, so a linked edit which failed, e.g. without a cable slot in
   another clip, doesn't move the controller, and a menu edit during playback doesn't send the clip value only for the
-  next feedback to send the value playing.
+  next feedback to send the value playing. The patch cable strength menu reads the strength back after a linked
+  edit, so a refused one shows, and the next turn starts from, the strength kept.
 
 #### Other controls
 

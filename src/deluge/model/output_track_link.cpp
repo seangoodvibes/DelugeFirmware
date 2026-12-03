@@ -476,11 +476,11 @@ private:
 	}
 };
 
-// The undo record of a linked edit, joining one already in the open action. A new one notes, before the edit,
-// where its route is.
 // Whether the edits held while a song was written are being applied (Output::SongWrite, below).
 bool applyingHeldEdits();
 
+// The undo record of a linked edit, joining one already in the open action. A new one notes, before the edit,
+// where its route is.
 PLACE_SDRAM_TEXT PresetParamChange* recordPresetChange(Output* output, Song* song, ModControllable* owner, Kind kind,
                                                        int32_t id, int32_t previous) {
 	// The action logger refuses most actions from a UI which isn't the root. Held edits apply under the save screen.
@@ -612,6 +612,7 @@ PLACE_SDRAM_TEXT void setRoutePolarity(PatchCableSet* cables, int32_t id, Polari
 // within a kit, and the owner's backed-up managers, which a restored kit row or instrument uses. Materialize missing
 // dynamic parameters there before the shared value changes. New entries inherit the old baseline with no local
 // adjustment.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, ModControllable* owner, Kind kind,
                                                   int32_t id, int32_t baseline, bool materialize) {
 	if (kind == Kind::MIDI && materialize) {
@@ -677,9 +678,35 @@ PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, Mo
 }
 } // namespace
 
+PLACE_SDRAM_TEXT std::optional<Polarity> Output::CreatedRoutePolarity::current() {
+	for (CreatedRoutePolarity* scope = active_scope; scope != nullptr; scope = scope->outer_) {
+		if (scope->edited_ == nullptr) {
+			return scope->chosen_;
+		}
+		if (std::optional<Polarity> polarity = scope->edited_->routePolarity(scope->id_)) {
+			return polarity;
+		}
+	}
+	return std::nullopt;
+}
+
+PLACE_SDRAM_TEXT std::optional<Polarity> Output::CreatedRoutePolarity::chosen() {
+	for (CreatedRoutePolarity* scope = active_scope; scope != nullptr; scope = scope->outer_) {
+		if (scope->edited_ == nullptr) {
+			return scope->chosen_;
+		}
+	}
+	return std::nullopt;
+}
+
+PLACE_SDRAM_TEXT PatchCableSet* Output::CreatedRoutePolarity::edited() {
+	return active_scope != nullptr ? active_scope->edited_ : nullptr;
+}
+
 PLACE_SDRAM_TEXT bool Output::linkedEditCreatesRoute(ModelStackWithParamId const* modelStack, bool region) {
 	auto* collection = modelStack->paramCollection;
-	return !region && collection != nullptr && collection->getParamKind() == Kind::PATCH_CABLE
+	return !region && collection != nullptr
+	       && (collection->getParamKind() == Kind::PATCH_CABLE || collection->getParamKind() == Kind::MIDI)
 	       && collection->getClipValueStorage(modelStack->paramId) == nullptr
 	       && ParamCollection::getLinkedOutput(modelStack) != nullptr;
 }
@@ -691,16 +718,17 @@ PLACE_SDRAM_TEXT Error Output::recallLinkedRoute(ModelStackWithParamId const* mo
 		return Error::NONE;
 	}
 	auto* owner = static_cast<ModControllableAudio*>(modelStack->modControllable);
+	// While a song is written, an edit of the route waiting for the write is what the control recalls. That edit
+	// creates the route wherever it's lacking, unless it clears it, as it would have had it applied.
+	if (SongWrite::writing() && SongWrite::held(output, owner, Kind::PATCH_CABLE, modelStack->paramId).has_value()) {
+		return Error::NONE;
+	}
 	int32_t value = *owner->getPresetPatchCableValues().find(modelStack->paramId);
 	if (value == 0 || !anyLacks(output, modelStack->song, owner, Kind::PATCH_CABLE, modelStack->paramId)) {
 		return Error::NONE;
 	}
 	// As any linked edit of a route the edited clip has, the routes it recreates take that route's polarity.
-	std::optional<CreatedRoutePolarity> polarity;
-	std::optional<Polarity> edited = static_cast<PatchCableSet*>(collection)->routePolarity(modelStack->paramId);
-	if (edited.has_value()) {
-		polarity.emplace(*edited);
-	}
+	CreatedRoutePolarity polarity(static_cast<PatchCableSet*>(collection), modelStack->paramId);
 	return output->setPresetParameter(modelStack->song, owner, Kind::PATCH_CABLE, modelStack->paramId, value);
 }
 
@@ -781,7 +809,10 @@ struct HeldEdit {
 	Kind kind{};
 	int32_t id{};
 	int32_t value{};
-	std::optional<Polarity> polarity;
+	// The polarity a route the edit creates takes, as it was given when the edit was made: chosen, or from the edited
+	// clip's cables, read when the edit applies (Output::CreatedRoutePolarity).
+	std::optional<Polarity> chosen;
+	PatchCableSet* edited{};
 };
 constexpr int32_t kMaxHeldEdits = 64;
 HeldEdit* held_edits = nullptr;
@@ -806,9 +837,25 @@ PLACE_SDRAM_TEXT Output::SongWrite::~SongWrite() {
 	// The save screen is still the current UI, which the action logger would otherwise refuse the edits' undo
 	// records from, leaving them applied and not undoable. It's told they're held edits (applyingHeldEdits()).
 	for (const HeldEdit& edit : std::span(held_edits, num_held_edits)) {
-		std::optional<CreatedRoutePolarity> polarity;
-		if (edit.polarity.has_value()) {
-			polarity.emplace(*edit.polarity);
+		std::optional<CreatedRoutePolarity> chosen;
+		if (edit.chosen.has_value()) {
+			chosen.emplace(*edit.chosen);
+		}
+		// The edited clip's cables, if still the output's: no edit since deletes a clip, but they're only read once
+		// found.
+		bool found = false;
+		if (edit.edited != nullptr) {
+			static_cast<void>(visitOutputParameters(
+			    edit.output, song, edit.owner, Kind::PATCH_CABLE, edit.id,
+			    [&](ModelStackWithParamId* stack, Clip*) {
+				    found = found || stack->paramCollection == edit.edited;
+				    return Error::NONE;
+			    },
+			    true));
+		}
+		std::optional<CreatedRoutePolarity> edited;
+		if (found) {
+			edited.emplace(edit.edited, edit.id);
 		}
 		Error error = edit.output->setPresetParameter(song, edit.owner, edit.kind, edit.id, edit.value);
 		if (error != Error::NONE) {
@@ -835,23 +882,22 @@ PLACE_SDRAM_TEXT std::optional<int32_t> Output::SongWrite::held(Output const* ou
 
 PLACE_SDRAM_TEXT bool Output::SongWrite::hold(Output* output, ModControllable* owner, Kind kind, int32_t id,
                                               int32_t value) {
-	std::optional<Polarity> polarity = CreatedRoutePolarity::current();
 	// A later edit of the same parameter replaces the latest one held, keeping its place, so a control swept during
-	// the write holds one edit. The exception is a route's edit which clears it where the one held creates it, or
-	// the other way round: the edits made between the two may count on the slot the first freed or took, so it's
-	// held after them, in the order made.
+	// the write holds one edit. The edit replaced still decides the polarity of routes they create, as it applies
+	// first. A route's edit is held after the edits made since the one held, in the order made, if it clears the
+	// route where that one doesn't, or the other way round, or if one of them clears a route: it may count on the
+	// slot that freed, or the edits between may count on the slot the first held took or freed.
+	bool cleared_since = false;
 	for (int32_t i = num_held_edits - 1; i >= 0; --i) {
 		HeldEdit& edit = held_edits[i];
 		if (edit.output == output && edit.owner == owner && edit.kind == kind && edit.id == id) {
-			if (kind == Kind::PATCH_CABLE && (edit.value == 0) != (value == 0)) {
+			if (kind == Kind::PATCH_CABLE && (cleared_since || (edit.value == 0) != (value == 0))) {
 				break;
 			}
 			edit.value = value;
-			if (polarity.has_value()) {
-				edit.polarity = polarity;
-			}
 			return true;
 		}
+		cleared_since = cleared_since || (edit.kind == Kind::PATCH_CABLE && edit.value == 0);
 	}
 	if (held_edits == nullptr) {
 		held_edits =
@@ -863,8 +909,13 @@ PLACE_SDRAM_TEXT bool Output::SongWrite::hold(Output* output, ModControllable* o
 	if (num_held_edits == kMaxHeldEdits) {
 		return false;
 	}
-	held_edits[num_held_edits++] = {
-	    .output = output, .owner = owner, .kind = kind, .id = id, .value = value, .polarity = polarity};
+	held_edits[num_held_edits++] = {.output = output,
+	                                .owner = owner,
+	                                .kind = kind,
+	                                .id = id,
+	                                .value = value,
+	                                .chosen = CreatedRoutePolarity::chosen(),
+	                                .edited = kind == Kind::PATCH_CABLE ? CreatedRoutePolarity::edited() : nullptr};
 	return true;
 }
 
