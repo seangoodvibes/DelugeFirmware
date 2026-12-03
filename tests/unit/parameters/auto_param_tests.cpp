@@ -1,5 +1,6 @@
 #include "CppUTest/TestHarness.h"
 #include "mocks/attribute_io.h"
+#include "mocks/memory.h"
 #include "modulation/automation/auto_param.h"
 #include "modulation/automation/auto_param_data.h"
 #include "modulation/params/param_node.h"
@@ -623,6 +624,26 @@ TEST(AutoParamTests, LayeredStringUsesNarrowValuesUnlessTheyOverflow) {
 	MemorySerializer wide;
 	param.writeLayeredToFile(wide);
 	STRCMP_EQUAL("1:w0000000080000000800000100000000A", wide.bytes.c_str());
+}
+
+// A curve's nodes are read into room reserved for all the string still holds, as the legacy reader does, rather than
+// growing the curve as each is read.
+TEST(AutoParamTests, LayeredStringReservesRoomForItsNodesAtOnce) {
+	constexpr int32_t kNodes = 200;
+	for (int32_t i = 0; i < kNodes; ++i) {
+		CHECK(param.setNodeAtPos(i, 135 + i, (i % 2) != 0) >= 0);
+	}
+	MemorySerializer written;
+	param.writeLayeredToFile(written);
+	param.deleteAutomationBasicForSetup();
+	MemoryDeserializer reader;
+	reader.bytes = written.bytes;
+	const size_t before = parameter_test::allocationAttempts();
+	CHECK(param.readLayeredFromFile(reader, kNodes) == Error::NONE);
+	// The curve and its nodes.
+	LONGS_EQUAL(2, parameter_test::allocationAttempts() - before);
+	LONGS_EQUAL(kNodes, param.editNodes().getNumElements());
+	LONGS_EQUAL(135 + kNodes - 1, param.getValueAtPos(kNodes - 1, kNodes));
 }
 
 TEST(AutoParamTests, LayeredStringDropsNodesPastTheReadLimit) {

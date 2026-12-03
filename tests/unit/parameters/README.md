@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-307 parameter tests, in the binaries described below.
+308 parameter tests, in the binaries described below.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
 automation relative to the clip value), how those layers are stored, edited, saved, loaded and rendered, and
@@ -337,6 +337,7 @@ offsets; nodes past the read limit or beyond node storage being kept; a malforme
 | `LayeredStringRoundTripsSaturatedCurveAndScalar` | AutoParamTests | Layered string round trips saturated curve and scalar. |
 | `LayeredStringUsesNarrowValuesUnlessTheyOverflow` | AutoParamTests | Layered string uses narrow values unless they overflow. |
 | `LayeredStringDropsNodesPastTheReadLimit` | AutoParamTests | Layered string drops nodes past the read limit. |
+| `LayeredStringReservesRoomForItsNodesAtOnce` | AutoParamTests | A curve's nodes are read into room reserved for all the string still holds, as the legacy reader does: two allocations for 200 nodes, the curve and its nodes, where growing it node by node made 14. |
 | `LayeredStringReadsNoNodesWhenAutomationIsNotRead` | AutoParamTests | Layered string reads no nodes when automation is not read. |
 | `LayeredStringsReadHexDigitsInEitherCase` | AutoParamTests | The layered string's hex digits read in either case, as the format allows, and a character which isn't one is corrupt, leaving the parameter as it was, rather than read as some other value. |
 | `MalformedLayeredStringDoesNotChangeLoadedValue` | AutoParamTests | Malformed layered string does not change loaded value. |

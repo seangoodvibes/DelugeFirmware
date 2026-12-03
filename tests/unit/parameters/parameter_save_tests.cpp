@@ -409,7 +409,8 @@ TEST(ParameterSaveTests, LayeredStringReportsNodesItCouldNotHold) {
 	ClipParamValue loaded_clip;
 	AutoParam loaded;
 	loaded.bindClipValue(&loaded_clip);
-	parameter_test::failAllocationAfter(0);
+	// Neither reserving room for the nodes nor inserting the first finds memory.
+	parameter_test::failAllocationsAfter(0, 2);
 	MemoryDeserializer reader;
 	reader.bytes = written.bytes;
 	CHECK(loaded.readLayeredFromFile(reader, 32) == Error::INSUFFICIENT_RAM);
