@@ -86,6 +86,9 @@ public:
 	bool cloneFrom(LazyParamNodeVector const* other);
 	/// Call after this object was memcpy'd from another one, to give it its own copy of the nodes.
 	Error beenCloned();
+	/// Gives back room reserved for nodes which never arrived (ensureEnoughSpaceAllocated()), by moving the nodes to
+	/// memory of their own size. Without memory for that, they stay where they are.
+	void releaseUnusedSpace();
 	void swapStateWith(LazyParamNodeVector* other) {
 		// Store any held ramps before the curves change owner.
 		static_cast<void>(get());

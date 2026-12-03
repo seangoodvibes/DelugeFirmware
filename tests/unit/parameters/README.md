@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-309 parameter tests, in the binaries described below.
+311 parameter tests, in the binaries described below.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
 automation relative to the clip value), how those layers are stored, edited, saved, loaded and rendered, and
@@ -76,6 +76,7 @@ fail with its fix removed.
 | A live input making every collection resolve its values again | Continuous pitch bend or a learned CC made every playing track resolve all its parameters on its next render | `ALiveInputUpdatesOnlyItsOwnResolvedValue`<br>`ALiveInputToARouteUpdatesOnlyItsOwnResolvedStrength` |
 | A linked edit binding clips which were bound | Each knob detent or incoming CC with Track Link on bound every clip of the track again, walking all its parameters and routes | `ALinkedEditOfAFixedParameterBindsNoBoundClip` |
 | A deleted route's slot reading a baseline it no longer has | The slot a deleted route left past the set's cables kept a pointer to its baseline, which resolving the set's strengths read, including after its output freed it | `ADeletedRoutesSlotLetsGoOfItsBaseline` |
+| A loaded curve keeping room it doesn't use | A curve of wide offsets kept half as much memory again as its nodes, and one read up to a limit the room of every node in the file | `LayeredStringOfWideOffsetsKeepsOnlyItsNodes`<br>`LayeredStringCutShortKeepsOnlyTheNodesItRead` |
 | Playback reading baselines | A playing curve read its clip value, and through it the baseline in SDRAM, at every node and change of play position | `ANodeEventLeavesTheBaselineUnread` |
 | Allocating while rendering | A collection's first tick to hold a ramp, which runs inside the render, allocated its step array | `AHeldRampFollowsTheCurveThroughEditsWithoutAllocating`<br>`ACloneOfAnAutomatedSetTicksWithoutAllocating` |
 | Recording automation making every collection resolve its values again | Each node a recorded knob turn or MPE gesture inserted or deleted made every playing track resolve all its parameters on its next render | `RecordingAutomationLeavesOtherCollectionsResolved` |
@@ -339,6 +340,8 @@ offsets; nodes past the read limit or beyond node storage being kept; a malforme
 | `LayeredStringUsesNarrowValuesUnlessTheyOverflow` | AutoParamTests | Layered string uses narrow values unless they overflow. |
 | `LayeredStringDropsNodesPastTheReadLimit` | AutoParamTests | Layered string drops nodes past the read limit. |
 | `LayeredStringReservesRoomForItsNodesAtOnce` | AutoParamTests | A curve's nodes are read into room reserved for all the string still holds, as the legacy reader does: two allocations for 200 nodes, the curve and its nodes, where growing it node by node made 14. |
+| `LayeredStringOfWideOffsetsKeepsOnlyItsNodes` | AutoParamTests | That room is for a node's shortest encoding. A curve of wide offsets, 25 characters a node, has fewer nodes and gives the rest back, where it kept 3,756 bytes for 2,400 bytes of nodes. |
+| `LayeredStringCutShortKeepsOnlyTheNodesItRead` | AutoParamTests | A curve read up to a limit gives back the room reserved for the nodes past it, where one node kept the room of 200. |
 | `LayeredStringReadsNoNodesWhenAutomationIsNotRead` | AutoParamTests | Layered string reads no nodes when automation is not read. |
 | `LayeredStringsReadHexDigitsInEitherCase` | AutoParamTests | The layered string's hex digits read in either case, as the format allows, and a character which isn't one is corrupt, leaving the parameter as it was, rather than read as some other value. |
 | `MalformedLayeredStringDoesNotChangeLoadedValue` | AutoParamTests | Malformed layered string does not change loaded value. |

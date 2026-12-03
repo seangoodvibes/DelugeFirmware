@@ -164,6 +164,19 @@ bool LazyParamNodeVector::ensureEnoughSpaceAllocated(int32_t numAdditionalElemen
 	return success;
 }
 
+void LazyParamNodeVector::releaseUnusedSpace() {
+	ParamNodeVector* vector = get();
+	if (vector == nullptr || vector->getNumElements() == 0) {
+		return;
+	}
+	// The array only shortens its memory as elements are deleted, and never in internal RAM, where this is likely
+	// to be. A copy takes exactly what its elements need; the reserved block goes with the copy's old state.
+	ParamNodeVector compact;
+	if (compact.cloneFrom(vector)) {
+		vector->swapStateWith(&compact);
+	}
+}
+
 void LazyParamNodeVector::deleteAtIndex(int32_t i, int32_t numToDelete, bool mayShortenMemoryAfter) {
 	if (get() == nullptr) {
 		return;

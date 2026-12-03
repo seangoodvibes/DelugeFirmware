@@ -1,4 +1,5 @@
 #include "CppUTest/TestHarness.h"
+#include "memory/general_memory_allocator.h"
 #include "mocks/attribute_io.h"
 #include "mocks/memory.h"
 #include "modulation/automation/auto_param.h"
@@ -644,6 +645,46 @@ TEST(AutoParamTests, LayeredStringReservesRoomForItsNodesAtOnce) {
 	LONGS_EQUAL(2, parameter_test::allocationAttempts() - before);
 	LONGS_EQUAL(kNodes, param.editNodes().getNumElements());
 	LONGS_EQUAL(135 + kNodes - 1, param.getValueAtPos(kNodes - 1, kNodes));
+}
+
+// The room reserved is for the shortest encoding of a node. A curve of wide offsets, 25 characters a node, has fewer
+// nodes than that, and gives the rest back: it would otherwise keep half as much again as its nodes use.
+TEST(AutoParamTests, LayeredStringOfWideOffsetsKeepsOnlyItsNodes) {
+	constexpr int32_t kNodes = 200;
+	clip.setValue(INT32_MAX);
+	for (int32_t i = 0; i < kNodes; ++i) {
+		CHECK(param.setNodeAtPos(i, INT32_MIN + i, false) >= 0);
+	}
+	MemorySerializer written;
+	param.writeLayeredToFile(written);
+	LONGS_EQUAL(10 + 25 * kNodes, written.bytes.size());
+	MemoryDeserializer reader;
+	reader.bytes = written.bytes;
+	CHECK(param.readLayeredFromFile(reader, kNodes) == Error::NONE);
+	LONGS_EQUAL(kNodes, param.nodeCount());
+	LONGS_EQUAL(INT32_MIN + kNodes - 1, param.getValueAtPos(kNodes - 1, kNodes));
+	// Growth keeps a few spare nodes; the reservation was for 113 more.
+	const auto bytes = GeneralMemoryAllocator::get().getAllocatedSize(param.editNodes().getElement(0));
+	CHECK_TEXT(bytes <= (kNodes + 16) * sizeof(ParamNode),
+	           StringFromFormat("%d nodes keep %u bytes", kNodes, static_cast<unsigned>(bytes)).asCharString());
+}
+
+// A curve read up to a limit gives back the room reserved for the nodes past it.
+TEST(AutoParamTests, LayeredStringCutShortKeepsOnlyTheNodesItRead) {
+	constexpr int32_t kNodes = 200;
+	for (int32_t i = 0; i < kNodes; ++i) {
+		CHECK(param.setNodeAtPos(i, i + 100, false) >= 0);
+	}
+	MemorySerializer written;
+	param.writeLayeredToFile(written);
+	MemoryDeserializer reader;
+	reader.bytes = written.bytes;
+	CHECK(param.readLayeredFromFile(reader, 1) == Error::NONE);
+	LONGS_EQUAL(1, param.nodeCount());
+	LONGS_EQUAL(100, param.getValueAtPos(0, 1));
+	const auto bytes = GeneralMemoryAllocator::get().getAllocatedSize(param.editNodes().getElement(0));
+	CHECK_TEXT(bytes <= 16 * sizeof(ParamNode),
+	           StringFromFormat("One node keeps %u bytes", static_cast<unsigned>(bytes)).asCharString());
 }
 
 TEST(AutoParamTests, LayeredStringDropsNodesPastTheReadLimit) {

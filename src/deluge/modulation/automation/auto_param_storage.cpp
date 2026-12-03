@@ -313,7 +313,8 @@ Error AutoParamData::readLayeredFromFile(Deserializer& reader, int32_t readAutom
 	int32_t prev_pos = -1;
 	// How many more nodes there's room reserved for. A node is 16 characters, or 25 with a wide offset, so the
 	// characters left before the end of the cluster bound the nodes it still holds. Reserving room for them at once,
-	// as the legacy reader does, saves growing the curve as each is read.
+	// as the legacy reader does, saves growing the curve as each is read. It's more than the curve needs if its
+	// offsets are wide or the read stops at readAutomationUpToPos, so what's left over is given back below.
 	int32_t reserved = 0;
 	while (readAutomationUpToPos != 0) {
 		if (reserved <= 0) {
@@ -364,6 +365,11 @@ Error AutoParamData::readLayeredFromFile(Deserializer& reader, int32_t readAutom
 	}
 	// Playback sets the value from the curve wherever it starts; until then, use the loop's start.
 	if (isAutomated()) {
+		// Normal growth keeps a few spare nodes too, so a few left over aren't worth a copy.
+		constexpr int32_t kSpareNodesKept = 8;
+		if (reserved > kSpareNodesKept) {
+			nodes.releaseUnusedSpace();
+		}
 		setCurveValue(getOffsetAtPos(0, readAutomationUpToPos));
 	}
 	else {
