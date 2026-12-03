@@ -577,10 +577,11 @@ the automation summary.
 - Building with `PARAMETER_RESOLVED_VERIFY` defined checks every resolved read against the layers, and counts
   reads, mismatches, version changes and resolutions in global variables for emulator inspection. A read of a
   parameter whose ramp its collection holds is counted (`parameterVerifyHeldReads`) and left alone, as resolving it
-  would store the ramp back into its curve: each tick checks a held ramp against its curve instead. The host tests
+  would store the ramp back into its curve: each tick checks a held ramp against its curve instead, for the slots
+  it's held in, the step it advances by and the value it advanced from. The host tests
   built this way (`-DPARAMETER_TESTS_RESOLVED_VERIFY=ON`) fail if any read mismatched. On the emulator, a firmware
   built this way played 8 of the problem songs as saved, 2 while a knob turn was recorded and 2 with Track Link
-  edits: 143 million reads were checked and held ramps ticked 131 thousand times, with no mismatch.
+  edits: 143 million reads were checked and held ramps ticked 130 thousand times, with no mismatch.
 
 ### Held ramps
 
@@ -629,16 +630,22 @@ The whole series, measured against `main` at `b6d9dafcdb`, both Release builds f
 
 - Code size is this commit's. Measure it again, with `task-elfsize.py` against the same `main`, whenever the code
   changes.
-- Heap, CPU, render headroom and voices were measured on an earlier build of the series, before review fixes which
-  don't change the render path: the edit, undo and save code they changed runs outside rendering. The last review
-  fixes do touch playback: where a collection's step array is allocated, and what a node event reads.
+- Heap, CPU, render headroom and voices were measured at `bc5d4ac542`, an earlier head of the series, before review
+  fixes most of which don't change the render path: the edit, undo and save code they changed runs outside
+  rendering. Three later ones do run while a song plays: where a collection's step array is allocated, what a node
+  event reads, and how a patch cable set refreshes the strengths it resolved.
 - A reviewer ran the CPU tables again, with separate builds, card images and harness. No run on any firmware had
   an underrun.
   - At `4705ad65e0`: as saved −2.8% to +1.9% in cycles a frame over the same 19 files, −0.3% on average, with
     2,449 → 2,452 culls; the 10 arrangements −5.3% to +1.4%; section launches on 13 songs −3.1% to +0.4%. Each
     song's change as saved was within 1.4 points of the table's, except Bnl Comm-Beta's, below.
-  - With the last review fixes: as saved −2.7% to +1.2% against `main` over the 18 songs, −0.5% on average, each
-    within 0.6% of the head before the fixes; arrangements −4.4% to +1.1%; section launches −3.5% to +0.8%.
+  - With the first review's fixes (`5c9bcf54bf`): as saved −2.7% to +1.2% against `main` over the 18 songs, −0.5%
+    on average, each within 0.6% of the head before the fixes; arrangements −4.4% to +1.1%; section launches −3.5%
+    to +0.8%.
+  - With the second review's fixes (`8e7a829291`), which change no code that renders: as saved −2.7% to +3.2%,
+    −0.4% on average, with 2,439 culls. Each song is within 0.7% of the build before, except Glitchy_2 at +2.0%,
+    a song whose two runs on one firmware differ by as much: 7,402 and 7,422 cycles a frame here, 7,169 and 7,319
+    on `main`, 7,304 and 7,438 at `4705ad65e0`.
 
 ### Summary
 
@@ -651,8 +658,8 @@ culls. The other metrics help find the cause of one.
 | Worst-case render time (the costliest 100 ms) | −5.0% to +2.2%, −0.5% on average. The heaviest songs −0.2% to +0.2% |
 | Underruns | None on either firmware |
 | Voice culls | 2,575 on `main`, 2,584 on the branch, over every run. Per song they move with timing, e.g. Wake Up 2 172 → 180, SONG1I 9 → 2 |
-| Code and static data in internal RAM | +38,246 bytes, so the internal heap is 38,240 bytes (2.17%) smaller |
-| Code and static data in SDRAM | +68,536 bytes, and the SDRAM heap 70,968 bytes (0.11%) smaller |
+| Code and static data in internal RAM | +38,040 bytes, so the internal heap is 38,016 bytes (2.16%) smaller |
+| Code and static data in SDRAM | +68,960 bytes, and the SDRAM heap 71,448 bytes (0.11%) smaller |
 | Internal heap a song uses | −35.0 to +14.0 KB over the 18 problem songs and the synth preset shared with them |
 | SDRAM heap a song uses | +2.0 to +170.1 KB, mostly 1 KB of baselines per sound, kit row and audio output |
 
@@ -707,18 +714,18 @@ guest's clock from them, so the codec drains as fast as a heavier render lets it
 
 | Memory | Section | `main` | Branch | Change |
 | --- | --- | ---: | ---: | ---: |
-| Internal RAM | text | 617,992 | 654,606 | +36,614 |
+| Internal RAM | text | 617,992 | 654,400 | +36,408 |
 | | rodata | 333,268 | 334,836 | +1,568 |
 | | data | 10,528 | 10,528 | 0 |
 | | bss | 214,664 | 214,728 | +64 |
-| | **total** | 1,176,452 | 1,214,698 | **+38,246** |
-| SDRAM | text | 704,520 | 771,728 | +67,208 |
+| | **total** | 1,176,452 | 1,214,492 | **+38,040** |
+| SDRAM | text | 704,520 | 772,152 | +67,632 |
 | | rodata | 144,748 | 145,684 | +936 |
 | | data | 48,436 | 48,484 | +48 |
 | | bss | 164,908 | 165,252 | +344 |
-| | **total** | 1,062,612 | 1,131,148 | **+68,536** |
-| Heap | internal | 1,759,628 | 1,721,388 | −38,240 (−2.17%) |
-| | external | 65,994,260 | 65,923,292 | −70,968 (−0.11%) |
+| | **total** | 1,062,612 | 1,131,572 | **+68,960** |
+| Heap | internal | 1,759,628 | 1,721,612 | −38,016 (−2.16%) |
+| | external | 65,994,260 | 65,922,812 | −71,448 (−0.11%) |
 
 #### Reading the PR's size table
 
@@ -735,11 +742,13 @@ The PR's check prints the same table. Each row:
 
 - **Code is memory.** The firmware runs from RAM: the whole image is copied into internal RAM and SDRAM at boot. Every
   byte the image grows comes out of the heap in the same memory.
-- **Internal:** the image grows 38,246 bytes and the heap shrinks 38,240. The 6 bytes are alignment.
-- **External:** the image grows 68,536 bytes and the heap shrinks 70,968. The C++ unwind tables (`.exceptions`, in
-  SDRAM), which the table doesn't list, grow 2,420 bytes; the other 12 are alignment.
-- **Build from a clean tree.** The image holds its version string, which ends in `-dirty` when the tree has
-  uncommitted changes: 8 more bytes of SDRAM rodata. Both columns here are builds of committed trees.
+- **Internal:** the image grows 38,040 bytes and the heap shrinks 38,016. The 24 bytes are alignment.
+- **External:** the image grows 68,960 bytes and the heap shrinks 71,448. The C++ unwind tables (`.exceptions`, in
+  SDRAM), which the table doesn't list, grow 2,488 bytes.
+- **What else moves SDRAM rodata.** The image holds its version string, which ends in `-dirty` when the tree has
+  uncommitted changes, and one source file's path, from a log call in `time_stretcher.cpp`. So two builds of one
+  commit differ by 8 bytes with the first, and by up to a few tens with the length of the folder they were built
+  in. Both columns here are builds of committed trees, in folders whose paths differ by two characters.
 - **Earlier heads.** The PR's table, from an earlier head (`c1099f3`), showed internal +46,630 and external +51,904.
   Moving edit and undo code to SDRAM since then (see [Recovered memory](#recovered-memory)) traded about 10 KB of
   internal RAM for SDRAM.
@@ -749,11 +758,13 @@ The PR's check prints the same table. Each row:
 Each symbol's size in both ELFs, grouped by what it belongs to. Totals are the symbols' sizes, which leave out
 padding between them.
 
-The table is from the head before the last review fixes (`4705ad65e0`: internal +37,084, SDRAM +68,512). Those fixes
-add 1,162 bytes of internal code and 24 of SDRAM code, under "Automation curves and playback" and "Parameter
-collections and patching". Most of it is playback's node events writing a curve's value without reading its baseline
-(526), node storage reserved in one allocation while a file is read (340), and a clone allocating the ramp steps its
-automation needs (118).
+The table is from the head before the review fixes (`4705ad65e0`: internal +37,084, SDRAM +68,512). Those fixes
+add 956 bytes of internal code and 448 of SDRAM code, under "Automation curves and playback", "Parameter
+collections and patching" and "Track Link". Most of the internal code is playback's node events writing a curve's
+value without reading its baseline (526), node storage reserved in one allocation while a file is read (340), and
+a clone allocating the ramp steps its automation needs (118); the arranger's cut of time is 312 bytes smaller. The
+SDRAM code is mostly a control's read of an edit held while a song is written, and giving back node storage a
+file didn't need.
 
 | Part of the change | Internal RAM | SDRAM | Where it grew |
 | --- | ---: | ---: | --- |
@@ -839,6 +850,10 @@ and at its most while playing as saved, `main` → branch.
   [Resolved render values](#resolved-render-values)). That takes up to 7.8 KB more internal heap after loading
   (Melopartage-2 2, most of whose automated clips aren't playing) and 1 KB or less on 17 of the 19 files. Where the
   internal heap is full, as on SONG1I and Stacattoriffic 3, the arrays go to SDRAM: 5.5 and 2.0 KB.
+- The table's songs are in the old format, whose reader reserves a curve's nodes at once. The layered format's
+  reader now does too, where it grew each curve node by node. On those same two songs saved in the layered format,
+  that leaves 12 and 38 KB more of the internal heap free after loading, with 17 and 42 KB more in SDRAM: a curve's
+  nodes in one block go to SDRAM where the internal heap has no block that size left.
 
 #### Recovered memory
 
