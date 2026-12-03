@@ -267,16 +267,9 @@ protected:
 		}
 		return getNodeBase();
 	}
-	// As setCurveValue(), for the value playback reaches at a node or a new play position.
-	void setCurveValueForPlayback(int64_t offset) {
-		if (clipValue() == nullptr) {
-			setStandaloneValue(ClipParamValue::resolve(offset));
-		}
-		else if (nodes.get() != nullptr) {
-			nodes.get()->value.setOffsetForBase(offset, getNodeBaseForPlayback());
-			announceValueChange();
-		}
-	}
+	// As setCurveValue(), for the value playback reaches at a node or a new play position. Out of line, so the two
+	// places playback does that share one copy in internal RAM.
+	void setCurveValueForPlayback(int64_t offset);
 	[[nodiscard]] uint32_t getOverridingTime() const {
 		return (nodes.get() != nullptr) ? nodes.get()->renewedOverridingAtTime : 0;
 	}

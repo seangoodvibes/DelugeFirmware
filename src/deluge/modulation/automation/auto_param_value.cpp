@@ -211,6 +211,16 @@ bool AutoParamData::grabValueFromPos(uint32_t pos, int32_t loopLength) {
 	return (getCurrentValue() != old_value);
 }
 
+[[gnu::noinline]] void AutoParamData::setCurveValueForPlayback(int64_t offset) {
+	if (clipValue() == nullptr) {
+		setStandaloneValue(ClipParamValue::resolve(offset));
+	}
+	else if (nodes.get() != nullptr) {
+		nodes.get()->value.setOffsetForBase(offset, getNodeBaseForPlayback());
+		announceValueChange();
+	}
+}
+
 void AutoParamData::setCurrentValueBasicForSetup(int32_t value) {
 	if (clipValue() == nullptr) {
 		setStandaloneValue(value);
