@@ -200,7 +200,9 @@ Binding preserves the clip value, and recalculates its offset against the new ow
   value.
 - Deleting arranger time, or nudging a step onto the only other, never leaves a curve without nodes: a single node
   holds the value the passage after the cut, or the nudged step, played, rather than exposing the clip value under
-  the curve. Deleting time over every node keeps one, at the cut, holding the value at its far edge.
+  the curve. Deleting time keeps a node at the cut, holding the value at its far edge, unless a node starts the
+  passage after it. That's so when the cut takes every node, or the last one with earlier ones left: the passage
+  after the cut plays what it played before.
 
 ## Persistence
 

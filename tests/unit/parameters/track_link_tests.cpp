@@ -4097,6 +4097,42 @@ TEST(TrackLinkTests, DeletingArrangerTimeOverEveryStepKeepsTheValueAfterTheCut) 
 	LONGS_EQUAL(200, param.getValueAtPos(4, 16));
 }
 
+// Deleting arranger time through the song's last automation step, with an earlier one left, keeps both passages: the
+// one before the cut plays the earlier step, and the one after it the step which was cut, now at the cut point. What
+// plays before the first step, which is the last step's value, stays too.
+TEST(TrackLinkTests, DeletingArrangerTimeThroughTheLastStepKeepsTheValueAfterTheCut) {
+	for (int32_t first : {0, 8}) {
+		LinkedWorld world;
+		auto& manager = world.song.paramManager;
+		CHECK(manager.setupUnpatched() == Error::NONE);
+		auto* set = manager.getUnpatchedParamSet();
+		set->kind = Kind::UNPATCHED_GLOBAL;
+		auto* owner = &world.song.globalEffectable;
+		CHECK(owner->bindPresetValues(&manager));
+		constexpr auto id = params::UNPATCHED_VOLUME;
+		auto& param = set->params[id];
+		auto* summary = manager.getUnpatchedParamSetSummary();
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		auto* stack =
+		    setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, owner, &world.song, &manager)
+		        ->addParamCollectionSummary(summary);
+		set->getClipValueStorage(id)->setValue(0);
+		CHECK(param.setNodeAtPos(first, 100, false) >= 0);
+		CHECK(param.setNodeAtPos(24, 200, false) >= 0);
+		set->paramHasAutomationNow(summary, id);
+		param.grabValueFromPos(36, 96);
+		LONGS_EQUAL(200, param.getValueAtPos(36, 96));
+		LONGS_EQUAL(first == 0 ? 100 : 200, param.getValueAtPos(4, 96));
+		// Ticks 16 to 31 go, so what played at tick 36 is at tick 20.
+		set->deleteTime(stack, 16, 16);
+		LONGS_EQUAL(2, param.nodeCount());
+		LONGS_EQUAL(first == 0 ? 100 : 200, param.getValueAtPos(4, 80));
+		LONGS_EQUAL(100, param.getValueAtPos(12, 80));
+		LONGS_EQUAL(200, param.getValueAtPos(16, 80));
+		LONGS_EQUAL(200, param.getValueAtPos(20, 80));
+	}
+}
+
 // Recording a knob turn into an automated parameter inserts and deletes nodes on every event. A node edit leaves the
 // curve's current offset alone, so it changes no value: only the recorded parameter's resolved value moves, and the
 // other collections of the song keep theirs, rather than every clip resolving all its values again on each event.

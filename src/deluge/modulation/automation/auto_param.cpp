@@ -2506,37 +2506,11 @@ void AutoParam::deleteTime(int32_t startPos, int32_t lengthToDelete, ModelStackW
 	int32_t numToDelete = end - start;
 	if (numToDelete > 0) {
 
-		// We might want to put a new node right at the cut-point if not already one there
-
-		bool shouldAddNodeAtPos0 = false;
-		int64_t old_value = 0;
-
-		// If every node is cut, the passage after the cut holds the value at its end. One node keeps that, rather than
-		// leaving the clip value under the curve.
-		if (start == 0 && end >= nodes.getNumElements()) {
-			ParamNode* kept = nodes.getElement(0);
-			kept->offset = getOffsetAtPos(endPos, modelStack);
-			kept->pos = startPos;
-			kept->interpolated = false;
-			if (numToDelete > 1) {
-				nodes.deleteAtIndex(1, numToDelete - 1);
-			}
-			return;
-		}
-
-		// If we're chopping off the final node, we'll want to put one at pos 0 if none there
-		if (end >= nodes.getNumElements()) {
-			shouldAddNodeAtPos0 = nodes.getFirst()->pos;
-			if (shouldAddNodeAtPos0) {
-				old_value = getOffsetAtPos(0, modelStack);
-			}
-		}
-
-		// Or, if we're not chopping off the final node, we'll want to put one at end of deleted region (which becomes
-		// the same as the start), if none there
-		else if (nodes.getElement(end)->pos > endPos) {
-
-			// We'll use the first node we were going to delete as the new one
+		// The passage after the cut keeps playing the value it had where the cut ends. Unless a node starts it there,
+		// the first node cut becomes one at the cut point holding that value. That's so whether or not nodes follow
+		// the cut: with none following, the passage held the last node cut, which is also what plays before the first
+		// node, so no node is needed at 0 to keep that.
+		if (end >= nodes.getNumElements() || nodes.getElement(end)->pos > endPos) {
 			ParamNode* cutNode = nodes.getElement(start);
 			cutNode->offset = getOffsetAtPos(endPos, modelStack);
 			cutNode->pos = startPos;
@@ -2545,27 +2519,13 @@ void AutoParam::deleteTime(int32_t startPos, int32_t lengthToDelete, ModelStackW
 			// Ok, that's one node we're not doing to delete after all
 			numToDelete--;
 			start++;
-			if (!numToDelete) {
-				goto allDeleted;
-			}
 		}
 
-		nodes.deleteAtIndex(start, numToDelete, !shouldAddNodeAtPos0);
-
-		if (shouldAddNodeAtPos0) {
-			Error error =
-			    nodes.insertAtIndex(0); // Shouldn't ever fail as we told it not to shorten its memory previously
-			if (error == Error::NONE) {
-				ParamNode* newNode = nodes.getElement(0);
-				newNode->offset = old_value;
-				newNode->pos = 0;
-				newNode->interpolated = false;
-				start++; // Cos we've shifted everything along in the list by inserting at index 0
-			}
+		if (numToDelete > 0) {
+			nodes.deleteAtIndex(start, numToDelete);
 		}
 	}
 
-allDeleted:
 	for (int32_t i = start; i < nodes.getNumElements(); i++) {
 		ParamNode* node = nodes.getElement(i);
 		node->pos -= lengthToDelete;

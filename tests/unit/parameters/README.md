@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-312 parameter tests, in the binaries described below. One of them is only in the build which verifies render reads.
+313 parameter tests, in the binaries described below. One of them is only in the build which verifies render reads.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
 automation relative to the clip value), how those layers are stored, edited, saved, loaded and rendered, and
@@ -68,6 +68,7 @@ fail with its fix removed.
 | Baselines taken after a failed bind treated as real | Reset kept an edit as the baseline, or undo restored zero | `ResettingToBaselinesTakenLateIsRefused`<br>`ACloneTakesWhetherItsBaselinesMayBeLate`<br>`APresetSaveAllowsResettingToBaselinesTakenLate`<br>`UndoingALinkedEditAfterAFailedBindRestoresTheClipValue` |
 | A value past a parameter's range clamped by an edit | A hidden overshoot lost, so the value came back wrong after moving into range | `ClipEditRetainsUnclampedCurveOvershoot`<br>`PastingACurvePastTheRangeKeepsItsShape`<br>`HoldingARegionKeepsItsValuePastTheRange`<br>`UndoPreservesScalarOvershootAfterLinkedBaselineChange`<br>`RebindingSamePresetPreservesClippedOvershoot`<br>`RecordingIntoTheArrangementCopiesAClipValuePastItsRangeWhole`<br>`ArrangementRepeatCopiesAnAutomatedValuePastItsRangeWhole`<br>`ArrangementRepeatWithoutTheAutomationCopiesTheWholeValueUnderIt`<br>`AnAutomatedArrangementRepeatTakesTheValueAnUnautomatedSourcePlays`<br>`AnArrangementRepeatStartsWhereTheLastOneEnded` |
 | A curve's last node deleted by an edit of time | Deleting arranger time, or nudging a step onto the only other, emptied the curve, so the passage played the clip value under it | `DeletingArrangerTimeKeepsTheStepBeforeTheCut`<br>`NudgingAStepOverTheLoopEndOntoTheOtherKeepsItsValue`<br>`DeletingArrangerTimeOverEveryStepKeepsTheValueAfterTheCut` |
+| An arranger cut through the last automation step losing the passage after it | With an earlier step left, the step cut was deleted, so the music after the cut played the earlier step's value | `DeletingArrangerTimeThroughTheLastStepKeepsTheValueAfterTheCut` |
 | A linked edit during a song save splitting clips | Clips written before and after the edit loaded at different offsets from the baseline, or without a cleared route, or a route saved with another's strength or polarity, so switching clips changed the sound | `ALinkedEditDuringASongSaveKeepsClipsSavedTogether`<br>`ALinkedClearDuringASongSaveKeepsTheRouteInEveryClip`<br>`ASongSaveKeepsEachBaselineSlotsRoute`<br>`ASongSaveKeepsARoutesStrengthAndPolarityAsTheyWere`<br>`ALinkedEditRefusedDuringASongSaveChangesNothing` |
 | MIDI Follow not following automation | During playback a controller's ring or fader stayed at the clip value while the automation moved, or showed a linked edit which had failed | `MidiFollowTracksTheValuePlayingDuringPlayback`<br>`AFollowingControllerMovesTheCurveByItsOwnMovement`<br>`AFailedLinkedEditShowsTheStrengthTheRouteHas`<br>`AnEditWhichDeletedARouteShowsZero`<br>`MidiFollowShowsAClipNotPlayingAtItsClipValue`<br>`AFollowingControllerSettingTheSameValueAgainChangesNothing` |
 | An action recording a change it never made | Redo, after a reset failed for memory, created a route the reset never had | `RedoLeavesARouteAFailedResetNeverCreated` |
@@ -502,6 +503,7 @@ them.
 | `MidiFollowShowsAClipNotPlayingAtItsClipValue` | TrackLinkTests | While another clip plays, a selected clip which isn't playing shows, and takes, its clip value, not the value its curve last played. |
 | `ASongSaveKeepsARoutesStrengthAndPolarityAsTheyWere` | TrackLinkTests | A linked edit made while a song is written, which would change a route's strength and its baseline's polarity, leaves the song saving both as they were. It applies once the song is written. |
 | `DeletingArrangerTimeOverEveryStepKeepsTheValueAfterTheCut` | TrackLinkTests | Deleting arranger time over every automation step keeps one, holding the value the passage after the cut played, rather than leaving the song value under the curve. |
+| `DeletingArrangerTimeThroughTheLastStepKeepsTheValueAfterTheCut` | TrackLinkTests | Deleting arranger time through the last automation step, with an earlier one left, keeps both passages: the earlier step plays before the cut, and the step cut plays after it, from the cut point. What plays before the first step, which is the last step's value, stays too. |
 
 ### Track Link: undo and redo
 
