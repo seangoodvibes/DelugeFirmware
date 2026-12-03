@@ -217,11 +217,12 @@ NoteRow* Song::findNoteRowForDrum(Kit* /*kit*/, Drum* /*drum*/, Clip* /*stopTrav
 Clip* Song::getSyncScalingClip() {
 	unexpectedService();
 }
-bool Song::isClipActive(Clip const* /*clip*/) const {
+// While a test plays its clips, a clip is active as in the firmware, with no clip soloing.
+bool Song::isClipActive(Clip const* clip) const {
 	if (!parameter_test::clips_active) {
 		unexpectedService();
 	}
-	return true;
+	return clip->soloingInSessionMode || clip->activeIfNoSolo;
 }
 namespace deluge::l10n {
 // Popups the tests reach, e.g. for deleted automation, aren't shown.

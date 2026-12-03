@@ -70,9 +70,10 @@ void Integer::writeCurrentValue() {
 		modelStack->paramCollection->setValueFromControl(value, modelStack);
 	}
 
-	// send midi follow feedback
-	int32_t knobPos = modelStack->paramCollection->paramValueToKnobPos(value, modelStack);
-	view.sendMidiFollowFeedback(modelStack, knobPos);
+	// send midi follow feedback: what the controller follows, e.g. the value playing over the edited clip value
+	int32_t knob_pos = modelStack->paramCollection->paramValueToKnobPos(
+	    modelStack->paramCollection->getValueForFollow(modelStack), modelStack);
+	view.sendMidiFollowFeedback(modelStack, knob_pos);
 
 	if (getRootUI() == &automationView) {
 		int32_t p = modelStack->paramId;

@@ -15,6 +15,7 @@
  * If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "hid/display/display.h"
 #include "memory/general_memory_allocator.h"
 #include "model/action/action.h"
 #include "model/action/action_logger.h"
@@ -22,9 +23,10 @@
 #include "model/output_parameter_visitors.h"
 #include "modulation/automation/auto_param.h"
 #include "modulation/midi/midi_param_collection.h"
-#include "modulation/params/song_write_baselines.h"
 #include "modulation/patch/patch_cable.h"
 #include "modulation/patch/patch_cable_set.h"
+#include <optional>
+#include <span>
 #include <utility>
 
 namespace {
@@ -756,10 +758,86 @@ PLACE_SDRAM_TEXT void Output::rebasePresetHistory(ModControllable* owner, Kind k
 	}
 }
 
+namespace {
+// Linked edits waiting for a song's write to finish (Output::SongWrite), allocated when the first arrives.
+struct HeldEdit {
+	Output* output{};
+	ModControllable* owner{};
+	Kind kind{};
+	int32_t id{};
+	int32_t value{};
+	std::optional<Polarity> polarity;
+};
+constexpr int32_t kMaxHeldEdits = 64;
+HeldEdit* held_edits = nullptr;
+int32_t num_held_edits = 0;
+} // namespace
+
+PLACE_SDRAM_TEXT Output::SongWrite::SongWrite(Song* song) {
+	writing_song = song;
+	num_held_edits = 0;
+}
+
+// The edits it applies are those a control applies outside a song's write, from the same context.
+// NOLINTNEXTLINE(bugprone-exception-escape)
+PLACE_SDRAM_TEXT Output::SongWrite::~SongWrite() {
+	Song* song = writing_song;
+	writing_song = nullptr;
+	for (const HeldEdit& edit : std::span(held_edits, num_held_edits)) {
+		std::optional<CreatedRoutePolarity> polarity;
+		if (edit.polarity.has_value()) {
+			polarity.emplace(*edit.polarity);
+		}
+		Error error = edit.output->setPresetParameter(song, edit.owner, edit.kind, edit.id, edit.value);
+		if (error != Error::NONE) {
+			display->displayError(error);
+		}
+	}
+	num_held_edits = 0;
+	if (held_edits != nullptr) {
+		delugeDealloc(held_edits);
+		held_edits = nullptr;
+	}
+}
+
+PLACE_SDRAM_TEXT bool Output::SongWrite::hold(Output* output, ModControllable* owner, Kind kind, int32_t id,
+                                              int32_t value) {
+	std::optional<Polarity> polarity = CreatedRoutePolarity::current();
+	// A later edit of the same parameter replaces the one held, keeping its place.
+	for (HeldEdit& edit : std::span(held_edits, num_held_edits)) {
+		if (edit.output == output && edit.owner == owner && edit.kind == kind && edit.id == id) {
+			edit.value = value;
+			if (polarity.has_value()) {
+				edit.polarity = polarity;
+			}
+			return true;
+		}
+	}
+	if (held_edits == nullptr) {
+		held_edits =
+		    static_cast<HeldEdit*>(GeneralMemoryAllocator::get().allocLowSpeed(sizeof(HeldEdit) * kMaxHeldEdits));
+		if (held_edits == nullptr) {
+			return false;
+		}
+	}
+	if (num_held_edits == kMaxHeldEdits) {
+		return false;
+	}
+	held_edits[num_held_edits++] = {
+	    .output = output, .owner = owner, .kind = kind, .id = id, .value = value, .polarity = polarity};
+	return true;
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* owner, Kind kind, int32_t id,
                                                   int32_t value, bool recordUndo, int64_t offset_shift) {
 	if (owner == nullptr) {
 		return Error::NONE;
+	}
+	// A user's edit while a song is written waits for the write to finish. Reverts, which pass no undo record, can't
+	// happen during one.
+	if (recordUndo && offset_shift == 0 && SongWrite::writing()) {
+		return SongWrite::hold(this, owner, kind, id, value) ? Error::NONE : Error::INSUFFICIENT_RAM;
 	}
 	// The edit reads the baseline it replaces, which undo restores, so a clip a bind failed for, e.g. on load, binds
 	// first, capturing it. Every clip binds again once the parameter has a baseline slot, below.
@@ -783,8 +861,7 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 	if (preset == nullptr && kind == Kind::PATCH_CABLE) {
 		preset = static_cast<ModControllableAudio*>(owner)->reuseZeroPresetPatchCable(song, id);
 	}
-	// A song being written keeps writing the baseline as it was, so it's noted first.
-	if (preset == nullptr || !SongWriteBaselines::noteChange(preset)) {
+	if (preset == nullptr) {
 		return Error::INSUFFICIENT_RAM;
 	}
 	int32_t previous = *preset;
@@ -822,9 +899,6 @@ PLACE_SDRAM_TEXT Error Output::setPresetParameter(Song* song, ModControllable* o
 
 PLACE_SDRAM_TEXT Error Output::applyPresetParameter(Song* song, ModControllable* owner, Kind kind, int32_t id,
                                                     int32_t* preset, int32_t value, int64_t offset_shift) {
-	if (!SongWriteBaselines::noteChange(preset)) {
-		return Error::INSUFFICIENT_RAM;
-	}
 	int32_t previous = *preset;
 	if (offset_shift != 0) {
 		shiftPresetOffsets(song, kind, id, preset, offset_shift);

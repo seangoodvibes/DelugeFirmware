@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-295 parameter tests, in the binaries described below.
+302 parameter tests, in the binaries described below.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
 automation relative to the clip value), how those layers are stored, edited, saved, loaded and rendered, and
@@ -67,9 +67,9 @@ fail with its fix removed.
 | A song string or CC read wrongly | Lower-case hex loaded as another value, an unreadable CC string changed the CC, or an older song's CC wasn't sent on the first play | `LayeredStringsReadHexDigitsInEitherCase`<br>`AnUnreadableMidiValueLeavesItsCcAlone`<br>`AnOlderSongsCcIsSentOnTheFirstPlay` |
 | Baselines taken after a failed bind treated as real | Reset kept an edit as the baseline, or undo restored zero | `ResettingToBaselinesTakenLateIsRefused`<br>`ACloneTakesWhetherItsBaselinesMayBeLate`<br>`APresetSaveAllowsResettingToBaselinesTakenLate`<br>`UndoingALinkedEditAfterAFailedBindRestoresTheClipValue` |
 | A value past a parameter's range clamped by an edit | A hidden overshoot lost, so the value came back wrong after moving into range | `ClipEditRetainsUnclampedCurveOvershoot`<br>`PastingACurvePastTheRangeKeepsItsShape`<br>`HoldingARegionKeepsItsValuePastTheRange`<br>`UndoPreservesScalarOvershootAfterLinkedBaselineChange`<br>`RebindingSamePresetPreservesClippedOvershoot`<br>`RecordingIntoTheArrangementCopiesAClipValuePastItsRangeWhole`<br>`ArrangementRepeatCopiesAnAutomatedValuePastItsRangeWhole`<br>`ArrangementRepeatWithoutTheAutomationCopiesTheWholeValueUnderIt`<br>`AnAutomatedArrangementRepeatTakesTheValueAnUnautomatedSourcePlays`<br>`AnArrangementRepeatStartsWhereTheLastOneEnded` |
-| A curve's last node deleted by an edit of time | Deleting arranger time, or nudging a step onto the only other, emptied the curve, so the passage played the clip value under it | `DeletingArrangerTimeKeepsTheStepBeforeTheCut`<br>`NudgingAStepOverTheLoopEndOntoTheOtherKeepsItsValue` |
-| A linked edit during a song save splitting clips | Clips written before and after the edit loaded at different offsets from the baseline, so switching clips changed the sound | `ALinkedEditDuringASongSaveKeepsClipsSavedTogether` |
-| MIDI Follow not following automation | During playback a controller's ring or fader stayed at the clip value while the automation moved, or showed a linked edit which had failed | `MidiFollowTracksTheValuePlayingDuringPlayback`<br>`AFollowingControllerMovesTheCurveByItsOwnMovement`<br>`AFailedLinkedEditShowsTheStrengthTheRouteHas`<br>`AnEditWhichDeletedARouteShowsZero` |
+| A curve's last node deleted by an edit of time | Deleting arranger time, or nudging a step onto the only other, emptied the curve, so the passage played the clip value under it | `DeletingArrangerTimeKeepsTheStepBeforeTheCut`<br>`NudgingAStepOverTheLoopEndOntoTheOtherKeepsItsValue`<br>`DeletingArrangerTimeOverEveryStepKeepsTheValueAfterTheCut` |
+| A linked edit during a song save splitting clips | Clips written before and after the edit loaded at different offsets from the baseline, or without a cleared route, or a route saved with another's strength or polarity, so switching clips changed the sound | `ALinkedEditDuringASongSaveKeepsClipsSavedTogether`<br>`ALinkedClearDuringASongSaveKeepsTheRouteInEveryClip`<br>`ASongSaveKeepsEachBaselineSlotsRoute`<br>`ASongSaveKeepsARoutesStrengthAndPolarityAsTheyWere`<br>`ALinkedEditRefusedDuringASongSaveChangesNothing` |
+| MIDI Follow not following automation | During playback a controller's ring or fader stayed at the clip value while the automation moved, or showed a linked edit which had failed | `MidiFollowTracksTheValuePlayingDuringPlayback`<br>`AFollowingControllerMovesTheCurveByItsOwnMovement`<br>`AFailedLinkedEditShowsTheStrengthTheRouteHas`<br>`AnEditWhichDeletedARouteShowsZero`<br>`MidiFollowShowsAClipNotPlayingAtItsClipValue`<br>`AFollowingControllerSettingTheSameValueAgainChangesNothing` |
 | An action recording a change it never made | Redo, after a reset failed for memory, created a route the reset never had | `RedoLeavesARouteAFailedResetNeverCreated` |
 | A reset losing history or state it should keep | A reset which changed nothing cleared the redo history, one without memory left a route it zeroed in its slot, undo lost a zero-strength route, or a reset was refused memory for patching it didn't rebuild | `AResetWhichFailsBeforeChangingAnythingKeepsTheRedoHistory`<br>`ResetWithoutMemoryToRemoveARouteChangesNothing`<br>`ResetUndoRestoresAZeroStrengthRouteItDeleted`<br>`AResetChangingNoRouteNeedsNoPatchingMemory` |
 | A template refused for memory it didn't need | MPE on a sound without the cables it drops reported insufficient RAM | `ATemplateChangingNoCableNeedsNoPatchingMemory`<br>`ATemplateWhoseCablesAreAllThereNeedsNoPatchingMemory` |
@@ -291,6 +291,7 @@ clip lacks creating it instead of leaving that to the linked edit.
 | `AnOwnerWithoutKnobParametersLeavesNoCollection` | TrackLinkTests | The knob indicator reads a lookup's collection, so an owner without knob parameters, e.g. a CV instrument, must clear the one a lookup for an earlier clip left on the shared stack. |
 | `ARoutesKnobShowsTheStrengthPlayed` | TrackLinkTests | A route's control shows the strength rendering plays, which a curve raised past the range by its clip value exceeds. |
 | `AFollowingControllerMovesTheCurveByItsOwnMovement` | TrackLinkTests | A controller following the value playing moves the clip value, and so the curve over it, by as much as it moved, so its pickup works from where it shows the parameter. |
+| `AFollowingControllerSettingTheSameValueAgainChangesNothing` | TrackLinkTests | A controller following a curve pushed past the range sets the clip value under it from the curve's whole offset, so sending the same value again doesn't move it further. |
 
 ### MIDI CC storage
 
@@ -481,6 +482,10 @@ them.
 | `AnUnreadableMidiValueLeavesItsCcAlone` | TrackLinkTests | A MIDI CC string this firmware doesn't read leaves the CC as it was, including the value its automation plays. |
 | `NudgingAStepOverTheLoopEndOntoTheOtherKeepsItsValue` | TrackLinkTests | Nudging a step over the loop's end onto the only other step leaves a single step holding the nudged value, rather than an empty curve exposing the clip value under it. |
 | `AnOlderSongsCcIsSentOnTheFirstPlay` | TrackLinkTests | A CC read from a song saved before layers is sent on the first playback after loading, as one read from the current format is, even where its first value is unchanged: what an external synth last received is unknown. |
+| `ASongSaveKeepsEachBaselineSlotsRoute` | TrackLinkTests | A linked edit made while a song is written can't give a cleared route's baseline slot to another route before the song writes it: the song saves each route with its own strength. |
+| `MidiFollowShowsAClipNotPlayingAtItsClipValue` | TrackLinkTests | While another clip plays, a selected clip which isn't playing shows, and takes, its clip value, not the value its curve last played. |
+| `ASongSaveKeepsARoutesStrengthAndPolarityAsTheyWere` | TrackLinkTests | A linked edit made while a song is written, which would change a route's strength and its baseline's polarity, leaves the song saving both as they were. It applies once the song is written. |
+| `DeletingArrangerTimeOverEveryStepKeepsTheValueAfterTheCut` | TrackLinkTests | Deleting arranger time over every automation step keeps one, holding the value the passage after the cut played, rather than leaving the song value under the curve. |
 
 ### Track Link: undo and redo
 
@@ -592,6 +597,8 @@ route is restored during playback, playing the wrong value until its next node, 
 | `RestoringARouteBetweenEventsTakesItsDepthUpFromTheLivePosition` | TrackLinkTests | Restoring a route during playback takes its depth curve up from the live play position, which can be past the last event the clip processed, so a node passed since then plays at once. |
 | `MidiFollowTracksTheValuePlayingDuringPlayback` | TrackLinkTests | MIDI Follow shows what the mod-encoder indicators do. During playback without Track Link that's an automated parameter's value playing, so a controller ring or motorised fader follows the automation. |
 | `ALinkedEditDuringASongSaveKeepsClipsSavedTogether` | TrackLinkTests | A linked edit made while a song is written, between two clips' writes, leaves both clips saved at the same offset from the baseline, as they have in the song: the song writes the baseline, and each clip against it, as at the start. |
+| `ALinkedClearDuringASongSaveKeepsTheRouteInEveryClip` | TrackLinkTests | A linked clear made while a song is written waits for the write to finish, so a clip written after it still has the route, saved with the strength every other clip has. The clear then applies. |
+| `ALinkedEditRefusedDuringASongSaveChangesNothing` | TrackLinkTests | A linked edit refused while a song is written, with no room left to hold it, changes nothing: a cleared route's baseline slot keeps the polarity a later edit recreating the route gives it. |
 
 ### Automation editor writes
 

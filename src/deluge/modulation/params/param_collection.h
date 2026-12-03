@@ -64,8 +64,8 @@ public:
 	// edits.
 	bool controlFollowsPlayingValue(ModelStackWithAutoParam const* modelStack);
 	int32_t getValueForFollow(ModelStackWithAutoParam const* modelStack);
-	// Sets a value a controller following the parameter sent. One following the value playing moves the clip value,
-	// and so the curve over it, by as much as the controller moved.
+	// Sets a value a controller following the parameter sent. One following the value playing sets the clip value
+	// under the curve so the curve plays that value, moving the rest of the curve with it.
 	void setValueFromFollow(int32_t value, ModelStackWithAutoParam const* modelStack);
 	// After an edit, the knob position a controller following the parameter shows: what the parameter has, as the edit
 	// may have failed, e.g. a linked edit without a cable slot in another clip, or deleted it.

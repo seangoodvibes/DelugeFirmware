@@ -161,6 +161,26 @@ public:
 		std::optional<Polarity> previous_;
 		inline static std::optional<Polarity> active_polarity;
 	};
+	// While a song is written, linked edits, e.g. from a learned controller whose MIDI input the write services, wait
+	// and apply in order once it's written, each recorded for undo as usual. The song then holds every shared baseline,
+	// route and polarity as at the start of the write, and every clip against them. Edits of one clip apply at once.
+	class SongWrite {
+	public:
+		explicit SongWrite(Song* song);
+		~SongWrite();
+		SongWrite(const SongWrite&) = delete;
+		SongWrite& operator=(const SongWrite&) = delete;
+		SongWrite(SongWrite&&) = delete;
+		SongWrite& operator=(SongWrite&&) = delete;
+		[[nodiscard]] static bool writing() { return writing_song != nullptr; }
+
+	private:
+		friend class Output;
+		// Holds a linked edit until the song is written. False without room for it, when it's refused.
+		static bool hold(Output* output, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
+		                 int32_t value);
+		inline static Song* writing_song = nullptr;
+	};
 	// Makes value the baseline stored at preset and announces it, creating no parameters and recording no undo.
 	Error applyPresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
 	                           int32_t* preset, int32_t value, int64_t offset_shift);

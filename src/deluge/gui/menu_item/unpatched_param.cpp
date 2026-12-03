@@ -78,9 +78,10 @@ void UnpatchedParam::writeCurrentValue() {
 		modelStackWithParam->paramCollection->setValueFromControl(value, modelStackWithParam);
 	}
 
-	// send midi follow feedback
-	int32_t knobPos = modelStackWithParam->paramCollection->paramValueToKnobPos(value, modelStackWithParam);
-	view.sendMidiFollowFeedback(modelStackWithParam, knobPos);
+	// send midi follow feedback: what the controller follows, e.g. the value playing over the edited clip value
+	int32_t knob_pos = modelStackWithParam->paramCollection->paramValueToKnobPos(
+	    modelStackWithParam->paramCollection->getValueForFollow(modelStackWithParam), modelStackWithParam);
+	view.sendMidiFollowFeedback(modelStackWithParam, knob_pos);
 
 	if (getRootUI() == &automationView) {
 		int32_t p = modelStackWithParam->paramId;

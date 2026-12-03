@@ -55,7 +55,6 @@
 #include "model/settings/runtime_feature_settings.h"
 #include "model/song/clip_iterators.h"
 #include "model/voice/voice_sample.h"
-#include "modulation/params/song_write_baselines.h"
 #include "modulation/patch/patch_cable_set.h"
 #include "playback/mode/arrangement.h"
 #include "playback/mode/session.h"
@@ -1193,8 +1192,8 @@ void Song::writeTemplateSong(const char* templatePath) {
 }
 
 void Song::writeToFile() {
-	// Baselines a linked edit changes while the song is written are written as they were when it began.
-	SongWriteBaselines::Writing writing;
+	// Linked edits made while the song is written wait until it's written, so it holds the state it began with.
+	Output::SongWrite writing(this);
 
 	setupClipIndexesForSaving();
 	Serializer& writer = GetSerializer();

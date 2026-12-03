@@ -2505,6 +2505,19 @@ void AutoParam::deleteTime(int32_t startPos, int32_t lengthToDelete, ModelStackW
 		bool shouldAddNodeAtPos0 = false;
 		int64_t old_value = 0;
 
+		// If every node is cut, the passage after the cut holds the value at its end. One node keeps that, rather than
+		// leaving the clip value under the curve.
+		if (start == 0 && end >= nodes.getNumElements()) {
+			ParamNode* kept = nodes.getElement(0);
+			kept->offset = getOffsetAtPos(endPos, modelStack);
+			kept->pos = startPos;
+			kept->interpolated = false;
+			if (numToDelete > 1) {
+				nodes.deleteAtIndex(1, numToDelete - 1);
+			}
+			return;
+		}
+
 		// If we're chopping off the final node, we'll want to put one at pos 0 if none there
 		if (end >= nodes.getNumElements()) {
 			shouldAddNodeAtPos0 = nodes.getFirst()->pos;

@@ -159,7 +159,6 @@ public:
 		}
 	}
 	[[nodiscard]] bool isBoundTo(const int32_t* preset) const { return presetPointer() == preset; }
-	[[nodiscard]] const int32_t* boundPreset() const { return presetPointer(); }
 	void bindPreset(const int32_t* preset) {
 		if (presetPointer() == preset) {
 			return;

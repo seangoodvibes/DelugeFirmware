@@ -26,7 +26,6 @@
 #include "modulation/params/param.h"
 #include "modulation/params/param_descriptor.h"
 #include "modulation/params/param_set.h"
-#include "modulation/params/song_write_baselines.h"
 #include "modulation/patch/patch_cable_set.h"
 #include "storage/parameter_value_io.h"
 #include "storage/storage_manager.h"
@@ -177,7 +176,7 @@ void writePresetParams(Serializer& writer, const char* tag, params::Kind kind, c
 	for (size_t p = 0; p < N; ++p) {
 		char const* name = params::paramKeyForFile(kind, first + p);
 		if (known.test(p) && strcmp(name, "none") != 0) {
-			writer.writeAttribute(name, SongWriteBaselines::written(&values.at(p)));
+			writer.writeAttribute(name, values.at(p));
 		}
 	}
 	writer.closeTag();
@@ -419,12 +418,12 @@ PLACE_SDRAM_TEXT void ModControllableAudio::writePresetValuesToFile(Serializer& 
 		// Writing can service MIDI input, whose linked edits change the table, so both tags write one copy of it,
 		// keeping each route's strength and polarity together.
 		const PatchCablePresetValues table = presets_->patchCables;
+		auto entries = std::span(table.entries).first(table.count);
 		writer.writeOpeningTagBeginning("presetPatchCables");
-		for (int32_t c = 0; c < table.count; ++c) {
-			std::array<char, 80> key = patchRouteKey(table.entries.at(c).id);
+		for (const auto& entry : entries) {
+			std::array<char, 80> key = patchRouteKey(entry.id);
 			if (key.front() != 0) {
-				writer.writeAttribute(key.data(),
-				                      SongWriteBaselines::written(&presets_->patchCables.entries.at(c).value));
+				writer.writeAttribute(key.data(), entry.value);
 			}
 		}
 		writer.closeTag();

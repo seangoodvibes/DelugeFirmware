@@ -127,8 +127,10 @@ int32_t ParamCollection::getValueForControl(ModelStackWithParamId const* modelSt
 
 PLACE_SDRAM_TEXT bool ParamCollection::controlFollowsPlayingValue(ModelStackWithAutoParam const* modelStack) {
 	using namespace deluge::modulation::params;
+	// As live input, only a parameter whose automation is playing now: not one of a clip held while another plays.
 	if (modelStack->autoParam == nullptr || !modelStack->autoParam->isAutomated()
-	    || !playbackHandler.isEitherClockActive()) {
+	    || !playbackHandler.isEitherClockActive()
+	    || (modelStack->timelineCounterIsSet() && !modelStack->getTimelineCounter()->isPlayingAutomationNow())) {
 		return false;
 	}
 	auto kind = getParamKind();
@@ -152,8 +154,10 @@ PLACE_SDRAM_TEXT void ParamCollection::setValueFromFollow(int32_t value, ModelSt
 	using namespace deluge::modulation::params;
 	// Absolute automation, e.g. the song's tempo, takes the value as live input does.
 	if (controlFollowsPlayingValue(modelStack) && !hasAbsoluteAutomation(getParamKind(), modelStack->paramId)) {
-		int64_t moved = int64_t{value} - modelStack->autoParam->getCurrentValue();
-		int64_t target = int64_t{getValueForControl(modelStack)} + moved;
+		// The clip value under the curve which plays the value sent. Solved from the curve's whole offset, not by how
+		// far the clamped value playing moved, so a curve pushed past the range doesn't lose what lies past it, and
+		// sending the same value again changes nothing.
+		int64_t target = int64_t{value} - modelStack->autoParam->getAutomationOffset();
 		if (getParamKind() == Kind::PATCH_CABLE) {
 			target = std::clamp<int64_t>(target, -PatchCable::kMaxStrength, PatchCable::kMaxStrength);
 		}

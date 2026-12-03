@@ -47,8 +47,9 @@ int32_t Song::getLastProcessedPos() const {
 uint32_t Song::getLivePos() const {
 	unexpectedCall();
 }
+// The song's timeline doesn't loop, as in the firmware, e.g. for arranger automation.
 int32_t Song::getLoopLength() const {
-	unexpectedCall();
+	return 2147483647;
 }
 bool Song::isPlayingAutomationNow() const {
 	unexpectedCall();

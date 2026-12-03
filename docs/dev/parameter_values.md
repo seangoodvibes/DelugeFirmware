@@ -198,6 +198,9 @@ Binding preserves the clip value, and recalculates its offset against the new ow
   range, as does the current value when it comes from one of them.
 - Shortening a clip past all but one of a curve's nodes deletes the curve, and keeps the value playing as the clip
   value.
+- Deleting arranger time, or nudging a step onto the only other, never leaves a curve without nodes: a single node
+  holds the value the passage after the cut, or the nudged step, played, rather than exposing the clip value under
+  the curve. Deleting time over every node keeps one, at the cut, holding the value at its far edge.
 
 ## Persistence
 
@@ -263,11 +266,15 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
   input run by the write can't pair one cable's polarity with another's strength.
 - A song writes its route baselines' strengths and polarities from one copy of the baseline table, so a linked edit
   made while it writes can't pair a route's old strength with its new polarity.
-- A linked edit made while a song is written still applies, but the song writes the baseline it changed, and every
-  clip's value against it, as at the start of the write (`SongWriteBaselines`). Otherwise clips written before and
-  after the edit would load at different offsets from the baseline, and switching between them would change the
-  sound. The first change to each baseline notes its value, in a table allocated only then; an edit which can't be
-  noted, without memory or past 64 baselines, is refused.
+- A linked edit made while a song is written, e.g. by a learned controller whose MIDI input the write services, waits
+  until the song is written (`Output::SongWrite`). The song then holds every shared baseline, route and polarity as
+  at the start of the write, and every clip against them: an edit applied partway could split clips written before
+  and after it, drop a cleared route from the clips written after, or give a reused baseline slot another route's
+  strength. Once the song is written, the edits apply in the order made, each recorded for undo as usual; a later
+  edit of the same parameter replaces one held. The table holding them is allocated when the first arrives. An edit
+  without room to be held, past 64 parameters or without memory, is refused, changing nothing.
+- An edit of one clip's values still applies at once, as each parameter is written from a copy taken before its
+  first write.
 - A route gone by the time it's written, e.g. cleared, is written as a route the clip lost, so the routes
   controlling its depth keep their curves. A depth route gone by then isn't written.
 - A song keeps a route controlling the depth of a route a clip lost, e.g. to a linked clear, under that
@@ -596,8 +603,12 @@ advances it.
 
 ## Performance compared with main
 
-The whole series, measured at the Track Link commit against `main` at `b6d9dafcdb`, both Release builds from the same
-toolchain.
+The whole series, measured against `main` at `b6d9dafcdb`, both Release builds from the same toolchain and settings.
+
+- Code size is this commit's. Measure it again, with `task-elfsize.py` against the same `main`, whenever the code
+  changes.
+- Heap, CPU, render headroom and voices were measured on an earlier build of the series, before review fixes which
+  don't change the render path: the edit, undo and save code they changed runs outside rendering.
 
 ### Summary
 
@@ -610,8 +621,8 @@ culls. The other metrics help find the cause of one.
 | Worst-case render time (the costliest 100 ms) | −5.0% to +2.2%, −0.5% on average. The heaviest songs −0.2% to +0.2% |
 | Underruns | None on either firmware |
 | Voice culls | 2,575 on `main`, 2,584 on the branch, over every run. Per song they move with timing, e.g. Wake Up 2 172 → 180, SONG1I 9 → 2 |
-| Code and static data in internal RAM | +36,444 bytes, so the internal heap is 36,448 bytes (2.07%) smaller |
-| Code and static data in SDRAM | +66,544 bytes, and the SDRAM heap 68,888 bytes (0.10%) smaller |
+| Code and static data in internal RAM | +37,100 bytes, so the internal heap is 37,088 bytes (2.11%) smaller |
+| Code and static data in SDRAM | +68,512 bytes, and the SDRAM heap 70,936 bytes (0.11%) smaller |
 | Internal heap a song uses | −35.0 to +14.0 KB over the 19 problem songs |
 | SDRAM heap a song uses | +2.0 to +170.1 KB, mostly 1 KB of baselines per sound, kit row and audio output |
 
@@ -666,18 +677,18 @@ guest's clock from them, so the codec drains as fast as a heavier render lets it
 
 | Memory | Section | `main` | Branch | Change |
 | --- | --- | ---: | ---: | ---: |
-| Internal RAM | text | 617,992 | 653,060 | +35,068 |
-| | rodata | 333,268 | 334,580 | +1,312 |
+| Internal RAM | text | 617,992 | 653,460 | +35,468 |
+| | rodata | 333,268 | 334,836 | +1,568 |
 | | data | 10,528 | 10,528 | 0 |
 | | bss | 214,664 | 214,728 | +64 |
-| | **total** | 1,176,452 | 1,212,896 | **+36,444** |
-| SDRAM | text | 704,520 | 769,736 | +65,216 |
+| | **total** | 1,176,452 | 1,213,552 | **+37,100** |
+| SDRAM | text | 704,520 | 771,704 | +67,184 |
 | | rodata | 144,756 | 145,692 | +936 |
 | | data | 48,436 | 48,484 | +48 |
 | | bss | 164,908 | 165,252 | +344 |
-| | **total** | 1,062,620 | 1,129,164 | **+66,544** |
-| Heap | internal | 1,759,628 | 1,723,180 | −36,448 (−2.07%) |
-| | external | 65,994,260 | 65,925,372 | −68,888 (−0.10%) |
+| | **total** | 1,062,620 | 1,131,132 | **+68,512** |
+| Heap | internal | 1,759,628 | 1,722,540 | −37,088 (−2.11%) |
+| | external | 65,994,260 | 65,923,324 | −70,936 (−0.11%) |
 
 #### Reading the PR's size table
 
@@ -694,9 +705,9 @@ The PR's check prints the same table. Each row:
 
 - **Code is memory.** The firmware runs from RAM: the whole image is copied into internal RAM and SDRAM at boot. Every
   byte the image grows comes out of the heap in the same memory.
-- **Internal:** the image grows 36,444 bytes and the heap shrinks 36,448. The 4 bytes are alignment.
-- **External:** the image grows 66,544 bytes and the heap shrinks 68,888. The C++ unwind tables (`.exceptions`, in
-  SDRAM), which the table doesn't list, grow 2,340 bytes, and the remaining 4 bytes are alignment.
+- **Internal:** the image grows 37,100 bytes and the heap shrinks 37,088. The 12 bytes are alignment.
+- **External:** the image grows 68,512 bytes and the heap shrinks 70,936. The C++ unwind tables (`.exceptions`, in
+  SDRAM), which the table doesn't list, grow 2,424 bytes.
 - **Earlier heads.** The PR's table, from an earlier head (`c1099f3`), showed internal +46,630 and external +51,904.
   Moving edit and undo code to SDRAM since then (see [Recovered memory](#recovered-memory)) traded about 10 KB of
   internal RAM for SDRAM.
@@ -708,16 +719,16 @@ padding between them.
 
 | Part of the change | Internal RAM | SDRAM | Where it grew |
 | --- | ---: | ---: | --- |
-| Automation curves and playback | +13,376 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
-| Parameter collections and patching | +13,171 | +1,436 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation |
-| Sounds, clips and songs | +6,806 | +1,042 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode |
-| Preset baselines and file formats | +1,612 | +27,670 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
+| Automation curves and playback | +13,426 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
+| Parameter collections and patching | +13,321 | +2,032 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation |
+| Sounds, clips and songs | +6,664 | +1,430 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode |
+| Preset baselines and file formats | +1,612 | +27,612 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
 | Undo records | −1,044 | +7,260 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
-| Track Link | +294 | +14,140 | Linked edits, their undo records and reservations |
+| Track Link | +294 | +15,102 | Linked edits, their undo records and reservations |
 | Reset Param Values | +316 | +4,602 | The reset, its records and its menu |
-| Controls, menus and views | −32 | +2,404 | Menus and views reading and writing the layer a control edits |
-| Other | +1,996 | +722 | Switch tables and static initialisers |
-| **Total** | **+36,495** | **+66,214** | |
+| Controls, menus and views | +284 | +2,474 | Menus and views reading and writing the layer a control edits |
+| Other | +2,300 | +746 | Switch tables and static initialisers |
+| **Total** | **+37,173** | **+68,196** | |
 
 ### Memory
 
@@ -1138,15 +1149,20 @@ A route an action deletes before creating others is one of these:
 #### MIDI Follow
 
 - A controller following a parameter shows what the mod-encoder indicators do (`ParamCollection::getValueForFollow()`):
-  - during playback without Track Link, an automated parameter's value playing, so a ring or motorised fader follows
-    the automation;
+  - during playback without Track Link, the value playing of an automated parameter whose clip is playing its
+    automation, so a ring or motorised fader follows the automation. A clip selected while another plays shows its
+    clip value;
   - otherwise the layer an incoming CC edits: the shared baseline with Track Link on, the clip value, or the live
     value while recording.
-- An incoming CC is picked up from that value. One following the value playing moves the clip value, and so the curve
-  over it, by as much as the controller moved (`setValueFromFollow()`), as a gold knob turn does.
+- An incoming CC is picked up from that value. One following the value playing sets the clip value under the curve so
+  the curve plays the value sent (`setValueFromFollow()`), moving the rest of the curve with it, as a gold knob turn
+  does. It's solved from the curve's whole offset, so a curve pushed past the range keeps what lies past it, and
+  sending the same value again changes nothing.
 - An edit of a route the clip lacks sends feedback for that route only.
-- Feedback after an edit, from MIDI Follow, the gold knobs or the automation editor, reports the value the parameter
-  has, so a linked edit which failed, e.g. without a cable slot in another clip, doesn't move the controller.
+- Feedback after an edit, from MIDI Follow, the gold knobs, the automation editor or a Sound Editor menu, reports the
+  value the controller follows, which the parameter has, so a linked edit which failed, e.g. without a cable slot in
+  another clip, doesn't move the controller, and a menu edit during playback doesn't send the clip value only for the
+  next feedback to send the value playing.
 
 #### Other controls
 
