@@ -631,11 +631,21 @@ PLACE_SDRAM_TEXT Error materializeOutputParameter(Output* output, Song* song, Mo
 		polarity = static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues().polarity(id);
 	}
 	bool created = false;
+	// Routes and MIDI CCs come and go; a fixed parameter is in every manager, bound with the rest of its set.
+	bool dynamic = kind == Kind::PATCH_CABLE || kind == Kind::MIDI;
 	Error error = visitOutputParameters(
 	    output, song, owner, kind, id,
 	    [&](ModelStackWithParamId* stack, Clip*) -> Error {
-		    // A route a clip created on its own is bound to a zero baseline until its baseline slot exists.
-		    owner->bindPresetValues(stack->paramManager);
+		    // A route a clip created on its own is bound to a zero baseline until its baseline slot exists, so a
+		    // dynamic parameter's manager binds again. A fixed one's binds only if it isn't bound, e.g. on the output's
+		    // first edit, whose baselines were allocated after bindUnboundPresetValues() looked: binding walks every
+		    // parameter and route of the manager, on every knob detent or incoming CC.
+		    if (dynamic || !owner->isBoundToPresetValues(stack->paramManager)) {
+			    owner->bindPresetValues(stack->paramManager);
+		    }
+		    if (!dynamic) {
+			    return Error::NONE;
+		    }
 		    auto* collection = stack->paramCollection;
 		    bool existed = collection->getClipValueStorage(id) != nullptr;
 		    if (!existed && !materialize) {

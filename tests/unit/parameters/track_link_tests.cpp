@@ -48,6 +48,12 @@ namespace {
 class LinkedSound final : public ModControllableAudio {
 public:
 	ModFXType getModFXType() override { return ModFXType::NONE; }
+	// Counts the managers bound, so a test can tell whether an edit bound ones which were bound already.
+	bool bindPresetValues(ParamManager* manager) override {
+		++binds;
+		return ModControllableAudio::bindPresetValues(manager);
+	}
+	int32_t binds = 0;
 };
 
 // A MIDI output's owner, holding a shared baseline for each CC as a MIDI instrument does.
@@ -4317,6 +4323,26 @@ TEST(TrackLinkTests, ADeletedRoutesSlotLetsGoOfItsBaseline) {
 	CHECK(cables.patchCables[1].clipValue.isBoundTo(nullptr));
 	CHECK(LinkedWorld::hasRoute(world.a.paramManager, other));
 	LONGS_EQUAL(2 * kStrength, cables.getStrengthForRender(0));
+}
+
+// A linked edit of a fixed parameter changes the shared baseline, which every clip bound to it follows. It binds
+// no manager which is bound already: binding walks every parameter and route of a manager, and a knob turn or a
+// controller makes a linked edit on every detent or CC. A route's edit still binds, as a route a clip created on its
+// own follows a zero baseline until its baseline slot exists.
+TEST(TrackLinkTests, ALinkedEditOfAFixedParameterBindsNoBoundClip) {
+	LinkedWorld world;
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	// The first edit binds the clips to the baselines it allocates.
+	CHECK(world.output.setPresetParameter(&world.song, &world.sound, Kind::PATCHED, p, kStrength) == Error::NONE);
+	LONGS_EQUAL(kStrength, world.a.paramManager.patchedRenderValues().get(p));
+	LONGS_EQUAL(kStrength, world.b.paramManager.patchedRenderValues().get(p));
+	world.sound.binds = 0;
+	CHECK(world.output.setPresetParameter(&world.song, &world.sound, Kind::PATCHED, p, 2 * kStrength) == Error::NONE);
+	LONGS_EQUAL(0, world.sound.binds);
+	LONGS_EQUAL(2 * kStrength, world.a.paramManager.patchedRenderValues().get(p));
+	LONGS_EQUAL(2 * kStrength, world.b.paramManager.patchedRenderValues().get(p));
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	CHECK(world.sound.binds > 0);
 }
 
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
