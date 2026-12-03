@@ -79,6 +79,13 @@ void refreshRenderValues(const ParamCollectionSummary& summary) {
 void verifyRenderValue(const ParamCollectionSummary& summary, int32_t p, int32_t value) {
 	auto source = static_cast<const ParamSet*>(summary.paramCollection)->renderSource(summary);
 	parameterVerifyReads = parameterVerifyReads + 1;
+	// A ramp the collection holds in this slot is the parameter's value by definition, and every tick checks it
+	// against its curve (AutoParam::verifyHeldRamp()). It's left held: resolving it from the layers would store it
+	// back, and a build which verifies every read would then hardly ever advance a held ramp.
+	if (source.params[p].holdsRampIn(&source.values[p])) {
+		parameterVerifyHeldReads = parameterVerifyHeldReads + 1;
+		return;
+	}
 	if (value != source.resolve(p)) {
 		parameterVerifyMismatches = parameterVerifyMismatches + 1;
 		parameterVerifyLastMismatch = (static_cast<uint32_t>(source.count) << 16) | static_cast<uint32_t>(p);

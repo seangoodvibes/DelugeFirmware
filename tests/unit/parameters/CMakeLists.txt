@@ -72,6 +72,13 @@ add_executable(ParameterTests
 )
 target_compile_features(ParameterTests PRIVATE cxx_std_23)
 target_compile_definitions(ParameterTests PRIVATE IN_UNIT_TESTS=1 CPPUTEST_MEM_LEAK_DETECTION_DISABLED)
+
+# Builds the firmware sources with PARAMETER_RESOLVED_VERIFY, which checks every resolved render read against the
+# parameter's layers. The run then fails if any read mismatched.
+option(PARAMETER_TESTS_RESOLVED_VERIFY "Check every resolved render read in the parameter tests" OFF)
+if(PARAMETER_TESTS_RESOLVED_VERIFY)
+  target_compile_definitions(ParameterTests PRIVATE PARAMETER_RESOLVED_VERIFY)
+endif()
 target_include_directories(ParameterTests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/mocks/clip_iterators

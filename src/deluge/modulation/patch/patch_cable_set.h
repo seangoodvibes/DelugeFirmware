@@ -119,8 +119,12 @@ public:
 		}
 #ifdef PARAMETER_RESOLVED_VERIFY
 		parameterVerifyReads = parameterVerifyReads + 1;
-		if (std::clamp(resolvedStrengths_[c], -PatchCable::kMaxStrength, PatchCable::kMaxStrength)
-		    != patchCables[c].getValue()) {
+		// A held ramp is left held, as in verifyRenderValue().
+		if (patchCables[c].param.holdsRampIn(&resolvedStrengths_[c])) {
+			parameterVerifyHeldReads = parameterVerifyHeldReads + 1;
+		}
+		else if (std::clamp(resolvedStrengths_[c], -PatchCable::kMaxStrength, PatchCable::kMaxStrength)
+		         != patchCables[c].getValue()) {
 			parameterVerifyMismatches = parameterVerifyMismatches + 1;
 			parameterVerifyLastMismatch = 0xC0000000U | static_cast<uint32_t>(c);
 		}

@@ -138,6 +138,14 @@ public:
 	}
 	void captureState(AutoParamState& state, bool stealNodes);
 	void swapStateBasicForSetup(AutoParamState* state);
+#ifdef PARAMETER_RESOLVED_VERIFY
+	// Whether the collection holds this parameter's ramp in slot. For a verified render read: resolving the parameter
+	// from its layers would store the ramp back into the curve, so that verifying changed what playback does next.
+	[[nodiscard]] bool holdsRampIn(const int32_t* slot) const {
+		const ParamNodeVector* curve = nodes.peek();
+		return curve != nullptr && curve->heldStep_ != nullptr && curve->heldValue_ == slot;
+	}
+#endif
 	// Stores back any ramp a collection holds for this parameter, as LazyParamNodeVector::get() does.
 	// Call before the collection holding the ramp rearranges its storage.
 	void storeHeldRamp() const { static_cast<void>(nodes.get()); }

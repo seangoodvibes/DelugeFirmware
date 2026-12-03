@@ -43,6 +43,7 @@ inline volatile uint32_t parameterVerifyBumps = 0;
 inline volatile uint32_t parameterVerifyRefreshes = 0;
 inline volatile uint32_t parameterVerifyRampTicks = 0;
 inline volatile uint32_t parameterVerifyRampStores = 0;
+inline volatile uint32_t parameterVerifyHeldReads = 0;
 }
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 #endif

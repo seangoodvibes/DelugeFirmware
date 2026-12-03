@@ -3466,6 +3466,9 @@ TEST(TrackLinkTests, ALiveInputUpdatesOnlyItsOwnResolvedValue) {
 	// An automated parameter's live value overrides its curve, which also changes only its own resolved value.
 	CHECK(lane->autoParam->setNodeAtPos(0, kStrength, false) >= 0);
 	CHECK(lane->autoParam->setNodeAtPos(8, 3 * kStrength, false) >= 0);
+	// As the firmware does when a parameter gains automation, so the set's summary agrees with the curve.
+	world.a.paramManager.getPatchedParamSet()->paramHasAutomationNow(world.a.paramManager.getPatchedParamSetSummary(),
+	                                                                 p);
 	lane->autoParam->grabValueFromPos(0, 16);
 	static_cast<void>(world.a.paramManager.patchedRenderValues());
 	static_cast<void>(world.b.paramManager.patchedRenderValues());
@@ -4201,6 +4204,23 @@ TEST(TrackLinkTests, AHeldRampFollowsTheCurveThroughEditsWithoutAllocating) {
 		expected += step;
 		LONGS_EQUAL(expected, *slot);
 	}
+#ifdef PARAMETER_RESOLVED_VERIFY
+	// A build which verifies every render read leaves a held ramp held, so ticks with a read between them advance it
+	// as ticks alone do, and each is checked against its curve.
+	const uint32_t held_ticks = parameterVerifyRampTicks;
+	const uint32_t held_reads = parameterVerifyHeldReads;
+	const uint32_t mismatches = parameterVerifyMismatches;
+	world.a.paramManager.tickSamples(kSamples, stack);
+	expected += step;
+	for (int32_t i = 0; i < 10; ++i) {
+		LONGS_EQUAL(expected, world.a.paramManager.patchedRenderValues().get(p));
+		world.a.paramManager.tickSamples(kSamples, stack);
+		expected += step;
+	}
+	LONGS_EQUAL(11, parameterVerifyRampTicks - held_ticks);
+	LONGS_EQUAL(10, parameterVerifyHeldReads - held_reads);
+	LONGS_EQUAL(mismatches, parameterVerifyMismatches);
+#endif
 	// Reading through the layers stores the ramp back into the curve, which then agrees.
 	LONGS_EQUAL(expected, patched->params[p].getCurrentValue());
 	LONGS_EQUAL(expected, world.a.paramManager.patchedRenderValues().get(p));

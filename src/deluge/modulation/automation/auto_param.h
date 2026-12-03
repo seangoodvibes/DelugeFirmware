@@ -42,6 +42,9 @@ public:
 	using AutoParamData::searchNodes;
 
 	using AutoParamData::getAutomationOffset;
+#ifdef PARAMETER_RESOLVED_VERIFY
+	using AutoParamData::holdsRampIn;
+#endif
 	using AutoParamData::getClipValue;
 	using AutoParamData::getCurrentValue;
 	using AutoParamData::getNodeValue;

@@ -565,7 +565,10 @@ the automation summary.
 - So while a song plays without edits, nothing is resolved again, and an edit costs one resolution of each
   collection that renders afterwards.
 - Building with `PARAMETER_RESOLVED_VERIFY` defined checks every resolved read against the layers, and counts
-  reads, mismatches, version changes and resolutions in global variables for emulator inspection.
+  reads, mismatches, version changes and resolutions in global variables for emulator inspection. A read of a
+  parameter whose ramp its collection holds is counted (`parameterVerifyHeldReads`) and left alone, as resolving it
+  would store the ramp back into its curve: each tick checks a held ramp against its curve instead. The host tests
+  built this way (`-DPARAMETER_TESTS_RESOLVED_VERIFY=ON`) fail if any read mismatched.
 
 ### Held ramps
 
