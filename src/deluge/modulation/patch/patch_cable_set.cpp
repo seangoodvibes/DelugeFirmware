@@ -164,7 +164,8 @@ int32_t* PatchCableSet::resolvedValueSlot(int32_t paramId) {
 }
 
 void PatchCableSet::refreshResolved() const {
-	for (int32_t c = 0; c < kMaxNumPatchCables; ++c) {
+	// The set's cables only: a slot past them holds nothing rendering reads.
+	for (int32_t c = 0; std::cmp_less(c, numPatchCables); ++c) {
 		resolvedStrengths_[c] = patchCables[c].param.getValueForRender();
 	}
 	resolvedVersion_ = parameter_value_epoch;
@@ -757,6 +758,9 @@ bool PatchCableSet::deletePatchCable(ModelStackWithParamCollection const* modelS
 		}
 	}
 	numPatchCables--;
+	// The slot now past the end still holds the deleted cable, or a copy of the one moved out of it, whose clip value
+	// points at a baseline its output can free.
+	patchCables[numPatchCables].clipValue = ClipParamValue{};
 	return true;
 }
 

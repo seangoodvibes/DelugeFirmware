@@ -4281,4 +4281,22 @@ TEST(TrackLinkTests, ANodeEventLeavesTheBaselineUnread) {
 	lane->autoParam->deleteAutomationBasicForSetup();
 }
 
+// Deleting a route leaves a slot past the set's cables, holding the deleted cable or a copy of the one moved out of
+// it. Its clip value lets go of the baseline it followed, which its output can free, and the route left still plays
+// its strength.
+TEST(TrackLinkTests, ADeletedRoutesSlotLetsGoOfItsBaseline) {
+	LinkedWorld world;
+	const int32_t other = otherRoute(0);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	CHECK(world.setLinked(other, 2 * kStrength) == Error::NONE);
+	auto& cables = LinkedWorld::cables(world.a.paramManager);
+	LONGS_EQUAL(2, cables.numPatchCables);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	CHECK(cables.deleteRoute(world.stack(memory, world.a, kRoute), kRoute));
+	LONGS_EQUAL(1, cables.numPatchCables);
+	CHECK(cables.patchCables[1].clipValue.isBoundTo(nullptr));
+	CHECK(LinkedWorld::hasRoute(world.a.paramManager, other));
+	LONGS_EQUAL(2 * kStrength, cables.getStrengthForRender(0));
+}
+
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
