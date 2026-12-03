@@ -478,9 +478,13 @@ private:
 
 // The undo record of a linked edit, joining one already in the open action. A new one notes, before the edit,
 // where its route is.
+// Where linked edits being made come from, for the action logger, which refuses most actions from a UI which isn't the
+// root. Edits held while a song was written apply under the save screen (Output::SongWrite).
+ActionOrigin linked_edit_origin = ActionOrigin::LINKED_PARAMETER_MENU;
+
 PLACE_SDRAM_TEXT PresetParamChange* recordPresetChange(Output* output, Song* song, ModControllable* owner, Kind kind,
                                                        int32_t id, int32_t previous) {
-	Action* action = actionLogger.getParameterChangeAction(ActionOrigin::LINKED_PARAMETER_MENU);
+	Action* action = actionLogger.getParameterChangeAction(linked_edit_origin);
 	if (action == nullptr) {
 		return nullptr;
 	}
@@ -793,6 +797,9 @@ PLACE_SDRAM_TEXT Output::SongWrite::SongWrite(Song* song) {
 PLACE_SDRAM_TEXT Output::SongWrite::~SongWrite() {
 	Song* song = writing_song;
 	writing_song = nullptr;
+	// The save screen is still the current UI, which the action logger would otherwise refuse the edits' undo
+	// records from, leaving them applied and not undoable.
+	linked_edit_origin = ActionOrigin::HELD_LINKED_EDIT;
 	for (const HeldEdit& edit : std::span(held_edits, num_held_edits)) {
 		std::optional<CreatedRoutePolarity> polarity;
 		if (edit.polarity.has_value()) {
@@ -803,6 +810,7 @@ PLACE_SDRAM_TEXT Output::SongWrite::~SongWrite() {
 			display->displayError(error);
 		}
 	}
+	linked_edit_origin = ActionOrigin::LINKED_PARAMETER_MENU;
 	num_held_edits = 0;
 	if (held_edits != nullptr) {
 		delugeDealloc(held_edits);
@@ -810,12 +818,30 @@ PLACE_SDRAM_TEXT Output::SongWrite::~SongWrite() {
 	}
 }
 
+PLACE_SDRAM_TEXT std::optional<int32_t> Output::SongWrite::held(Output const* output, ModControllable const* owner,
+                                                                Kind kind, int32_t id) {
+	for (int32_t i = num_held_edits - 1; i >= 0; --i) {
+		const HeldEdit& edit = held_edits[i];
+		if (edit.output == output && edit.owner == owner && edit.kind == kind && edit.id == id) {
+			return edit.value;
+		}
+	}
+	return std::nullopt;
+}
+
 PLACE_SDRAM_TEXT bool Output::SongWrite::hold(Output* output, ModControllable* owner, Kind kind, int32_t id,
                                               int32_t value) {
 	std::optional<Polarity> polarity = CreatedRoutePolarity::current();
-	// A later edit of the same parameter replaces the one held, keeping its place.
-	for (HeldEdit& edit : std::span(held_edits, num_held_edits)) {
+	// A later edit of the same parameter replaces the latest one held, keeping its place, so a control swept during
+	// the write holds one edit. The exception is a route's edit which clears it where the one held creates it, or
+	// the other way round: the edits made between the two may count on the slot the first freed or took, so it's
+	// held after them, in the order made.
+	for (int32_t i = num_held_edits - 1; i >= 0; --i) {
+		HeldEdit& edit = held_edits[i];
 		if (edit.output == output && edit.owner == owner && edit.kind == kind && edit.id == id) {
+			if (kind == Kind::PATCH_CABLE && (edit.value == 0) != (value == 0)) {
+				break;
+			}
 			edit.value = value;
 			if (polarity.has_value()) {
 				edit.polarity = polarity;

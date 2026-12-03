@@ -122,7 +122,27 @@ bool ParamCollection::holdRegionValue(ModelStackWithAutoParam* modelStack, uint3
 }
 
 int32_t ParamCollection::getValueForControl(ModelStackWithParamId const* modelStack) {
+	// A linked edit made while a song is written waits for the write, leaving the baseline as it was. The control
+	// reads the value waiting, as if the edit had applied.
+	if (Output::SongWrite::writing()) [[unlikely]] {
+		if (std::optional<int32_t> held = heldLinkedValue(modelStack)) {
+			return *held;
+		}
+	}
 	return getValueForControl(modelStack->paramId, modelStack);
+}
+
+// Out of line, so the read above, which is in internal RAM, grows by a call and not by this.
+[[gnu::noinline]] PLACE_SDRAM_TEXT std::optional<int32_t>
+ParamCollection::heldLinkedValue(ModelStackWithParamId const* modelStack) {
+	using namespace deluge::modulation::params;
+	// Only an edit of the shared baseline is held, so only a control which reads the baseline reads one.
+	auto* output = getLinkedOutput(modelStack);
+	if (output == nullptr
+	    || controlLayer(getParamKind(), true, controlsEditClipValue(modelStack), true) != ControlLayer::PRESET) {
+		return std::nullopt;
+	}
+	return Output::SongWrite::held(output, modelStack->modControllable, getParamKind(), modelStack->paramId);
 }
 
 PLACE_SDRAM_TEXT bool ParamCollection::controlFollowsPlayingValue(ModelStackWithAutoParam const* modelStack) {

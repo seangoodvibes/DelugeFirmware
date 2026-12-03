@@ -17,6 +17,7 @@
 
 #pragma once
 #include <cstdint>
+#include <optional>
 
 #include "modulation/params/param.h"
 
@@ -58,6 +59,11 @@ public:
 	static bool controlsEditClipValue(ModelStackWithThreeMainThings const* modelStack);
 	// Collections choose which value layer their normal panel controls edit.
 	int32_t getValueForControl(ModelStackWithParamId const* modelStack);
+	// The value a linked edit of the parameter holds while a song is written (Output::SongWrite), if a control of
+	// it edits the shared baseline and one is held. Without this a control reads the baseline from before the
+	// write for as long as it lasts: a relative controller's steps each start from there, so only the last
+	// counts, and an absolute one's return to where it began is taken for no change and dropped.
+	std::optional<int32_t> heldLinkedValue(ModelStackWithParamId const* modelStack);
 	virtual int32_t getValueForControl(int32_t paramId, ModelStackWithThreeMainThings const* modelStack) = 0;
 	// A MIDI controller following the parameter (MIDI Follow) shows what the mod-encoder indicators do: the value
 	// playing while a control edits an automated parameter's clip value during playback, otherwise the layer a control

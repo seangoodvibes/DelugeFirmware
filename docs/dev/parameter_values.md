@@ -272,9 +272,17 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
   until the song is written (`Output::SongWrite`). The song then holds every shared baseline, route and polarity as
   at the start of the write, and every clip against them: an edit applied partway could split clips written before
   and after it, drop a cleared route from the clips written after, or give a reused baseline slot another route's
-  strength. Once the song is written, the edits apply in the order made, each recorded for undo as usual; a later
-  edit of the same parameter replaces one held. The table holding them is allocated when the first arrives. An edit
-  without room to be held, past 64 parameters or without memory, is refused, changing nothing.
+  strength. The table holding them is allocated when the first arrives. An edit without room to be held, past 64
+  or without memory, is refused, changing nothing.
+  - A control reads the value held for its parameter (`Output::SongWrite::held()`), as if the edit had applied. So
+    a relative controller's steps add up, and an absolute one moved away and back ends where it began: read
+    against the baseline from before the write, its return would be taken for no change and dropped.
+  - Once the song is written, the edits apply in the order made. A later edit of the same parameter replaces the
+    one held, keeping its place, so a control swept during the write holds one edit. A route's edit which clears
+    it where the one held creates it, or the other way round, is held after the others instead: edits made between
+    the two may count on the slot the first freed or took.
+  - Each is recorded for undo. They apply under the save screen, which the action logger otherwise takes no
+    parameter action from (`ActionOrigin::HELD_LINKED_EDIT`).
 - An edit of one clip's values still applies at once, as each parameter is written from a copy taken before its
   first write.
 - A route gone by the time it's written, e.g. cleared, is written as a route the clip lost, so the routes

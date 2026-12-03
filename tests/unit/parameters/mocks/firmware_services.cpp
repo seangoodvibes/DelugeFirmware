@@ -4,6 +4,7 @@
 #include "CppUTest/TestHarness.h"
 #include "dsp/granular/GranularProcessor.h"
 #include "gui/l10n/l10n.h"
+#include "gui/ui/save/save_song_ui.h"
 #include "gui/ui/sound_editor.h"
 #include "gui/ui/ui.h"
 #include "gui/views/arranger_view.h"
@@ -81,10 +82,12 @@ TestDisplay test_display;
 } // namespace
 deluge::hid::Display* display = &test_display;
 
-// No UI is shown: there's no current or root UI, UI mode or clip, and nothing to redraw.
+// No UI is shown: there's no current or root UI, UI mode or clip, and nothing to redraw. A test can put the save
+// screen up, which is where a song is written from.
+bool parameter_test::song_save_ui_open = false;
 namespace deluge::gui {
 UI* getCurrentUI() {
-	return nullptr;
+	return parameter_test::song_save_ui_open ? &saveSongUI : nullptr;
 }
 RootUI* getRootUI() {
 	return nullptr;

@@ -162,8 +162,9 @@ public:
 		inline static std::optional<Polarity> active_polarity;
 	};
 	// While a song is written, linked edits, e.g. from a learned controller whose MIDI input the write services, wait
-	// and apply in order once it's written, each recorded for undo as usual. The song then holds every shared baseline,
-	// route and polarity as at the start of the write, and every clip against them. Edits of one clip apply at once.
+	// and apply in order once it's written, each recorded for undo. The song then holds every shared baseline, route
+	// and polarity as at the start of the write, and every clip against them. Edits of one clip apply at once.
+	// Controls read the value waiting (held()), so they behave as if the edit had applied.
 	class SongWrite {
 	public:
 		explicit SongWrite(Song* song);
@@ -173,6 +174,9 @@ public:
 		SongWrite(SongWrite&&) = delete;
 		SongWrite& operator=(SongWrite&&) = delete;
 		[[nodiscard]] static bool writing() { return writing_song != nullptr; }
+		// The value the latest edit waiting for a parameter gives it, if one is.
+		[[nodiscard]] static std::optional<int32_t> held(Output const* output, ModControllable const* owner,
+		                                                 deluge::modulation::params::Kind kind, int32_t id);
 
 	private:
 		friend class Output;

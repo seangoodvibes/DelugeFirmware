@@ -19,7 +19,7 @@
 #include "model/action/action.h"
 
 // Callers which may create an undo action from a UI which otherwise can't.
-enum class ActionOrigin { DEFAULT, RESET_PARAM_VALUES, LINKED_PARAMETER_MENU };
+enum class ActionOrigin { DEFAULT, RESET_PARAM_VALUES, LINKED_PARAMETER_MENU, HELD_LINKED_EDIT };
 
 constexpr ActionType parameterChangeActionType(bool recordingNormally, bool clockActive) {
 	return recordingNormally && clockActive ? ActionType::RECORD : ActionType::PARAM_UNAUTOMATED_VALUE_CHANGE;
@@ -27,7 +27,8 @@ constexpr ActionType parameterChangeActionType(bool recordingNormally, bool cloc
 
 constexpr bool actionAllowedFromUI(bool root, bool soundEditor, bool gridEditor, bool patternLoader,
                                    ActionOrigin origin) {
-	// Reset Param Values creates its action from its confirmation menu.
+	// Reset Param Values creates its action from its confirmation menu. A linked edit held while a song was written
+	// applies as the write ends, which is under the save screen.
 	return root || patternLoader || (soundEditor && (gridEditor || origin == ActionOrigin::LINKED_PARAMETER_MENU))
-	       || origin == ActionOrigin::RESET_PARAM_VALUES;
+	       || origin == ActionOrigin::RESET_PARAM_VALUES || origin == ActionOrigin::HELD_LINKED_EDIT;
 }

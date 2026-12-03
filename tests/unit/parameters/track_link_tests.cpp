@@ -3987,6 +3987,131 @@ TEST(TrackLinkTests, ALinkedEditRefusedDuringASongSaveChangesNothing) {
 	CHECK(routes.polarity(kRoute) == chosen_polarity);
 }
 
+// A linked edit held while a song is written leaves the baseline as it was, but a control reads the value held. So
+// the steps of a relative controller turned during the write add up, where each started from the baseline before the
+// write and only the last counted.
+TEST(TrackLinkTests, ARelativeControllersStepsAddUpDuringASongSave) {
+	LinkedWorld world;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = patchedLane(memory, world, world.a, params::LOCAL_LPF_FREQ);
+	auto* set = lane->paramCollection;
+	auto knob = [&] { return set->paramValueToKnobPos(set->getValueForControl(lane), lane); };
+	auto step_up = [&] { set->setValueFromControl(set->knobPosToParamValue(knob() + 1, lane), lane); };
+	const int32_t start = knob();
+	const int32_t* baseline = world.sound.getPresetValueStorage(Kind::PATCHED, params::LOCAL_LPF_FREQ);
+	CHECK(baseline != nullptr);
+	const int32_t before = *baseline;
+	{
+		Output::SongWrite writing(&world.song);
+		step_up();
+		LONGS_EQUAL(start + 1, knob());
+		step_up();
+		LONGS_EQUAL(start + 2, knob());
+		// The baseline itself waits for the write.
+		LONGS_EQUAL(before, *baseline);
+	}
+	LONGS_EQUAL(start + 2, knob());
+	LONGS_EQUAL(set->knobPosToParamValue(start + 2, lane), *baseline);
+}
+
+// An absolute controller, as MIDI Follow reads one, is compared with the parameter's value and ignored where they
+// agree. Moved away and back during a song's write, its return is compared with the value held, not the baseline
+// from before the write, so it isn't dropped leaving the parameter where the controller no longer is.
+TEST(TrackLinkTests, AnAbsoluteControllerMovedAwayAndBackDuringASongSaveEndsWhereItBegan) {
+	LinkedWorld world;
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = patchedLane(memory, world, world.a, params::LOCAL_LPF_FREQ);
+	auto* set = lane->paramCollection;
+	auto knob = [&] { return set->paramValueToKnobPos(set->getValueForFollow(lane), lane); };
+	auto move_to = [&](int32_t position) {
+		if (position != knob()) {
+			set->setValueFromFollow(set->knobPosToParamValue(position, lane), lane);
+		}
+	};
+	const int32_t start = knob();
+	{
+		Output::SongWrite writing(&world.song);
+		move_to(start + 8);
+		LONGS_EQUAL(start + 8, knob());
+		move_to(start);
+		LONGS_EQUAL(start, knob());
+	}
+	LONGS_EQUAL(start, knob());
+}
+
+// Route edits held while a song is written apply in the order made where that matters. With every route slot in
+// use, clearing one route makes room to create another, and clearing a third to create the first again: held, the
+// first route's second edit doesn't take the place of its first, which would create the other route before a slot
+// was free. The same edits outside a write are the control.
+TEST(TrackLinkTests, RouteEditsHeldDuringASongSaveApplyInTheOrderMade) {
+	const int32_t replacement = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	for (bool during_save : {false, true}) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		for (int32_t i = 0; world.sound.getPresetPatchCableValues().count < kMaxNumPatchCables; ++i) {
+			CHECK(world.setLinked(otherRoute(i), kStrength) == Error::NONE);
+		}
+		parameter_test::displayed_error = Error::NONE;
+		{
+			std::optional<Output::SongWrite> writing;
+			if (during_save) {
+				writing.emplace(&world.song);
+			}
+			CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+			CHECK(world.setLinked(replacement, kStrength) == Error::NONE);
+			CHECK(world.setLinked(otherRoute(0), 0) == Error::NONE);
+			CHECK(world.setLinked(kRoute, 2 * kStrength) == Error::NONE);
+		}
+		Error shown = parameter_test::displayed_error;
+		parameter_test::displayed_error = Error::NONE;
+		CHECK(shown == Error::NONE);
+		LONGS_EQUAL(kStrength, world.linkedValue(replacement));
+		LONGS_EQUAL(2 * kStrength, world.linkedValue(kRoute));
+		LONGS_EQUAL(0, world.linkedValue(otherRoute(0)));
+	}
+}
+
+// A control swept during a song's write still holds one edit, however many values it sends, so the 64 edits there's
+// room for aren't used up by one fader: a route's strength changed 200 times, and a fixed parameter as often, leave
+// room for the rest.
+TEST(TrackLinkTests, AControlSweptDuringASongSaveHoldsOneEdit) {
+	LinkedWorld world;
+	constexpr auto p = params::LOCAL_LPF_FREQ;
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	parameter_test::displayed_error = Error::NONE;
+	{
+		Output::SongWrite writing(&world.song);
+		for (int32_t i = 1; i <= 200; ++i) {
+			CHECK(world.setLinked(kRoute, kStrength + i) == Error::NONE);
+			CHECK(world.output.setPresetParameter(&world.song, &world.sound, Kind::PATCHED, p, i) == Error::NONE);
+		}
+	}
+	CHECK(parameter_test::displayed_error == Error::NONE);
+	LONGS_EQUAL(kStrength + 200, world.linkedValue(kRoute));
+	LONGS_EQUAL(200, *world.sound.getPresetValueStorage(Kind::PATCHED, p));
+}
+
+// The edits held apply as the write ends, when the save screen is still the current UI. The action logger makes no
+// action from a UI which isn't the root, so it's told where these come from: each is recorded, and undo takes it back.
+TEST(TrackLinkTests, AnEditHeldDuringASongSaveIsRecordedForUndoUnderTheSaveScreen) {
+	LinkedWorld world;
+	LinkedWorld::forgetUndo();
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = patchedLane(memory, world, world.a, params::LOCAL_LPF_FREQ);
+	const int32_t before = lane->paramCollection->getValueForControl(lane);
+	parameter_test::song_save_ui_open = true;
+	{
+		Output::SongWrite writing(&world.song);
+		lane->paramCollection->setValueFromControl(kStrength, lane);
+	}
+	parameter_test::song_save_ui_open = false;
+	LONGS_EQUAL(kStrength, lane->paramCollection->getValueForControl(lane));
+	CHECK(LinkedWorld::numUndoRecords() > 0);
+	LinkedWorld::undo();
+	LONGS_EQUAL(before, lane->paramCollection->getValueForControl(lane));
+	LinkedWorld::forgetUndo();
+}
+
 // A controller following a curve pushed past the range sets the clip value under it from the curve's whole offset, so
 // sending the same value again doesn't move it further.
 TEST(TrackLinkTests, AFollowingControllerSettingTheSameValueAgainChangesNothing) {

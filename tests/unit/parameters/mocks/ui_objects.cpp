@@ -47,6 +47,7 @@ TYPED_PLACEHOLDER(soundEditor, "_ZTIN6deluge3gui11SoundEditorE");
 alignas(std::max_align_t) unsigned char audioClipView[1];
 alignas(std::max_align_t) unsigned char keyboardScreen[1];
 alignas(std::max_align_t) unsigned char loadPatternUI[1];
+alignas(std::max_align_t) unsigned char saveSongUI[1];
 } // namespace deluge::gui
 TYPED_PLACEHOLDER(session, "_ZTI7Session");
 // Not polymorphic, so it has no vptr to check.
@@ -59,6 +60,7 @@ alignas(std::max_align_t) unsigned char automationView[1];
 alignas(std::max_align_t) unsigned char instrumentClipView[1];
 alignas(std::max_align_t) unsigned char keyboardScreen[1];
 alignas(std::max_align_t) unsigned char loadPatternUI[1];
+alignas(std::max_align_t) unsigned char saveSongUI[1];
 alignas(std::max_align_t) unsigned char sessionView[1];
 alignas(std::max_align_t) unsigned char soundEditor[1];
 } // namespace deluge::gui
