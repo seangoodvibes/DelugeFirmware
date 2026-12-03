@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-311 parameter tests, in the binaries described below.
+312 parameter tests, in the binaries described below. One of them is only in the build which verifies render reads.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
 automation relative to the clip value), how those layers are stored, edited, saved, loaded and rendered, and
@@ -485,6 +485,7 @@ them.
 | `ALiveInputUpdatesOnlyItsOwnResolvedValue` | TrackLinkTests | A live input, e.g. a learned CC, changes one parameter. Only its own resolved render value changes, so other playing clips, which may be on other tracks, don't resolve all of theirs again. |
 | `ALiveInputToARouteUpdatesOnlyItsOwnResolvedStrength` | TrackLinkTests | A live input to a route's strength updates only the strength its set resolved for that cable. |
 | `AHeldRampFollowsTheCurveThroughEditsWithoutAllocating` | TrackLinkTests | An interpolating parameter ticked as rendering ticks it holds its ramp in the collection, and its resolved value follows the curve's arithmetic through a clip value edit and a linked baseline edit made mid-ramp. No tick allocates: the step array came with the automation. |
+| `AVerifyBuildCatchesAHeldRampSteppingOffItsCurve` | TrackLinkTests | Only in the build which verifies render reads. It leaves a held ramp held, so each tick's check is all that covers one. The check compares the step the collection holds with the curve's: a ramp advancing by half its curve's step is counted as a mismatch, where the check passed it. |
 | `ALinkedEditOfAFixedParameterBindsNoBoundClip` | TrackLinkTests | A linked edit of a fixed parameter binds no manager which is bound already, as binding walks every parameter and route of a manager and a knob turn makes a linked edit on every detent. The output's first edit, which allocates the baselines, and a route's edit still bind. |
 | `ADeletedRoutesSlotLetsGoOfItsBaseline` | TrackLinkTests | Deleting a route leaves a slot past the set's cables, holding the deleted cable or a copy of the one moved out of it. Its clip value lets go of the baseline it followed, and the route left still plays its strength. |
 | `ANodeEventLeavesTheBaselineUnread` | TrackLinkTests | Playback's node events and changes of play position work from the base the curve was last evaluated against while that's current, as ticks do, so a playing curve doesn't read its baseline. An announced baseline change is taken up. |

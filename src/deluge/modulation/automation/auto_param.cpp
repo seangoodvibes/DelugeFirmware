@@ -1025,13 +1025,19 @@ int64_t AutoParam::consumeFloatInterpolationIncrement(float value_increment) {
 }
 
 #ifdef PARAMETER_RESOLVED_VERIFY
-// Checks a ramp held by the collection against the curve it belongs to.
+// Checks a ramp held by the collection against the curve it belongs to: that the curve's ramp is held in these slots,
+// that the step the tick advanced by is still the curve's, and that the value it advanced from is one the layers give.
 void AutoParam::verifyHeldRamp(int32_t old_value, const int32_t* slot, const int32_t* ramp_slot) const {
 	parameterVerifyRampTicks = parameterVerifyRampTicks + 1;
 	const ParamNodeVector* held = nodes.peek();
 	if (held == nullptr || held->heldStep_ != ramp_slot || held->heldValue_ != slot) {
 		parameterVerifyMismatches = parameterVerifyMismatches + 1;
 		parameterVerifyLastMismatch = 0xA1000000U;
+	}
+	// Anything which changes the curve's step stores the ramp first, so the two agree for as long as it's held.
+	else if (int64_t{*ramp_slot} != held->valueIncrementPerHalfTick) {
+		parameterVerifyMismatches = parameterVerifyMismatches + 1;
+		parameterVerifyLastMismatch = 0xA2000000U;
 	}
 	else if (old_value
 	         != ClipParamValue::resolve(int64_t{clipValue()->getValue()}

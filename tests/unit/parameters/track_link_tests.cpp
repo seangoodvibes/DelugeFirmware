@@ -4235,6 +4235,52 @@ TEST(TrackLinkTests, AHeldRampFollowsTheCurveThroughEditsWithoutAllocating) {
 	patched->params[p].deleteAutomationBasicForSetup();
 }
 
+#ifdef PARAMETER_RESOLVED_VERIFY
+// A build which verifies render reads leaves a held ramp held, so nothing resolves it from its layers. Each tick's
+// check is then all that covers it, and it compares the step the collection holds with the curve's: a ramp advancing
+// by another step is counted as a mismatch.
+TEST(TrackLinkTests, AVerifyBuildCatchesAHeldRampSteppingOffItsCurve) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr auto p = params::LOCAL_OSC_A_VOLUME;
+	auto& manager = world.a.paramManager;
+	auto* set = manager.getPatchedParamSet();
+	CHECK(set->params[p].setNodeAtPos(0, 0, true) >= 0);
+	CHECK(set->params[p].setNodeAtPos(16, kStrength, true) >= 0);
+	set->paramHasAutomationNow(manager.getPatchedParamSetSummary(), p);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack =
+	    setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a, &manager);
+	world.a.lastProcessedPos = 0;
+	manager.setPlayPos(0, stack, false);
+	manager.processCurrentPos(stack, 0, false);
+	const auto* curve = static_cast<const ParamNodeVector*>(set->params[p].nodeStorageIdentity());
+	parameter_test::time_per_internal_tick_inverse = 1U << 20;
+	LONGS_EQUAL(0, manager.patchedRenderValues().get(p));
+	manager.tickSamples(128, stack);
+	CHECK(set->params[p].holdsRampIn(set->resolvedValueSlot(p)));
+	CHECK(curve->heldStep_ != nullptr);
+	LONGS_EQUAL(curve->valueIncrementPerHalfTick, *curve->heldStep_);
+	// A held ramp ticking by its curve's step is no mismatch.
+	const uint32_t before = parameterVerifyMismatches;
+	const uint32_t last_before = parameterVerifyLastMismatch;
+	manager.tickSamples(128, stack);
+	LONGS_EQUAL(before, parameterVerifyMismatches);
+	// One ticking by half of it is.
+	*curve->heldStep_ /= 2;
+	manager.tickSamples(128, stack);
+	const uint32_t detected = parameterVerifyMismatches - before;
+	const uint32_t reported = parameterVerifyLastMismatch;
+	// The run fails on any mismatch left counted, so the one made here is taken back.
+	parameterVerifyMismatches = before;
+	parameterVerifyLastMismatch = last_before;
+	parameter_test::time_per_internal_tick_inverse = 0;
+	set->params[p].deleteAutomationBasicForSetup();
+	LONGS_EQUAL(1, detected);
+	LONGS_EQUAL(0xA2000000U, reported);
+}
+#endif
+
 // A clone of an automated collection gets a step array of its own with the automation it copies, so its first tick
 // doesn't allocate either.
 TEST(TrackLinkTests, ACloneOfAnAutomatedSetTicksWithoutAllocating) {
