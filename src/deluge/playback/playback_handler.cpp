@@ -3219,6 +3219,8 @@ void PlaybackHandler::pitchBendReceived(MIDICable& cable, uint8_t channel, uint8
 	ModelStack* modelStack = setupModelStackWithSong(modelStackMemory, currentSong);
 
 	dealingWithReceivedMIDIPitchBendRightNow = true;
+	// While a song is written, a learned parameter's edit waits for it (Output::SongWrite).
+	Output::SongWrite::beginInput();
 
 	// See if pitch bend received should be processed by midi follow mod
 	midiFollow.pitchBendReceived(cable, channel, data1, data2, doingMidiThru, modelStack);
@@ -3245,6 +3247,11 @@ void PlaybackHandler::pitchBendReceived(MIDICable& cable, uint8_t channel, uint8
 		}
 	}
 
+	Output::SongWrite::endInput({.cable = &cable,
+	                             .kind = Output::SongWrite::Input::PITCH_BEND,
+	                             .channel = channel,
+	                             .data1 = data1,
+	                             .data2 = data2});
 	dealingWithReceivedMIDIPitchBendRightNow = false;
 }
 
@@ -3276,6 +3283,18 @@ void PlaybackHandler::midiCCReceived(MIDICable& cable, uint8_t channel, uint8_t 
 
 	char modelStackMemory[MODEL_STACK_MAX_SIZE];
 	ModelStack* modelStack = setupModelStackWithSong(modelStackMemory, currentSong);
+
+	// While a song is written, a parameter's edit waits for it (Output::SongWrite).
+	Output::SongWrite::beginInput();
+	offerReceivedCCToParams(cable, channel, ccNumber, value, doingMidiThru, modelStack, isMPE);
+	Output::SongWrite::endInput(
+	    {.cable = &cable, .kind = Output::SongWrite::Input::CC, .channel = channel, .data1 = ccNumber, .data2 = value});
+}
+
+// The parameter handlers, and while not replaying input which waited for a song's write, the instruments too.
+void PlaybackHandler::offerReceivedCCToParams(MIDICable& cable, uint8_t channel, uint8_t ccNumber, uint8_t value,
+                                              bool* doingMidiThru, ModelStack* modelStack, bool isMPE) {
+	char modelStackMemory[MODEL_STACK_MAX_SIZE];
 
 	// See if midi cc received should be processed by midi follow mode
 	midiFollow.midiCCReceived(cable, channel, ccNumber, value, doingMidiThru, modelStack);
@@ -3309,7 +3328,35 @@ void PlaybackHandler::midiCCReceived(MIDICable& cable, uint8_t channel, uint8_t 
 				                                           modelStackWithTimelineCounter);
 			}
 
-			thisOutput->offerReceivedCC(modelStackWithTimelineCounter, cable, channel, ccNumber, value, doingMidiThru);
+			if (!Output::SongWrite::replaying()) {
+				thisOutput->offerReceivedCC(modelStackWithTimelineCounter, cable, channel, ccNumber, value,
+				                            doingMidiThru);
+			}
+		}
+	}
+}
+
+// Input which waited for a song's write, handled as it would have been as it arrived, but for what was handled then:
+// live expression, MIDI thru, the sound editor's, MIDI learn's and learned commands' use of it.
+void replayParameterInput(const Output::SongWrite::WaitingInput& input) {
+	if (currentSong == nullptr) {
+		return;
+	}
+	MIDICable& cable = *input.cable;
+	char modelStackMemory[MODEL_STACK_MAX_SIZE];
+	ModelStack* modelStack = setupModelStackWithSong(modelStackMemory, currentSong);
+	bool thru = false;
+	if (input.kind == Output::SongWrite::Input::CC) {
+		bool isMPE = cable.ports[MIDI_DIRECTION_INPUT_TO_DELUGE].isChannelPartOfAnMPEZone(input.channel);
+		playbackHandler.offerReceivedCCToParams(cable, input.channel, input.data1, input.data2, &thru, modelStack,
+		                                        isMPE);
+		return;
+	}
+	// A pitch bend's parameter use is only through learned knobs, not MIDI Follow, and never on an MPE member channel.
+	for (Output* output = currentSong->firstOutput; output != nullptr; output = output->next) {
+		ModelStackWithTimelineCounter* stack = modelStack->addTimelineCounter(output->getActiveClip());
+		if (stack->timelineCounterIsSet()) {
+			output->offerReceivedPitchBendToLearnedParams(cable, input.channel, input.data1, input.data2, stack);
 		}
 	}
 }

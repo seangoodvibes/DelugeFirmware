@@ -2,6 +2,7 @@
 // host. Their constructors here set only their members' own defaults; every virtual here fails if called, as Track
 // Link mustn't reach it.
 #include "CppUTest/TestHarness.h"
+#include "mocks/sound_services.h"
 #include "model/clip/clip.h"
 #include "model/clip/instrument_clip.h"
 #include "model/fx/stutterer.h"
@@ -37,6 +38,16 @@ NoteRow* InstrumentClip::getNoteRowForDrum(Drum* /*drum*/, int32_t* /*getIndex*/
 }
 NoteRow* NoteRowVector::getElement(int32_t /*index*/) {
 	unexpectedCall();
+}
+
+// The playback handler replays MIDI input which waited for a song's write through its parameter handlers. A test
+// sets the handler its input goes to.
+void (*parameter_test::replay_parameter_input)(const Output::SongWrite::WaitingInput& input) = nullptr;
+void replayParameterInput(const Output::SongWrite::WaitingInput& input) {
+	if (parameter_test::replay_parameter_input == nullptr) {
+		unexpectedCall();
+	}
+	parameter_test::replay_parameter_input(input);
 }
 
 // The action logger copies these two when it starts an action, so they have the values the firmware's constructor

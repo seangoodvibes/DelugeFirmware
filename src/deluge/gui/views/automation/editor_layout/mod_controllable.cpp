@@ -96,9 +96,11 @@ void AutomationEditorLayoutModControllable::renderAutomationEditor(
     ModelStackWithAutoParam* modelStackWithParam, Clip* clip, RGB image[][kDisplayWidth + kSideBarWidth],
     uint8_t occupancyMask[][kDisplayWidth + kSideBarWidth], int32_t renderWidth, int32_t xScroll, uint32_t xZoom,
     int32_t effectiveLength, int32_t xDisplay, bool drawUndefinedArea, params::Kind kind, bool isBipolar) {
-	if (modelStackWithParam && modelStackWithParam->autoParam) {
+	// A route or MIDI CC the clip lacks draws as unautomated, at the value a turn edits.
+	if (modelStackWithParam && (modelStackWithParam->autoParam || modelStackWithParam->paramCollection)) {
 		renderAutomationColumn(modelStackWithParam, image, occupancyMask, effectiveLength, xDisplay,
-		                       modelStackWithParam->autoParam->isAutomated(), xScroll, xZoom, kind, isBipolar);
+		                       modelStackWithParam->autoParam && modelStackWithParam->autoParam->isAutomated(), xScroll,
+		                       xZoom, kind, isBipolar);
 	}
 	if (drawUndefinedArea) {
 		renderUndefinedArea(xScroll, xZoom, effectiveLength, image, occupancyMask, renderWidth,
@@ -748,7 +750,10 @@ void AutomationEditorLayoutModControllable::automationModEncoderActionForUnselec
     ModelStackWithAutoParam* modelStackWithParam, int32_t whichModEncoder, int32_t offset, int32_t effectiveLength) {
 	Clip* clip = getCurrentClip();
 
-	if (modelStackWithParam && modelStackWithParam->autoParam) {
+	// A route or MIDI CC the clip lacks is edited through the shared baseline, which creates it (see
+	// AutomationView::modEncoderAction()).
+	if (modelStackWithParam
+	    && (modelStackWithParam->autoParam || Output::linkedEditCreatesRoute(modelStackWithParam, false))) {
 
 		if (modelStackWithParam->getTimelineCounter()
 		    == view.activeModControllableModelStack.getTimelineCounterAllowNull()) {
@@ -773,6 +778,8 @@ void AutomationEditorLayoutModControllable::automationModEncoderActionForUnselec
 			// clip scalar layer (or the live value where the collection has none), or record
 			// automation when recording is active.
 			modelStackWithParam->paramCollection->setValueFromControl(newValue, modelStackWithParam);
+			// The edit may have created the parameter, or deleted it: look it up again, creating nothing.
+			static_cast<void>(modelStackWithParam->paramCollection->getAutoParamFromId(modelStackWithParam, false));
 			// A linked edit can fail, e.g. without a cable slot in another clip, leaving the value as it was. Show what
 			// the parameter now has, not what was asked for.
 			new_knob_pos = modelStackWithParam->paramCollection->paramValueToKnobPos(
@@ -785,7 +792,8 @@ void AutomationEditorLayoutModControllable::automationModEncoderActionForUnselec
 				modelStackWithParam->getTimelineCounter()->instrumentBeenEdited();
 			}
 
-			if (!playbackHandler.isEitherClockActive() || !modelStackWithParam->autoParam->isAutomated()) {
+			if (!playbackHandler.isEitherClockActive() || modelStackWithParam->autoParam == nullptr
+			    || !modelStackWithParam->autoParam->isAutomated()) {
 				int32_t display_knob_pos = new_knob_pos + kKnobPosOffset;
 				renderDisplay(display_knob_pos, kNoSelection, true);
 				setAutomationKnobIndicatorLevels(modelStackWithParam, display_knob_pos, display_knob_pos);
@@ -917,12 +925,21 @@ uint32_t AutomationEditorLayoutModControllable::getMiddlePosFromSquare(int32_t x
 
 // this function obtains a parameters value and converts it to a knobPos
 // the knobPos is used for rendering the current parameter values in the automation editor
+int32_t AutomationEditorLayoutModControllable::getSelectedPos(int32_t effectiveLength) {
+	if (getPadSelectionOn() && getLeftPadSelectedX() != kNoSelection) {
+		return static_cast<int32_t>(getMiddlePosFromSquare(getLeftPadSelectedX(), effectiveLength,
+		                                                   currentSong->xScroll[getNavSysId()],
+		                                                   currentSong->xZoom[getNavSysId()]));
+	}
+	return view.modLength != 0u ? static_cast<int32_t>(view.modPos) : -1;
+}
+
 // it's also used for obtaining the start and end position values for a multi pad press
 // and also used for increasing/decreasing parameter values with the mod encoders
 int32_t AutomationEditorLayoutModControllable::getAutomationParameterKnobPos(ModelStackWithAutoParam* modelStack,
                                                                              uint32_t squareStart) {
 	// obtain value corresponding to the two pads that were pressed in a multi pad press action
-	int32_t currentValue = modelStack->autoParam->getValuePossiblyAtPos(squareStart, modelStack);
+	int32_t currentValue = modelStack->paramCollection->getValueToShow(modelStack, static_cast<int32_t>(squareStart));
 	int32_t knobPos = modelStack->paramCollection->paramValueToKnobPos(currentValue, modelStack);
 
 	return knobPos;

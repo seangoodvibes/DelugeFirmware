@@ -162,9 +162,6 @@ public:
 		CreatedRoutePolarity(CreatedRoutePolarity&&) = delete;
 		CreatedRoutePolarity& operator=(CreatedRoutePolarity&&) = delete;
 		[[nodiscard]] static std::optional<Polarity> current();
-		// What an edit held while a song is written keeps, to make the same choice once it applies.
-		[[nodiscard]] static std::optional<Polarity> chosen();
-		[[nodiscard]] static PatchCableSet* edited();
 
 	private:
 		CreatedRoutePolarity* outer_;
@@ -173,10 +170,12 @@ public:
 		std::optional<Polarity> chosen_;
 		inline static CreatedRoutePolarity* active_scope = nullptr;
 	};
-	// While a song is written, linked edits, e.g. from a learned controller whose MIDI input the write services, wait
-	// and apply in order once it's written, each recorded for undo. The song then holds every shared baseline, route
-	// and polarity as at the start of the write, and every clip against them. Edits of one clip apply at once.
-	// Controls read the value waiting (held()), so they behave as if the edit had applied.
+	// While a song is written, MIDI input which would edit a parameter waits until it's written, and is then handled as
+	// if it had just arrived. The write services MIDI input, and an edit applied partway, e.g. of a shared baseline,
+	// could leave the clips written before it and after it disagreeing. Gold knobs and the other controls already wait
+	// for the card routine to end. Waiting as raw messages, the input goes through every check an edit makes, against
+	// the state it then meets, rather than through an imitation of them. Live expression, MIDI thru and notes don't
+	// wait.
 	class SongWrite {
 	public:
 		explicit SongWrite(Song* song);
@@ -186,16 +185,33 @@ public:
 		SongWrite(SongWrite&&) = delete;
 		SongWrite& operator=(SongWrite&&) = delete;
 		[[nodiscard]] static bool writing() { return writing_song != nullptr; }
-		// The value the latest edit waiting for a parameter gives it, if one is.
-		[[nodiscard]] static std::optional<int32_t> held(Output const* output, ModControllable const* owner,
-		                                                 deluge::modulation::params::Kind kind, int32_t id);
+
+		// A message whose parameter edits wait, as received.
+		enum class Input : uint8_t { CC, PITCH_BEND };
+		struct WaitingInput {
+			MIDICable* cable;
+			Input kind;
+			uint8_t channel;
+			uint8_t data1;
+			uint8_t data2;
+		};
+		// A handler about to edit a parameter of timelineCounter from MIDI input asks this first. While a song is
+		// written it notes that the message is wanted and returns true: the handler stops there, as if it had used the
+		// message. Live expression the message carries is handled as it arrives. An edit recording automation into
+		// timelineCounter doesn't wait: it stays in that clip, which writes it from a copy taken before its first
+		// write, and needs the position it's made at.
+		[[nodiscard]] static bool waitForParameterInput(TimelineCounter const* timelineCounter);
+		// The MIDI dispatch brackets each message it hands the handlers, keeping it if one of them wanted it.
+		static void beginInput();
+		static void endInput(const WaitingInput& input);
+		// Handling the input which waited, once the song is written: only the parameter handlers run, as everything
+		// else was handled as it arrived. Undo records are taken under the save screen too.
+		[[nodiscard]] static bool replaying() { return replaying_; }
 
 	private:
-		friend class Output;
-		// Holds a linked edit until the song is written. False without room for it, when it's refused.
-		static bool hold(Output* output, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
-		                 int32_t value);
 		inline static Song* writing_song = nullptr;
+		inline static bool wanted_ = false;
+		inline static bool replaying_ = false;
 	};
 	// Makes value the baseline stored at preset and announces it, creating no parameters and recording no undo.
 	Error applyPresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,
@@ -316,9 +332,11 @@ public:
 	void endArrangementPlayback(Song* song, int32_t actualEndPos, uint32_t timeRemainder);
 	bool recordingInArrangement;
 
+	// Looking up a route or MIDI CC the clip lacks creates nothing unless allowCreation: only an edit creates one.
 	virtual ModelStackWithAutoParam* getModelStackWithParam(ModelStackWithTimelineCounter* modelStack, Clip* clip,
 	                                                        int32_t paramID, deluge::modulation::params::Kind paramKind,
-	                                                        bool affectEntire, bool useMenuStack) = 0;
+	                                                        bool affectEntire, bool useMenuStack,
+	                                                        bool allowCreation = false) = 0;
 	virtual bool needsEarlyPlayback() const { return false; }
 	bool hasRecorder() { return recorder; }
 	bool shouldRenderInSong() { return !(recorderIsEchoing); }
@@ -361,3 +379,7 @@ protected:
 private:
 	uint8_t usbBus_{0};
 };
+
+// Handles MIDI input which waited for a song's write (Output::SongWrite) as if it had just arrived, through the
+// parameter handlers only. In the playback handler, which dispatches MIDI input.
+void replayParameterInput(const Output::SongWrite::WaitingInput& input);

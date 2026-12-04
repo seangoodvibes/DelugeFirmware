@@ -2,6 +2,7 @@
 #define DELUGE_PARAMETER_TEST_SOUND_SERVICES_H
 
 #include "definitions_cxx.hpp"
+#include "model/output.h"
 #include <cstdint>
 
 namespace parameter_test {
@@ -18,6 +19,8 @@ extern uint32_t time_per_internal_tick;
 extern bool clips_active;
 // Whether the save screen is the current UI, as while a song is written. No UI is otherwise.
 extern bool song_save_ui_open;
+// Where MIDI input which waited for a song's write goes once it's written (replayParameterInput()).
+extern void (*replay_parameter_input)(const Output::SongWrite::WaitingInput& input);
 // Internal ticks per sample, as a 32-bit fraction, for a test which ticks interpolating automation as rendering
 // does. Zero, outside such a test, makes asking for it fail the test.
 extern uint32_t time_per_internal_tick_inverse;

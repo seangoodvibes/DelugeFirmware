@@ -17,7 +17,6 @@
 
 #pragma once
 #include <cstdint>
-#include <optional>
 
 #include "modulation/params/param.h"
 
@@ -57,19 +56,21 @@ public:
 	// As setRegionValue(), setting the region to the parameter's whole value at its start.
 	static bool holdRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length);
 	static bool controlsEditClipValue(ModelStackWithThreeMainThings const* modelStack);
+	// Whether a control's edit of this timeline's parameters records its automation: playback is recording into it.
+	static bool recordsAutomation(TimelineCounter const* timelineCounter);
 	// Collections choose which value layer their normal panel controls edit.
 	int32_t getValueForControl(ModelStackWithParamId const* modelStack);
-	// The value a linked edit of the parameter holds while a song is written (Output::SongWrite), if a control of
-	// it edits the shared baseline and one is held. Without this a control reads the baseline from before the
-	// write for as long as it lasts: a relative controller's steps each start from there, so only the last
-	// counts, and an absolute one's return to where it began is taken for no change and dropped.
-	std::optional<int32_t> heldLinkedValue(ModelStackWithParamId const* modelStack);
 	virtual int32_t getValueForControl(int32_t paramId, ModelStackWithThreeMainThings const* modelStack) = 0;
 	// A MIDI controller following the parameter (MIDI Follow) shows what the mod-encoder indicators do: the value
 	// playing while a control edits an automated parameter's clip value during playback, otherwise the layer a control
 	// edits.
 	bool controlFollowsPlayingValue(ModelStackWithAutoParam const* modelStack);
 	int32_t getValueForFollow(ModelStackWithAutoParam const* modelStack);
+	// The value every control shows of the parameter, and picks up from: its knob indicator, the automation editor,
+	// performance view, MIDI Follow. At pos, where a pad, region or held note selects one (pos >= 0), its automation's
+	// value there; otherwise getValueForFollow(), so a clip selected while another plays shows the clip value a turn
+	// edits, not the last value its automation reached.
+	int32_t getValueToShow(ModelStackWithAutoParam* modelStack, int32_t pos);
 	// Sets a value a controller following the parameter sent. One following the value playing sets the clip value
 	// under the curve so the curve plays that value, moving the rest of the curve with it.
 	void setValueFromFollow(int32_t value, ModelStackWithAutoParam const* modelStack);

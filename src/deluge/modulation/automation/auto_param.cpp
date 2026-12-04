@@ -2493,75 +2493,98 @@ void AutoParam::transposeCCValuesToChannelPressureValues() {
 }
 
 /// this is used in arranger view to delete time between automation nodes (shift + <>)
+// The song's curve plays, over its infinite loop length (AutoParamData::getOffsetAtPos()): before its first node, the
+// first node's value if that's a ramp, else the last node's; between two nodes, the left one's value, or a ramp into
+// the right one if that's a ramp; after its last node, the last node's value. The cut keeps both passages it leaves as
+// they played: each tick before it plays what it did, and each tick after it what played the cut's length later. The
+// nodes that needs follow from the curve's shape at the cut's two edges:
+// - one tick before the cut, the end of a ramp running into it, at the value it reached there;
+// - at 0, the first node's value, where every node from the first is cut and that node was a ramp: the passage before
+//   the cut then no longer starts from it, so it would play the last node's value;
+// - at the cut point, a step holding the value at the cut's far edge, unless a node is there, which becomes a step.
+// A cut with no node in it needs none of them where the curve holds across it, or within the passage before the
+// first node.
 PLACE_SDRAM_TEXT void AutoParam::deleteTime(int32_t startPos, int32_t lengthToDelete,
                                             ModelStackWithAutoParam* modelStack) {
 
 	// No need to do any revertability with an Action here - ParamCollection::backUpAllAutomatedParamsToAction() should
 	// have already been called.
 
-	// Both passages the cut leaves play what they did: the one before it up to the cut point, and the one after it
-	// from there. Only nodes at the cut's two edges can be needed for that, each only where the curve would otherwise
-	// differ. Before the first node the song plays its wrap from the last, which over the song's loop length is the
-	// first node's value, or a step's, the last's, so a node ending the passage before the cut keeps that too.
 	int32_t endPos = startPos + lengthToDelete;
-	// The curve has nodes, so its offsets come from them, through the copy of this the render path keeps out of line.
-	int32_t loop_length = modelStack->getLoopLength();
+	int32_t numNodes = nodes.getNumElements();
 	int32_t start = nodes.search(startPos, GREATER_OR_EQUAL);
 	int32_t end = nodes.search(endPos, GREATER_OR_EQUAL);
-	int32_t numNodes = nodes.getNumElements();
 	if (start >= numNodes) {
-		return; // Nothing at or after the cut, so the curve is the same either side of it
+		return; // Nothing at or after the cut, so the curve holds the same value either side of it
 	}
-	int64_t before_start = startPos > 0 ? AutoParamData::getOffsetAtPos(startPos - 1, loop_length, false) : 0;
-	int64_t after_end = AutoParamData::getOffsetAtPos(endPos, loop_length, false);
+	bool cuts = end > start;
+	// A ramp into the first node at or after the cut, from one before it. One between two equal values holds still, as
+	// a step does.
+	bool next_ramps = start > 0 && nodes.getElement(start)->interpolated
+	                  && nodes.getElement(start)->offset != nodes.getElement(start - 1)->offset;
+	if (cuts || next_ramps) {
+		// The curve offsets the nodes need, read before anything changes. The curve has nodes, so through the copy of
+		// this the render path keeps out of line.
+		int32_t loop_length = modelStack->getLoopLength();
+		bool node_at_end = end < numNodes && nodes.getElement(end)->pos == endPos;
+		bool ramp_in = next_ramps && nodes.getElement(start - 1)->pos < startPos - 1;
+		bool intro = start == 0 && startPos > 0 && nodes.getElement(0)->interpolated
+		             && nodes.getElement(0)->offset != nodes.getElement(numNodes - 1)->offset;
+		bool hold = !node_at_end;
+		int64_t ramp_offset = ramp_in ? AutoParamData::getOffsetAtPos(startPos - 1, loop_length, false) : 0;
+		int64_t intro_offset = nodes.getElement(0)->offset;
+		int64_t hold_offset = hold ? AutoParamData::getOffsetAtPos(endPos, loop_length, false) : 0;
 
-	// The passage after the cut starts at the cut point with the value it had at the cut's far edge, which a node
-	// there gives it, as a step, as the passage before the cut ends separately. Only a curve holding still across the
-	// cut, with no node in it, needs none.
-	bool cuts_nodes = end > start;
-	bool node_at_end = end < numNodes && nodes.getElement(end)->pos == endPos;
-	bool ramp_across = !cuts_nodes && end < numNodes && nodes.getElement(end)->interpolated;
-	bool hold_node = !node_at_end && (cuts_nodes || ramp_across);
-	if (hold_node && !cuts_nodes) {
-		if (nodes.insertAtIndex(start) != Error::NONE) {
-			return; // Without memory, the curve keeps its time
+		// The nodes cut become those needed, and any more are reserved before anything changes. Without memory for
+		// them, what plays at nodes the cut keeps, before the first node and after the last stays, and a passage at the
+		// cut gives way: the one after it, which then runs on from the node before it. Where no node follows the cut,
+		// the step there is the curve's last node, whose value the curve plays before its first: that stays, as the end
+		// of the ramp into the cut, which then ends at the cut point instead.
+		int32_t have = end - start;
+		bool hold_ramps = false;
+		auto needed = [&] { return static_cast<int32_t>(ramp_in || intro) + static_cast<int32_t>(hold); };
+		while (needed() > have && nodes.insertAtIndex(start, needed() - have) != Error::NONE) {
+			if (hold && ramp_in && end >= numNodes) {
+				ramp_in = false;
+				hold_ramps = true;
+			}
+			else if (hold) {
+				hold = false;
+			}
+			else {
+				ramp_in = intro = false;
+			}
 		}
-		++end;
-	}
-	if (hold_node) {
-		ParamNode* node = nodes.getElement(start);
-		node->pos = endPos;
-		node->offset = after_end;
-		node->interpolated = false;
-		if (end - start > 1) {
-			nodes.deleteAtIndex(start + 1, end - start - 1);
+		if (have > needed()) {
+			nodes.deleteAtIndex(start + needed(), have - needed());
 		}
-	}
-	else {
-		if (cuts_nodes) {
-			nodes.deleteAtIndex(start, end - start);
+
+		int32_t i = start;
+		if (intro) {
+			ParamNode* node = nodes.getElement(i++);
+			node->pos = 0;
+			node->offset = intro_offset;
+			node->interpolated = false;
 		}
-		if (node_at_end) {
-			nodes.getElement(start)->interpolated = false;
+		else if (ramp_in) {
+			ParamNode* node = nodes.getElement(i++);
+			node->pos = startPos - 1;
+			node->offset = ramp_offset;
+			node->interpolated = true;
 		}
+		if (hold) {
+			ParamNode* node = nodes.getElement(i++);
+			node->pos = startPos;
+			node->offset = hold_offset;
+			node->interpolated = hold_ramps;
+		}
+		else if (node_at_end) {
+			nodes.getElement(i)->interpolated = false;
+		}
+		start = i;
 	}
 	for (int32_t i = start; i < nodes.getNumElements(); i++) {
 		nodes.getElement(i)->pos -= lengthToDelete;
-	}
-
-	if (startPos == 0) {
-		return;
-	}
-	// A ramp running into the cut, or the wrap before the first node, ends one tick before it, at the value it had
-	// reached there, rather than ramping on to the value after the cut, or holding before a step.
-	if (AutoParamData::getOffsetAtPos(startPos - 1, loop_length, false) != before_start) {
-		int32_t i = nodes.search(startPos - 1, GREATER_OR_EQUAL);
-		if (nodes.insertAtIndex(i) == Error::NONE) {
-			ParamNode* node = nodes.getElement(i);
-			node->pos = startPos - 1;
-			node->offset = before_start;
-			node->interpolated = true;
-		}
 	}
 }
 

@@ -65,12 +65,14 @@ int32_t* ParamCollection::allocateRampSteps(int32_t count) {
 	return rampSteps_;
 }
 
+bool ParamCollection::recordsAutomation(TimelineCounter const* timelineCounter) {
+	return playbackHandler.isEitherClockActive() && (playbackHandler.ticksLeftInCountIn == 0)
+	       && playbackHandler.recording != RecordingMode::OFF && timelineCounter != nullptr
+	       && timelineCounter->armedForRecording && timelineCounter->isPlayingAutomationNow();
+}
+
 bool ParamCollection::controlsEditClipValue(ModelStackWithThreeMainThings const* modelStack) {
-	bool recording_automation = playbackHandler.isEitherClockActive() && (playbackHandler.ticksLeftInCountIn == 0)
-	                            && playbackHandler.recording != RecordingMode::OFF && modelStack->timelineCounterIsSet()
-	                            && modelStack->getTimelineCounter()->armedForRecording
-	                            && modelStack->getTimelineCounter()->isPlayingAutomationNow();
-	return !recording_automation;
+	return !recordsAutomation(modelStack->getTimelineCounterAllowNull());
 }
 
 Output* ParamCollection::getLinkedOutput(ModelStackWithThreeMainThings const* modelStack) {
@@ -122,27 +124,7 @@ bool ParamCollection::holdRegionValue(ModelStackWithAutoParam* modelStack, uint3
 }
 
 int32_t ParamCollection::getValueForControl(ModelStackWithParamId const* modelStack) {
-	// A linked edit made while a song is written waits for the write, leaving the baseline as it was. The control
-	// reads the value waiting, as if the edit had applied.
-	if (Output::SongWrite::writing()) [[unlikely]] {
-		if (std::optional<int32_t> held = heldLinkedValue(modelStack)) {
-			return *held;
-		}
-	}
 	return getValueForControl(modelStack->paramId, modelStack);
-}
-
-// Out of line, so the read above, which is in internal RAM, grows by a call and not by this.
-[[gnu::noinline]] PLACE_SDRAM_TEXT std::optional<int32_t>
-ParamCollection::heldLinkedValue(ModelStackWithParamId const* modelStack) {
-	using namespace deluge::modulation::params;
-	// Only an edit of the shared baseline is held, so only a control which reads the baseline reads one.
-	auto* output = getLinkedOutput(modelStack);
-	if (output == nullptr
-	    || controlLayer(getParamKind(), true, controlsEditClipValue(modelStack), true) != ControlLayer::PRESET) {
-		return std::nullopt;
-	}
-	return Output::SongWrite::held(output, modelStack->modControllable, getParamKind(), modelStack->paramId);
 }
 
 PLACE_SDRAM_TEXT bool ParamCollection::controlFollowsPlayingValue(ModelStackWithAutoParam const* modelStack) {
@@ -162,6 +144,12 @@ PLACE_SDRAM_TEXT bool ParamCollection::controlFollowsPlayingValue(ModelStackWith
 PLACE_SDRAM_TEXT int32_t ParamCollection::getValueForFollow(ModelStackWithAutoParam const* modelStack) {
 	return controlFollowsPlayingValue(modelStack) ? modelStack->autoParam->getCurrentValue()
 	                                              : getValueForControl(modelStack);
+}
+
+PLACE_SDRAM_TEXT int32_t ParamCollection::getValueToShow(ModelStackWithAutoParam* modelStack, int32_t pos) {
+	// A route or CC the clip lacks has no automation to read: it shows the value a control reads.
+	return pos >= 0 && modelStack->autoParam != nullptr ? modelStack->autoParam->getValueAtPos(pos, modelStack)
+	                                                    : getValueForFollow(modelStack);
 }
 
 PLACE_SDRAM_TEXT int32_t ParamCollection::knobPosForFollow(ModelStackWithAutoParam* modelStack) {

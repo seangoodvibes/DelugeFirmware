@@ -42,6 +42,7 @@
 #include "model/consequence/consequence_swing_change.h"
 #include "model/consequence/consequence_tempo_change.h"
 #include "model/instrument/kit.h"
+#include "model/output.h"
 #include "model/song/clip_iterators.h"
 #include "model/song/song.h"
 #include "modulation/patch/patch_cable_set.h"
@@ -103,7 +104,7 @@ Action* ActionLogger::getNewAction(ActionType newActionType, ActionAddition addT
 	// Exception for loadPatternUI which does edit note rows on the grid
 	if (!actionAllowedFromUI(getCurrentUI() == getRootUI(), getCurrentUI() == &soundEditor,
 	                         soundEditor.inNoteEditor() || soundEditor.inNoteRowEditor(),
-	                         getCurrentUI() == &loadPatternUI, origin)) {
+	                         getCurrentUI() == &loadPatternUI, origin, Output::SongWrite::replaying())) {
 		return nullptr;
 	}
 

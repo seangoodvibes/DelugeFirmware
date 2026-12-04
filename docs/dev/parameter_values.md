@@ -200,16 +200,9 @@ Binding preserves the clip value, and recalculates its offset against the new ow
   value.
 - Nudging a step onto the only other never leaves a curve without nodes: the single node holds the value the nudged
   step played, rather than exposing the clip value under the curve.
-- Deleting arranger time keeps both passages it leaves as they played: every tick before the cut, and every tick
-  after it, moved back by the time deleted, plays the value it did, to within one of rounding where a node now splits
-  a ramp. The cut adds a node only at its edges, and only where the curve would otherwise differ:
-  - at the cut point, a step holding the value at the cut's far edge, unless a node is there or the curve holds still
-    across a cut with no node in it. A node at the far edge becomes that step, so a ramp ending there doesn't reach
-    back across the cut. So a curve whose every node is cut keeps one, rather than exposing the clip value;
-  - one tick before the cut, the end of a ramp running into or across it, at the value it had reached, so it doesn't
-    ramp on to the value after the cut, or hold before a step. Before the first node the song plays its wrap from
-    the last node, which over its loop length is a ramp to the first, so this keeps that passage too.
-  Without memory for a node it needs, the cut leaves that parameter's curve as it was.
+- Deleting arranger time keeps both passages it leaves as they played, to within one of rounding where a node now
+  splits a ramp. See [The arranger's cut](#the-arrangers-cut) for the rule and how the nodes it needs follow from
+  it.
 - Undoing an insert of arranger time moves the nodes after it back (`ParamSet::removeInsertedTime()`), so a ramp the
   insert stretched plays as it did before. Cutting the time out instead would keep it stretched, as a cut keeps the
   passage before it.
@@ -278,35 +271,10 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
   input run by the write can't pair one cable's polarity with another's strength.
 - A song writes its route baselines' strengths and polarities from one copy of the baseline table, so a linked edit
   made while it writes can't pair a route's old strength with its new polarity.
-- A linked edit made while a song is written, e.g. by a learned controller whose MIDI input the write services, waits
-  until the song is written (`Output::SongWrite`). The song then holds every shared baseline, route and polarity as
-  at the start of the write, and every clip against them: an edit applied partway could split clips written before
-  and after it, drop a cleared route from the clips written after, or give a reused baseline slot another route's
-  strength. The table holding them is allocated when the first arrives. An edit without room to be held, past 64
-  or without memory, is refused, changing nothing.
-  - A control reads the value held for its parameter (`Output::SongWrite::held()`), as if the edit had applied. So
-    a relative controller's steps add up, and an absolute one moved away and back ends where it began: read
-    against the baseline from before the write, its return would be taken for no change and dropped.
-  - Once the song is written, the edits apply in the order made, so they end as they would have applied at once. A
-    later edit of the same parameter replaces the one held, keeping its place, so a control swept during the write
-    holds one edit. A route's edit is held after the others instead if it clears the route where the one held
-    creates it, or the other way round, or if an edit held since clears a route: the edits made between may count
-    on the slot the first held took or freed, or the later edit on the slot one between freed.
-  - A clear which changes nothing isn't held, so repeated ones don't use up the table: a clear of a route whose
-    latest edit held clears it, or of a route with no edit held and a zero baseline. A centred pitch bend learned to
-    a route sends one with every message.
-  - A route an edit creates takes the polarity it would have applied with at once. The edit keeps the edited clip's
-    cables and any polarity chosen, e.g. by the menu, and reads the clip's route when it applies
-    (`Output::CreatedRoutePolarity`): an edit held before it may have deleted or created that route. An edit which
-    replaces one held keeps the polarity the first would have given, since that one created the routes.
-  - A control recalling a route which has an edit held sends that edit again, as a retry outside a write would. It
-    merges into the edit held, which creates the route wherever it's lacking once applied, so a repeated CC doesn't
-    put back the strength from before it. With a clear held since, which may free the slot the first finds taken,
-    it's held after the clear. A held clear is recalled as nothing, as the route has no strength to recall.
-  - Each is recorded for undo. They apply under the save screen, which the action logger otherwise takes no
-    parameter action from (`ActionOrigin::HELD_LINKED_EDIT`).
-- An edit of one clip's values still applies at once, as each parameter is written from a copy taken before its
-  first write.
+- MIDI input which would edit a parameter waits while a song is written, and is handled once it's written as if it
+  had just arrived. See [MIDI input during a song save](#midi-input-during-a-song-save).
+- Live input played into a clip, e.g. a CC a MIDI clip records, still applies at once, as each parameter is written
+  from a copy taken before its first write.
 - A route gone by the time it's written, e.g. cleared, is written as a route the clip lost, so the routes
   controlling its depth keep their curves. A depth route gone by then isn't written.
 - A song keeps a route controlling the depth of a route a clip lost, e.g. to a linked clear, under that
@@ -510,6 +478,112 @@ After a successful instrument preset save, its saved values become the in-memory
 - Entries are keyed by collection address and parameter ID, not by the parameter's own address, because file IO
   runs the audio and MIDI routines, which can move parameter storage.
 
+## Design rules
+
+Each rule below is stated once, enforced in one place, and checked by a test written against the rule rather than
+against the cases that broke it. A change touching one of these should keep its rule, not add a case to it.
+
+### The arranger's cut
+
+`AutoParam::deleteTime()`. The song's curve plays, over its infinite loop length (`AutoParamData::getOffsetAtPos()`):
+
+- before its first node, the first node's value if that's a ramp, otherwise the last node's;
+- between two nodes, the left one's value, or a ramp into the right one if that's a ramp. A ramp between two equal
+  values holds still, as a step does;
+- after its last node, the last node's value.
+
+Cutting ticks `[start, end)` keeps each tick before the cut playing what it did, and each tick after it playing what
+played `end - start` ticks later. The nodes that needs follow from the curve's shape at the cut's two edges, never
+from comparing values after the change:
+
+| Node | Where | When |
+| --- | --- | --- |
+| The end of a ramp running into the cut, at the value it reached | One tick before the cut | The node after the last one kept is a ramp from a different value, and that node isn't already there |
+| The first node's value, as a step | 0 | Every node from the first is cut, the first was a ramp, and its value differs from the last node's |
+| The value at the cut's far edge, as a step | The cut point | Unless a node is at the far edge, which becomes a step |
+
+- A cut with no node in it needs nothing where the curve holds across it, or within the passage before the first
+  node, so it allocates nothing there.
+- The nodes cut become the nodes needed, and any more are reserved before anything changes. Without memory for them,
+  the later nodes still move with the clips, and the curve keeps playing what it did before its first node and after
+  its last. One passage at the cut gives way: the one after it, which runs on from the node before it, except where
+  no node follows the cut. The step there is then the curve's last node, whose value the curve also plays before its
+  first, so it stays, as the end of the ramp into the cut, which then ends at the cut point.
+- Undoing an insert of time moves the nodes back (`ParamSet::removeInsertedTime()`) rather than cutting.
+- Tested by `DeletingArrangerTimeKeepsBothPassagesAsTheyPlayed`, which checks every tick of 20 curves under 7 cuts,
+  and the values after the last node, with memory and with the curves' node storage full, the full storage taking
+  nothing from what the cut leaves after it, and `DeletingArrangerTimeAddsNoNodeItDoesntNeed`.
+
+### MIDI input during a song save
+
+`Output::SongWrite`. The write services MIDI input. An edit applied partway, e.g. of a shared baseline, would leave
+clips written before and after it disagreeing; gold knobs, encoders and buttons already wait for the card routine to
+end.
+
+- The write is `Song::writeToFile()`, after the save screen has collected any audio files: input before then applies
+  as it arrives, before anything is written.
+- While a song is written, a handler about to edit a parameter from MIDI input asks
+  `Output::SongWrite::waitForParameterInput()` first, and stops there as if it had used the message: MIDI Follow's
+  CC handler and learned knobs' CC and pitch bend handlers. The dispatch (`PlaybackHandler::midiCCReceived()`,
+  `pitchBendReceived()`) brackets each message and keeps the raw message if a handler wanted it.
+- An edit recording automation into a clip (`ParamCollection::recordsAutomation()`) doesn't wait: it stays in that
+  clip, which writes each parameter from a copy taken before its first write, and it records at the position it's
+  made. Handled after the write, a recorded sweep would lose its timing.
+- Once the song is written, each message kept goes through the same parameter handlers, in the order received
+  (`replayParameterInput()`), so it meets every check an edit makes against the state it then finds: there's no
+  imitation of the edit path to diverge from it. Live expression, MIDI thru, notes, MIDI Follow's mute and solo, MIDI
+  learn and learned commands are handled as the message arrives and not again.
+- Their undo records are taken under the save screen (`ActionLogger`, `Output::SongWrite::replaying()`).
+- Up to 1,024 messages are kept, in SDRAM allocated by the first. Past that, later ones are dropped and an error
+  shown once the song is written.
+- No other edit reaches a linked baseline while a song is written. One that did would be refused, rather than split
+  the clips.
+- Tested by `MidiInputDuringASongSaveEndsAsAfterIt`: for each scenario earlier designs got wrong, the input changes
+  nothing the song saves during the write and ends exactly as the same input sent after it. The XML tests check the
+  file, and `AClearSentDuringASongSaveAfterAFailedBindRemovesTheRoute`, `MidiInputHandledAfterASongSaveIsRecordedForUndo`,
+  `MidiInputPastWhatASongSaveKeepsIsDroppedAndReported`, `ALinkedEditReachingTheSetterDuringASongSaveIsRefused` and
+  `AnEditRecordingAutomationDuringASongSaveAppliesAtOnce` the rest.
+
+### What a control shows
+
+`ParamCollection::getValueToShow()`. Every control shows, and picks up from, the same value of a parameter:
+
+- at a position a pad, region or held note selects, its automation's value there. The automation editor's is the
+  middle of the pad selected in pad selection mode (`AutomationEditorLayoutModControllable::getSelectedPos()`), as a
+  press there shows; elsewhere it's the region a held note selects (`View::modPos`);
+- otherwise `getValueForFollow()`: the value playing of a clip playing its automation during unlinked playback,
+  else the layer a turn edits, the clip value or, with Track Link, the shared baseline. A clip selected while
+  another plays shows its clip value, not the last value its automation reached.
+
+Its readers: the gold knob indicators (`View::setKnobIndicatorLevel()`), the automation editor's readout, LEDs and
+pad values (`AutomationView::displayAutomation()`, `getAutomationParameterKnobPos()`), performance view's readout,
+note locks' read of an unlocked note, and MIDI Follow's pickup and feedback. Edits read the layer they edit
+(`getValueForControl()`), and performance view's restore the live value it overrides. Tested by
+`EveryControlShowsWhatATurnEditsOrTheValuePlaying` and `ARouteTheClipLacksShowsTheValueATurnEdits`.
+
+### Only an edit creates a parameter
+
+A route or MIDI CC is created by an edit, which with Track Link creates it in every clip sharing the output or none.
+Looking one up to show it, or to find out about it, creates nothing: created in one clip, it would take a slot there,
+play and save there alone.
+
+- Creation is asked for: `ModelStackWithThreeMainThings::getPatchCableAutoParamFromId()`,
+  `Output::getModelStackWithParam()` and `AutomationView::getModelStackWithParamForClip()` create only with
+  `allowCreation`, which defaults to false, and `MIDIInstrument::getParamForCC()` takes it. A new caller which doesn't
+  ask creates nothing.
+- What creates: a press writing a pad's region in the automation editor, a paste, and an edit without a pad where
+  it isn't linked, which looks up without creating first (`Output::linkedEditCreatesRoute()`): the gold knobs,
+  learned knobs and the automation editor's encoder. Edits of the parameter's value, e.g. linked ones, live input,
+  undo, templates and moving a MIDI CC's automation, create through their own paths.
+- What doesn't: drawing the automation editor's grid, overview and displays, selecting a pad, releasing one,
+  shortcuts, copying, deleting and shifting automation, the knob indicators and the name of a knob's parameter, and
+  the MIDI clip's CC searches (`getFirstUnusedCC()`, `doesAutomationExistOnMIDIParam()`, the CC a move takes
+  automation from).
+- So display treats a parameter with a collection as there, lane or not: the overview shows a MIDI CC the clip hasn't
+  used as available, as it does a route the clip lacks, and the grid and readouts draw it unautomated at the value a
+  turn edits.
+- Tested by `ShowingARouteTheClipLacksLeavesItsSlotFree`; the gold knob's by `AMidiGoldKnobLeavesACcTheClipLacksToTheLinkedEdit`.
+
 ## Validation and costs
 
 See [the parameter tests](../../tests/unit/parameters/README.md) for the CI-executable production-code tests.
@@ -683,8 +757,8 @@ culls. The other metrics help find the cause of one.
 | Worst-case render time (the costliest 100 ms) | −5.0% to +2.2%, −0.5% on average. The heaviest songs −0.2% to +0.2% |
 | Underruns | None on either firmware |
 | Voice culls | 2,575 on `main`, 2,584 on the branch, over every run. Per song they move with timing, e.g. Wake Up 2 172 → 180, SONG1I 9 → 2 |
-| Code and static data in internal RAM | +37,336 bytes, so the internal heap is 37,312 bytes (2.12%) smaller |
-| Code and static data in SDRAM | +71,016 bytes, and the SDRAM heap 73,464 bytes (0.11%) smaller |
+| Code and static data in internal RAM | +37,442 bytes, so the internal heap is 37,440 bytes (2.13%) smaller |
+| Code and static data in SDRAM | +71,264 bytes, and the SDRAM heap 73,752 bytes (0.11%) smaller |
 | Internal heap a song uses | −35.0 to +14.0 KB over the 18 problem songs and the synth preset shared with them |
 | SDRAM heap a song uses | +2.0 to +170.1 KB, mostly 1 KB of baselines per sound, kit row and audio output |
 
@@ -739,18 +813,18 @@ guest's clock from them, so the codec drains as fast as a heavier render lets it
 
 | Memory | Section | `main` | Branch | Change |
 | --- | --- | ---: | ---: | ---: |
-| Internal RAM | text | 617,992 | 653,696 | +35,704 |
+| Internal RAM | text | 617,992 | 653,802 | +35,810 |
 | | rodata | 333,268 | 334,836 | +1,568 |
 | | data | 10,528 | 10,528 | 0 |
 | | bss | 214,664 | 214,728 | +64 |
-| | **total** | 1,176,452 | 1,213,788 | **+37,336** |
-| SDRAM | text | 704,520 | 774,208 | +69,688 |
+| | **total** | 1,176,452 | 1,213,894 | **+37,442** |
+| SDRAM | text | 704,520 | 774,456 | +69,936 |
 | | rodata | 144,756 | 145,692 | +936 |
 | | data | 48,436 | 48,484 | +48 |
 | | bss | 164,908 | 165,252 | +344 |
-| | **total** | 1,062,620 | 1,133,636 | **+71,016** |
-| Heap | internal | 1,759,628 | 1,722,316 | −37,312 (−2.12%) |
-| | external | 65,994,260 | 65,920,796 | −73,464 (−0.11%) |
+| | **total** | 1,062,620 | 1,133,884 | **+71,264** |
+| Heap | internal | 1,759,628 | 1,722,188 | −37,440 (−2.13%) |
+| | external | 65,994,260 | 65,920,508 | −73,752 (−0.11%) |
 
 #### Reading the PR's size table
 
@@ -767,9 +841,9 @@ The PR's check prints the same table. Each row:
 
 - **Code is memory.** The firmware runs from RAM: the whole image is copied into internal RAM and SDRAM at boot. Every
   byte the image grows comes out of the heap in the same memory.
-- **Internal:** the image grows 37,336 bytes and the heap shrinks 37,312. The 24 bytes are alignment.
-- **External:** the image grows 71,016 bytes and the heap shrinks 73,464. The C++ unwind tables (`.exceptions`, in
-  SDRAM), which the table doesn't list, grow 2,464 bytes, and alignment gives back 16.
+- **Internal:** the image grows 37,442 bytes and the heap shrinks 37,440. The 2 bytes are alignment.
+- **External:** the image grows 71,264 bytes and the heap shrinks 73,752. The C++ unwind tables (`.exceptions`, in
+  SDRAM), which the table doesn't list, grow the other 2,488 bytes.
 - **What else moves SDRAM rodata.** The image holds its version string, which ends in `-dirty` when the tree has
   uncommitted changes, and one source file's path, from a log call in `time_stretcher.cpp`. So two builds of one
   commit differ by 8 bytes with the first, and by up to a few tens with the length of the folder they were built
@@ -788,26 +862,28 @@ Each symbol's size in both ELFs, grouped by what it belongs to. Totals are the s
 padding between them.
 
 The table is this commit's code. Against the head before the review fixes (`8780f87f5c`: internal +37,173, SDRAM
-+68,196), the review fixes add 248 bytes of internal code and 2,482 of SDRAM code. Under "Automation curves and
++68,196), the review fixes add 365 bytes of internal code and 2,740 of SDRAM code. Under "Automation curves and
 playback", 924 internal bytes: playback's node events writing a curve's value without reading its baseline, node
 storage reserved in one allocation while a file is read, and a clone allocating the ramp steps its automation needs.
-"Parameter collections and patching" keeps 750 internal bytes fewer, as the arranger's deletion of time now runs from
-SDRAM, inlined into the arranger view, as does undoing an insert of time. The SDRAM code is mostly those, the edits
-held while a song is written and the polarity they give the routes they create, and giving back node storage a file
-didn't need.
+"Parameter collections and patching" keeps 800 internal bytes fewer, as the arranger's deletion of time now runs from
+SDRAM, inlined into the arranger view, as does undoing an insert of time. "Other" holds MIDI CC dispatch split so
+input arriving while a song is written can wait (`PlaybackHandler::offerReceivedCCToParams`). The SDRAM code is
+mostly the cut's rule, the controls' lookups which create nothing and the value they show, the polarity linked edits
+give the routes they create, and giving back node storage a file didn't need. Holding MIDI input while a song is
+written and replaying it after costs less SDRAM code than the queue of held edits it replaced.
 
 | Part of the change | Internal RAM | SDRAM | Where it grew |
 | --- | ---: | ---: | --- |
 | Automation curves and playback | +14,350 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
-| Parameter collections and patching | +12,571 | +2,056 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation. Deleting arranger time runs from SDRAM |
-| Sounds, clips and songs | +6,774 | +1,422 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode |
-| Preset baselines and file formats | +1,612 | +27,688 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
-| Undo records | −1,070 | +7,606 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
-| Track Link | +304 | +16,228 | Linked edits, their undo records and reservations, and the edits held while a song is written |
+| Parameter collections and patching | +12,521 | +2,082 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation. Deleting arranger time runs from SDRAM |
+| Sounds, clips and songs | +6,680 | +1,418 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode |
+| Preset baselines and file formats | +1,612 | +27,696 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
+| Undo records | −1,056 | +7,606 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
+| Track Link | +298 | +15,326 | Linked edits, their undo records and reservations, and MIDI input held while a song is written |
 | Reset Param Values | +316 | +4,602 | The reset, its records and its menu |
-| Controls, menus and views | +284 | +3,392 | Menus and views reading and writing the layer a control edits |
-| Other | +2,280 | +746 | Switch tables and static initialisers |
-| **Total** | **+37,421** | **+70,678** | |
+| Controls, menus and views | +258 | +4,510 | Menus and views reading and writing the layer a control edits, and showing the value it edits; the arranger's deletion of time, inlined into its encoder |
+| Other | +2,559 | +758 | Switch tables and static initialisers; MIDI CC dispatch to parameters |
+| **Total** | **+37,538** | **+70,936** | |
 
 ### Memory
 
@@ -1120,10 +1196,10 @@ its values move with the shared baseline.
 - Every clip binds again once the parameter has a baseline slot, so a route a clip created on its own, bound to a
   zero baseline until then, moves with the edit.
 - Setting an unchanged shared value still creates the route or CC in clips which lack it.
-- A sound template, gold knob or learned MIDI knob leaves a route the edited clip lacks to the linked edit, which
-  creates it in every clip once all of them have room. So does a MIDI clip's gold knob a CC it lacks: other lookups
-  of a CC create it in the clip, but one created ahead of a linked edit refused for memory would stay in that clip
-  only.
+- A sound template, gold knob, learned MIDI knob or the automation editor's encoder leaves a route the edited clip
+  lacks to the linked edit, which creates it in every clip once all of them have room. So does a MIDI clip's gold
+  knob a CC it lacks. A route or CC created ahead of a linked edit refused for memory would stay in that clip only
+  (see [Only an edit creates a parameter](#only-an-edit-creates-a-parameter)).
 - A route a clip creates on its own, e.g. for an automation lane, follows the shared strength.
 - A learned MIDI knob sent its current position recalls a route's full shared strength in every clip lacking it,
   whichever clip receives it. The routes it recreates take the polarity of the receiving clip's route.
@@ -1225,18 +1301,21 @@ A route an action deletes before creating others is one of these:
   or the shared baseline with it on.
 - During ordinary playback, linked indicators keep showing the shared baseline, rather than following each clip's
   different automation.
-- Recording and explicit automation-region editing keep their automation indication. Unlinked playback shows what
-  MIDI Follow sends (`ParamCollection::getValueForFollow()`): the value playing of a clip playing its automation, and
-  the clip value a turn edits of a clip selected while another plays, rather than the last value its automation
-  reached.
+- Recording and explicit automation-region editing keep their automation indication. Unlinked playback shows the
+  value playing of a clip playing its automation, and the clip value a turn edits of a clip selected while another
+  plays. Every control reads this from one function (see [What a control shows](#what-a-control-shows)).
+- A route or MIDI CC the clip lacks shows the value a turn of it edits.
 
 #### Automation parameter editor
 
 - Either mod encoder edits the clip-value layer when no pad is held or selected, with the same routing as in clip
   view: the clip value normally, the shared baseline with Track Link on, and clip-local automation during recording.
 - Holding or selecting a pad still edits its automation region.
-- The graph keeps the relative curve and moves with value edits. Stopped readouts and LEDs show the value being
-  edited.
+- The graph keeps the relative curve and moves with value edits. Its readout and LEDs show what every control shows
+  ([What a control shows](#what-a-control-shows)).
+- Drawing the selected parameter creates nothing: a route or MIDI CC the clip lacks draws no automation and shows the
+  value a turn edits. With no pad selected, a turn of one with Track Link on goes to the shared baseline, which
+  creates it in every clip once all of them have room, as a gold knob's does.
 - A turn which leaves the knob position unchanged, e.g. past the end of the range, writes nothing, so a value
   saturated past the range keeps its hidden part.
 - A patch route's knob position shows the strength rendering plays, even where its layered value exceeds it.
@@ -1247,7 +1326,8 @@ A route an action deletes before creating others is one of these:
 
 #### MIDI Follow
 
-- A controller following a parameter shows what the mod-encoder indicators do (`ParamCollection::getValueForFollow()`):
+- A controller following a parameter shows what every control does (`ParamCollection::getValueToShow()`, then
+  `getValueForFollow()`):
   - during playback without Track Link, the value playing of an automated parameter whose clip is playing its
     automation, so a ring or motorised fader follows the automation. A clip selected while another plays shows its
     clip value;
