@@ -431,6 +431,18 @@ void ParamSet::insertTime(ModelStackWithParamCollection* modelStack, int32_t pos
 	FOR_EACH_PARAM_END
 }
 
+// Not const: it moves the nodes of the parameters the set owns.
+// NOLINTNEXTLINE(readability-make-member-function-const)
+PLACE_SDRAM_TEXT void ParamSet::removeInsertedTime(ModelStackWithParamCollection* modelStack, int32_t pos,
+                                                   int32_t lengthInserted) {
+
+	FOR_EACH_FLAGGED_PARAM(modelStack->summary->whichParamsAreAutomated);
+
+	params[p].removeInsertedTime(pos, lengthInserted);
+
+	FOR_EACH_PARAM_END
+}
+
 /// this is used in arranger view to delete time between automation nodes (shift + <>)
 PLACE_SDRAM_TEXT void ParamSet::deleteTime(ModelStackWithParamCollection* modelStack, int32_t startPos,
                                            int32_t lengthToDelete) {

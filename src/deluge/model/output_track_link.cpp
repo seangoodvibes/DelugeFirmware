@@ -719,9 +719,17 @@ PLACE_SDRAM_TEXT Error Output::recallLinkedRoute(ModelStackWithParamId const* mo
 	}
 	auto* owner = static_cast<ModControllableAudio*>(modelStack->modControllable);
 	// While a song is written, an edit of the route waiting for the write is what the control recalls. That edit
-	// creates the route wherever it's lacking, unless it clears it, as it would have had it applied.
-	if (SongWrite::writing() && SongWrite::held(output, owner, Kind::PATCH_CABLE, modelStack->paramId).has_value()) {
-		return Error::NONE;
+	// creates the route wherever it's lacking, unless it clears it, as it would have had it applied. It's sent again,
+	// as a retry outside a write would be: merged into the one waiting, or held after a clear made since, which may
+	// free the slot the first finds taken.
+	if (SongWrite::writing()) {
+		if (std::optional<int32_t> held = SongWrite::held(output, owner, Kind::PATCH_CABLE, modelStack->paramId)) {
+			if (*held == 0) {
+				return Error::NONE;
+			}
+			CreatedRoutePolarity polarity(static_cast<PatchCableSet*>(collection), modelStack->paramId);
+			return output->setPresetParameter(modelStack->song, owner, Kind::PATCH_CABLE, modelStack->paramId, *held);
+		}
 	}
 	int32_t value = *owner->getPresetPatchCableValues().find(modelStack->paramId);
 	if (value == 0 || !anyLacks(output, modelStack->song, owner, Kind::PATCH_CABLE, modelStack->paramId)) {
@@ -886,11 +894,18 @@ PLACE_SDRAM_TEXT bool Output::SongWrite::hold(Output* output, ModControllable* o
 	// the write holds one edit. The edit replaced still decides the polarity of routes they create, as it applies
 	// first. A route's edit is held after the edits made since the one held, in the order made, if it clears the
 	// route where that one doesn't, or the other way round, or if one of them clears a route: it may count on the
-	// slot that freed, or the edits between may count on the slot the first held took or freed.
+	// slot that freed, or the edits between may count on the slot the first held took or freed. Clearing a route
+	// whose latest edit held clears it already changes nothing, as clearing one with no edit held and a zero
+	// baseline does, so neither is held: a centred pitch bend learned to a route sends one with every message.
 	bool cleared_since = false;
+	bool found = false;
 	for (int32_t i = num_held_edits - 1; i >= 0; --i) {
 		HeldEdit& edit = held_edits[i];
 		if (edit.output == output && edit.owner == owner && edit.kind == kind && edit.id == id) {
+			found = true;
+			if (kind == Kind::PATCH_CABLE && edit.value == 0 && value == 0) {
+				return true;
+			}
 			if (kind == Kind::PATCH_CABLE && (cleared_since || (edit.value == 0) != (value == 0))) {
 				break;
 			}
@@ -898,6 +913,10 @@ PLACE_SDRAM_TEXT bool Output::SongWrite::hold(Output* output, ModControllable* o
 			return true;
 		}
 		cleared_since = cleared_since || (edit.kind == Kind::PATCH_CABLE && edit.value == 0);
+	}
+	if (!found && kind == Kind::PATCH_CABLE && value == 0
+	    && *static_cast<ModControllableAudio*>(owner)->getPresetPatchCableValues().find(id) == 0) {
+		return true;
 	}
 	if (held_edits == nullptr) {
 		held_edits =

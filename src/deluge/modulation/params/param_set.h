@@ -121,6 +121,8 @@ public:
 	void deleteAllAutomation(Action* action, ModelStackWithParamCollection* modelStack) override;
 	void deleteAutomationForParamBasicForSetup(ModelStackWithParamCollection* modelStack, int32_t p);
 	void insertTime(ModelStackWithParamCollection* modelStack, int32_t pos, int32_t lengthToInsert);
+	// Undoes insertTime(), moving the nodes back. A cut of the same time would keep the curve as stretched.
+	void removeInsertedTime(ModelStackWithParamCollection* modelStack, int32_t pos, int32_t lengthInserted);
 	void deleteTime(ModelStackWithParamCollection* modelStack, int32_t startPos, int32_t lengthToDelete);
 	void backUpAllAutomatedParamsToAction(Action* action, ModelStackWithParamCollection* modelStack);
 	void notifyPingpongOccurred(ModelStackWithParamCollection* modelStack) final;

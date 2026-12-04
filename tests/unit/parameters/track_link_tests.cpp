@@ -4760,4 +4760,197 @@ TEST(TrackLinkTests, AMidiGoldKnobLeavesACcTheClipLacksToTheLinkedEdit) {
 	actionLogger.deleteAllLogs();
 }
 
+namespace {
+// The song's volume, automated in the arrangement, as arranger edits of time change it.
+struct ArrangedSongVolume {
+	LinkedWorld world;
+	UnpatchedParamSet* set{};
+	AutoParam* volume{};
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	ModelStackWithParamCollection* stack{};
+
+	ArrangedSongVolume() {
+		auto& manager = world.song.paramManager;
+		CHECK(manager.setupUnpatched() == Error::NONE);
+		set = manager.getUnpatchedParamSet();
+		set->kind = Kind::UNPATCHED_GLOBAL;
+		auto* owner = &world.song.globalEffectable;
+		CHECK(owner->bindPresetValues(&manager));
+		auto* summary = manager.getUnpatchedParamSetSummary();
+		stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, owner, &world.song, &manager)
+		            ->addParamCollectionSummary(summary);
+		volume = &set->params[params::UNPATCHED_VOLUME];
+		set->getClipValueStorage(params::UNPATCHED_VOLUME)->setValue(0);
+	}
+	void node(int32_t pos, int32_t value, bool ramp) {
+		CHECK(volume->setNodeAtPos(pos, value, ramp) >= 0);
+		set->paramHasAutomationNow(stack->summary, params::UNPATCHED_VOLUME);
+	}
+	int32_t at(int32_t tick) { return volume->getValueAtPos(tick, 2147483647); }
+};
+
+struct ArrangedNode {
+	int32_t pos;
+	int32_t value;
+	bool ramp;
+};
+} // namespace
+
+// Deleting arranger time keeps both passages it leaves as they played: every tick before the cut, and every tick after
+// it, moved back by the time deleted. Over curves of steps and ramps, with nodes on, inside and either side of the
+// cut's edges, ramps running into, out of and across it, the first node a ramp from the last, and every node cut. A
+// tick may round by one where a node now splits a ramp.
+TEST(TrackLinkTests, DeletingArrangerTimeKeepsBothPassagesAsTheyPlayed) {
+	const std::vector<std::vector<ArrangedNode>> curves = {
+	    {{0, 0, false}, {72, 7200, true}},
+	    {{23, 0, false}, {72, 4900, true}},
+	    {{0, 100, false}, {30, 200, false}, {48, 400, true}},
+	    {{30, 100, true}, {36, 200, false}, {72, 500, false}},
+	    {{0, 100, false}, {24, 200, false}},
+	    {{8, 100, false}, {24, 200, false}},
+	    {{0, 0, false}, {24, 2400, true}, {40, 3200, false}},
+	    {{0, 1000, false}, {20, 0, true}, {30, 3000, true}, {50, 500, true}, {60, 600, false}},
+	    {{10, 300, true}, {47, 900, true}, {48, 100, false}, {90, 2000, true}},
+	    {{24, 700, false}, {47, 100, true}},
+	    {{30, 100, false}},
+	    {{5, 100, false}},
+	};
+	const std::vector<std::pair<int32_t, int32_t>> cuts = {{24, 24}, {16, 16}, {0, 16}, {1, 6}, {23, 1}, {25, 23}};
+	constexpr int32_t kTicks = 120;
+	for (size_t c = 0; c < curves.size(); ++c) {
+		for (auto [cut_start, cut_length] : cuts) {
+			ArrangedSongVolume song;
+			for (const ArrangedNode& n : curves[c]) {
+				song.node(n.pos, n.value, n.ramp);
+			}
+			std::array<int32_t, kTicks + 48> before{};
+			for (int32_t tick = 0; tick < static_cast<int32_t>(before.size()); ++tick) {
+				before.at(tick) = song.at(tick);
+			}
+			song.set->deleteTime(song.stack, cut_start, cut_length);
+			for (int32_t tick = 0; tick < kTicks; ++tick) {
+				const int32_t played = tick < cut_start ? before.at(tick) : before.at(tick + cut_length);
+				// A node splitting a ramp holds the whole value it reached, so the ramp on from it can round a tick's
+				// value the other way.
+				if (std::abs(played - song.at(tick)) > 1) {
+					const std::string what = "curve " + std::to_string(c) + ", cut " + std::to_string(cut_start) + "+"
+					                         + std::to_string(cut_length) + ", tick " + std::to_string(tick);
+					LONGS_EQUAL_TEXT(played, song.at(tick), what.c_str());
+				}
+			}
+			CHECK(song.volume->isAutomated());
+		}
+	}
+}
+
+// A cut adds a node only where the curve would otherwise change. Ending on a node, the cut makes that node a step,
+// rather than adding another before it to end the passage there; a curve holding still across a cut with no node in it
+// needs no node at all.
+TEST(TrackLinkTests, DeletingArrangerTimeAddsNoNodeItDoesntNeed) {
+	{
+		ArrangedSongVolume song;
+		song.node(0, 100, false);
+		song.node(30, 200, false);
+		song.node(48, 400, true);
+		song.set->deleteTime(song.stack, 24, 24);
+		LONGS_EQUAL(2, song.volume->nodeCount());
+		LONGS_EQUAL(100, song.at(23));
+		LONGS_EQUAL(400, song.at(24));
+	}
+	{
+		ArrangedSongVolume song;
+		song.node(0, 100, false);
+		song.node(60, 600, false);
+		song.set->deleteTime(song.stack, 24, 24);
+		LONGS_EQUAL(2, song.volume->nodeCount());
+		LONGS_EQUAL(100, song.at(35));
+		LONGS_EQUAL(600, song.at(36));
+	}
+}
+
+// Undoing an insert of arranger time moves the nodes after it back, so a fade the insert stretched plays as before.
+// Cutting the time out instead would keep the stretched fade before the cut.
+TEST(TrackLinkTests, UndoingAnArrangerInsertRestoresTheFadeItStretched) {
+	ArrangedSongVolume song;
+	song.node(0, 0, false);
+	song.node(72, 7200, true);
+	LONGS_EQUAL(1200, song.at(12));
+	song.set->insertTime(song.stack, 24, 24);
+	LONGS_EQUAL(900, song.at(12));
+	song.set->removeInsertedTime(song.stack, 24, 24);
+	LONGS_EQUAL(2, song.volume->nodeCount());
+	for (int32_t tick = 0; tick <= 72; ++tick) {
+		LONGS_EQUAL(tick * 100, song.at(tick));
+	}
+}
+
+// A learned absolute CC refused for a route there's no baseline slot for is tried again by sending it again, once
+// another route's clear has freed one. During a song's write the first is held, and the second, which the control reads
+// as at the position held, is held again after the clear, so it applies once the slot is free, as outside a write.
+TEST(TrackLinkTests, ARepeatedCCAfterAClearFreesASlotDuringASongSaveCreatesTheRoute) {
+	const int32_t replacement = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	for (bool during_save : {false, true}) {
+		LinkedWorld world;
+		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+		for (int32_t i = 0; world.sound.getPresetPatchCableValues().count < kMaxNumPatchCables; ++i) {
+			CHECK(world.setLinked(otherRoute(i), kStrength) == Error::NONE);
+		}
+		{
+			std::optional<Output::SongWrite> writing;
+			if (during_save) {
+				writing.emplace(&world.song);
+			}
+			// As ModControllableAudio's learned knob handler takes an absolute CC.
+			auto receive = [&] {
+				std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+				auto* lane = world.stack(memory, world.a, replacement)->addAutoParam(nullptr);
+				auto* set = lane->paramCollection;
+				if (set->paramValueToKnobPos(set->getValueForControl(lane), lane)
+				    == set->paramValueToKnobPos(2 * kStrength, lane)) {
+					CHECK(Output::recallLinkedRoute(lane) == Error::NONE);
+				}
+				else {
+					set->setValueFromControl(2 * kStrength, lane);
+				}
+			};
+			receive();
+			CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+			receive();
+		}
+		parameter_test::displayed_error = Error::NONE;
+		LONGS_EQUAL_TEXT(2 * kStrength, world.linkedValue(replacement), during_save ? "during save" : "outside save");
+		CHECK(LinkedWorld::hasRoute(world.a.paramManager, replacement));
+	}
+}
+
+// A centred pitch bend learned to a route clears it with every message. Clears which change nothing, of a route whose
+// edit held clears it already or which has no strength, aren't held, so they leave room for the edits which do.
+TEST(TrackLinkTests, RepeatedClearsDuringASongSaveLeaveRoomForOtherEdits) {
+	LinkedWorld world;
+	const int32_t second = otherRoute(0);
+	const int32_t unused = otherRoute(1);
+	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
+	CHECK(world.setLinked(second, kStrength) == Error::NONE);
+	{
+		Output::SongWrite writing(&world.song);
+		for (int32_t i = 0; i < 100; ++i) {
+			CHECK(world.setLinked(kRoute, 0) == Error::NONE);
+			CHECK(world.setLinked(second, 0) == Error::NONE);
+			CHECK(world.setLinked(unused, 0) == Error::NONE);
+		}
+		CHECK(
+		    world.output.setPresetParameter(&world.song, &world.sound, Kind::PATCHED, params::LOCAL_LPF_FREQ, kStrength)
+		    == Error::NONE);
+	}
+	LONGS_EQUAL(0, world.linkedValue(kRoute));
+	LONGS_EQUAL(0, world.linkedValue(second));
+	LONGS_EQUAL(kStrength, *world.sound.getPresetValueStorage(Kind::PATCHED, params::LOCAL_LPF_FREQ));
+	// A clear of a route with no strength isn't held at all.
+	{
+		Output::SongWrite writing(&world.song);
+		CHECK(world.setLinked(unused, 0) == Error::NONE);
+		CHECK_FALSE(Output::SongWrite::held(&world.output, &world.sound, Kind::PATCH_CABLE, unused).has_value());
+	}
+}
+
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)

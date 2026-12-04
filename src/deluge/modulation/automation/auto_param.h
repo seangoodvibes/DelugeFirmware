@@ -118,6 +118,7 @@ public:
 	void transposeCCValuesToChannelPressureValues();
 	void deleteTime(int32_t startPos, int32_t lengthToDelete, ModelStackWithAutoParam* modelStack);
 	void insertTime(int32_t pos, int32_t lengthToInsert);
+	void removeInsertedTime(int32_t pos, int32_t lengthInserted);
 	void appendParam(AutoParam* otherParam, int32_t oldLength, int32_t reverseThisRepeatWithLength,
 	                 bool pingpongingGenerally);
 	void nudgeNonInterpolatingNodesAtPos(int32_t pos, int32_t offset, int32_t lengthBeforeLoop, Action* action,

@@ -1578,9 +1578,14 @@ void View::setKnobIndicatorLevel(uint8_t whichModEncoder) {
 				            ->getValueForControl(modelStackWithParam->paramId, modelStackWithParam);
 			}
 		}
-		else if (!held_note) {
+		else if (!held_note && modLength != 0u) {
 			value = modelStackWithParam->autoParam->getValuePossiblyAtPos(static_cast<int32_t>(modPos),
 			                                                              modelStackWithParam);
+		}
+		else if (!held_note) {
+			// What MIDI Follow sends: the value playing of a clip playing its automation, else the clip value a turn
+			// edits, e.g. of a clip selected while another plays.
+			value = param_collection->getValueForFollow(modelStackWithParam);
 		}
 		isBipolar = isParamBipolar(kind, modelStackWithParam->paramId);
 		knob_pos = param_collection->paramValueToKnobPos(value, modelStackWithParam);

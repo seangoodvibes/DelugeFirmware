@@ -2499,64 +2499,83 @@ PLACE_SDRAM_TEXT void AutoParam::deleteTime(int32_t startPos, int32_t lengthToDe
 	// No need to do any revertability with an Action here - ParamCollection::backUpAllAutomatedParamsToAction() should
 	// have already been called.
 
+	// Both passages the cut leaves play what they did: the one before it up to the cut point, and the one after it
+	// from there. Only nodes at the cut's two edges can be needed for that, each only where the curve would otherwise
+	// differ. Before the first node the song plays its wrap from the last, which over the song's loop length is the
+	// first node's value, or a step's, the last's, so a node ending the passage before the cut keeps that too.
 	int32_t endPos = startPos + lengthToDelete;
-
+	// The curve has nodes, so its offsets come from them, through the copy of this the render path keeps out of line.
+	int32_t loop_length = modelStack->getLoopLength();
 	int32_t start = nodes.search(startPos, GREATER_OR_EQUAL);
 	int32_t end = nodes.search(endPos, GREATER_OR_EQUAL);
-	int32_t numToDelete = end - start;
 	int32_t numNodes = nodes.getNumElements();
+	if (start >= numNodes) {
+		return; // Nothing at or after the cut, so the curve is the same either side of it
+	}
+	int64_t before_start = startPos > 0 ? AutoParamData::getOffsetAtPos(startPos - 1, loop_length, false) : 0;
+	int64_t after_end = AutoParamData::getOffsetAtPos(endPos, loop_length, false);
 
-	// The passage before the cut keeps playing as it did. A ramp running into or across the cut from a node before it
-	// would otherwise end, after the cut, where the curve after it goes on, changing its slope or, if a step follows,
-	// turning it into a hold. A node one tick before the cut ends it at the value it had reached.
-	bool rampIn = start > 0 && start < numNodes && nodes.getElement(start)->interpolated
-	              && nodes.getElement(start - 1)->pos < startPos - 1;
-	// The passage after the cut keeps playing the value it had where the cut ends. Unless a node starts it there, a
-	// node at the cut point holds that value, where nodes are cut or the ramp into the cut now ends before it. That's
-	// so whether or not nodes follow the cut: with none following, the passage held the last node cut, which is also
-	// what plays before the first node, so no node is needed at 0 to keep that.
-	bool holdAfter = (numToDelete > 0 || rampIn) && (end >= numNodes || nodes.getElement(end)->pos > endPos);
-	int64_t rampOffset = rampIn ? getOffsetAtPos(startPos - 1, modelStack) : 0;
-	int64_t holdOffset = holdAfter ? getOffsetAtPos(endPos, modelStack) : 0;
-
-	// The nodes cut become those, so that only a ramp across the cut with none in it inserts one.
-	int32_t needed = static_cast<int32_t>(rampIn) + static_cast<int32_t>(holdAfter);
-	if (needed > numToDelete) {
-		if (nodes.insertAtIndex(start, needed - numToDelete) == Error::NONE) {
-			numToDelete = needed;
+	// The passage after the cut starts at the cut point with the value it had at the cut's far edge, which a node
+	// there gives it, as a step, as the passage before the cut ends separately. Only a curve holding still across the
+	// cut, with no node in it, needs none.
+	bool cuts_nodes = end > start;
+	bool node_at_end = end < numNodes && nodes.getElement(end)->pos == endPos;
+	bool ramp_across = !cuts_nodes && end < numNodes && nodes.getElement(end)->interpolated;
+	bool hold_node = !node_at_end && (cuts_nodes || ramp_across);
+	if (hold_node && !cuts_nodes) {
+		if (nodes.insertAtIndex(start) != Error::NONE) {
+			return; // Without memory, the curve keeps its time
 		}
-		else {
-			// Without memory for it, the ramp ends where the cut does, as before.
-			rampIn = false;
-			holdAfter = holdAfter && numToDelete > 0;
-			needed = static_cast<int32_t>(holdAfter);
-		}
+		++end;
 	}
-	if (numToDelete > needed) {
-		nodes.deleteAtIndex(start + needed, numToDelete - needed);
-	}
-
-	int32_t i = start;
-	if (rampIn) {
-		ParamNode* node = nodes.getElement(i++);
-		node->pos = startPos - 1;
-		node->offset = rampOffset;
-		node->interpolated = true;
-	}
-	if (holdAfter) {
-		ParamNode* node = nodes.getElement(i++);
-		node->pos = startPos;
-		node->offset = holdOffset;
+	if (hold_node) {
+		ParamNode* node = nodes.getElement(start);
+		node->pos = endPos;
+		node->offset = after_end;
 		node->interpolated = false;
+		if (end - start > 1) {
+			nodes.deleteAtIndex(start + 1, end - start - 1);
+		}
+	}
+	else {
+		if (cuts_nodes) {
+			nodes.deleteAtIndex(start, end - start);
+		}
+		if (node_at_end) {
+			nodes.getElement(start)->interpolated = false;
+		}
+	}
+	for (int32_t i = start; i < nodes.getNumElements(); i++) {
+		nodes.getElement(i)->pos -= lengthToDelete;
 	}
 
-	for (; i < nodes.getNumElements(); i++) {
-		ParamNode* node = nodes.getElement(i);
-		node->pos -= lengthToDelete;
+	if (startPos == 0) {
+		return;
 	}
+	// A ramp running into the cut, or the wrap before the first node, ends one tick before it, at the value it had
+	// reached there, rather than ramping on to the value after the cut, or holding before a step.
+	if (AutoParamData::getOffsetAtPos(startPos - 1, loop_length, false) != before_start) {
+		int32_t i = nodes.search(startPos - 1, GREATER_OR_EQUAL);
+		if (nodes.insertAtIndex(i) == Error::NONE) {
+			ParamNode* node = nodes.getElement(i);
+			node->pos = startPos - 1;
+			node->offset = before_start;
+			node->interpolated = true;
+		}
+	}
+}
 
-	// A curve with a single node holds its value everywhere. Deleting it would expose the clip value under it, changing
-	// the passage before the deleted time, so it stays.
+/// Undoes insertTime(): the nodes after the time inserted move back, so the curve is as it was.
+PLACE_SDRAM_TEXT void AutoParam::removeInsertedTime(int32_t pos, int32_t lengthInserted) {
+	int32_t start = nodes.search(pos, GREATER_OR_EQUAL);
+	int32_t end = nodes.search(pos + lengthInserted, GREATER_OR_EQUAL);
+	// Nothing is in the time inserted while undoing it, as later edits are undone first.
+	if (end > start) {
+		nodes.deleteAtIndex(start, end - start);
+	}
+	for (int32_t i = start; i < nodes.getNumElements(); i++) {
+		nodes.getElement(i)->pos -= lengthInserted;
+	}
 }
 
 /// this is used in arranger view to insert time between automation nodes (shift + <>)
