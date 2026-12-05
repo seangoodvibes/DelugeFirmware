@@ -413,7 +413,7 @@ hold silently shortened instead of failing the load.
 | --- | --- | --- |
 | `APresetSavesARoutesStrengthAsHeard` | ParameterSaveTests | A route's layered strength can exceed what rendering plays, e.g. after a shared baseline change. A preset saves, and records as its baseline, the strength heard. |
 | `APresetRecordsADepthRouteOfARouteWithoutStrengthAtZero` | ParameterSaveTests | A preset loads a route controlling the depth of a route without strength as nothing, so the save records it at zero, as reloading the preset would give. |
-| `ASongKeepsADepthRouteWhosePrimaryRouteIsMissing` | ParameterSaveTests | A route can lose its primary route, e.g. to a linked clear, while a route controlling its depth keeps automation. A song keeps the depth route under its primary route marked absent, which reloads as no route, taking no cable, so a clip with every other cable slot used keeps the curve too. |
+| `ASongKeepsADepthRouteWhosePrimaryRouteIsMissing` | ParameterSaveTests | A route can lose its primary route, e.g. turned down to zero, while a route controlling its depth keeps automation. A song keeps the depth route under its primary route marked absent, which reloads as no route, taking no cable, so a clip with every other cable slot used keeps the curve too. |
 | `MidiCurveEditedDuringSaveIsWrittenFromOneCopy` | ParameterSaveTests | MIDI curve edited during save is written from one copy. |
 | `MidiCCAddedDuringSaveIsCreatedAndEachCCIsWrittenOnce` | ParameterSaveTests | MIDI CC added during save is created and each CC is written once. |
 | `JsonMidiCCsAreWrittenAsReadableStrings` | ParameterSaveTests | JSON MIDI c cs are written as readable strings. |

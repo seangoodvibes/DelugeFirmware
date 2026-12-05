@@ -71,7 +71,7 @@ preset when the clip was made or loaded. Nothing recorded which values had come 
 
 - Rendering reads resolved values, not baselines, which is why baselines live in SDRAM. A baseline is read when a
   value changes outside playback, and by a curve whose cached evaluation is stale, e.g. on its first tick after a
-  linked edit moved the baseline under it.
+  preset save moved the baseline under it.
 - A kit captures separate baselines for its global effects and for each sound drum.
 - A route absent from the preset has a zero baseline.
 - A route a clip creates on its own starts at zero, as the clip played nothing without it. Drawing the automation
@@ -269,8 +269,8 @@ node   := 8 hex digits value           (position, with bit 31 set if interpolate
   resolve its render values again.
 - A song saves each route's polarity from the cable whose curve it copies, before writing any of that route, so MIDI
   input run by the write can't pair one cable's polarity with another's strength.
-- A song writes its route baselines' strengths and polarities from one copy of the baseline table, so a linked edit
-  made while it writes can't pair a route's old strength with its new polarity.
+- A song writes its route baselines' strengths and polarities from one copy of the baseline table, so MIDI input run
+  by the write can't pair a route's old strength with its new polarity.
 - MIDI input which would edit a parameter waits while a song is written, and is handled once it's written as if it
   had just arrived. See [MIDI input during a song save](#midi-input-during-a-song-save).
 - Live input played into a clip, e.g. a CC a MIDI clip records, still applies at once, as each parameter is written
@@ -516,9 +516,10 @@ from comparing values after the change:
 
 ### MIDI input during a song save
 
-`Output::SongWrite`. The write services MIDI input. An edit applied partway, e.g. of a shared baseline, would leave
-clips written before and after it disagreeing; gold knobs, encoders and buttons already wait for the card routine to
-end.
+`Output::SongWrite`. The write services MIDI input, so an edit applied partway would be saved or not by whether what
+it edits was written yet, and the song wouldn't hold the state of any one moment. An edit of a shared baseline would
+leave clips written before and after it disagreeing. Gold knobs, encoders and buttons already wait for the card
+routine to end.
 
 - The write is `Song::writeToFile()`, after the save screen has collected any audio files: input before then applies
   as it arrives, before anything is written.
@@ -564,9 +565,12 @@ end.
   the clips.
 - Tested by `MidiInputDuringASongSaveEndsAsAfterIt`: for each scenario earlier designs got wrong, the input changes
   nothing the song saves during the write and ends exactly as the same input sent after it. The XML tests check the
-  file, and `AClearSentDuringASongSaveAfterAFailedBindRemovesTheRoute`, `MidiInputHandledAfterASongSaveIsRecordedForUndo`,
-  `MidiInputPastWhatASongSaveKeepsIsDroppedAndReported`, `ALinkedEditReachingTheSetterDuringASongSaveIsRefused` and
-  `AnEditRecordingAutomationDuringASongSaveAppliesAtOnce` the rest.
+  file, and `AClearSentDuringASongSaveAfterAFailedBindRemovesTheRoute`,
+  `MidiInputHandledAfterASongSaveIsRecordedForUndo`, `MidiInputPastWhatASongSaveKeepsIsDroppedAndReported`,
+  `ALinkedEditReachingTheSetterDuringASongSaveIsRefused` and `AnEditRecordingAutomationDuringASongSaveAppliesAtOnce`
+  the rest. `tests/unit/instruments` tests it through the firmware's instruments, e.g.
+  `EveryInstrumentsLearnedEditWaitsForASongWriteAndIsMadeOnce` and
+  `AClipAddedToTheArrangementDuringASongWriteGoesAfterTheOthers`, with a test for each of the five checks above.
 
 ### What a control shows
 
@@ -583,7 +587,8 @@ Its readers: the gold knob indicators (`View::setKnobIndicatorLevel()`), the aut
 pad values (`AutomationView::displayAutomation()`, `getAutomationParameterKnobPos()`), performance view's readout,
 note locks' read of an unlocked note, and MIDI Follow's pickup and feedback. Edits read the layer they edit
 (`getValueForControl()`), and performance view's restore the live value it overrides. Tested by
-`EveryControlShowsWhatATurnEditsOrTheValuePlaying` and `ARouteTheClipLacksShowsTheValueATurnEdits`.
+`EveryControlShowsWhatATurnEditsOrTheValuePlaying` and `ARouteTheClipLacksShowsTheValueATurnEdits`, and through the
+automation editor by `TheAutomationEditorCreatesARouteOnlyForAnEdit`.
 
 ### Only an edit creates a parameter
 
@@ -610,7 +615,9 @@ play and save there alone.
   turn edits. Two selected pads show that value at both ends.
 - Copying a parameter the clip lacks still empties the clipboard and says there's nothing to copy, and pasting
   with nothing copied says so, without creating it, from both of the editor's copy and paste shortcuts.
-- Tested by `ShowingARouteTheClipLacksLeavesItsSlotFree`; the gold knob's by `AMidiGoldKnobLeavesACcTheClipLacksToTheLinkedEdit`.
+- Tested by `ShowingARouteTheClipLacksLeavesItsSlotFree`, `AGoldKnobCreatesARouteTheSoundLacksOnlyWhenTurned` and
+  `TheAutomationEditorCreatesARouteOnlyForAnEdit`; the linked gold knob's by
+  `AMidiGoldKnobLeavesACcTheClipLacksToTheLinkedEdit`.
 
 ## Validation and costs
 

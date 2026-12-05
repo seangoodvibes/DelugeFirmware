@@ -171,11 +171,12 @@ public:
 		inline static CreatedRoutePolarity* active_scope = nullptr;
 	};
 	// While a song is written, MIDI input which would edit a parameter waits until it's written, and is then handled as
-	// if it had just arrived. The write services MIDI input, and an edit applied partway, e.g. of a shared baseline,
-	// could leave the clips written before it and after it disagreeing. Gold knobs and the other controls already wait
-	// for the card routine to end. Waiting as raw messages, the input goes through every check an edit makes, against
-	// the state it then meets, rather than through an imitation of them. Live expression, MIDI thru and notes don't
-	// wait.
+	// if it had just arrived. The write services MIDI input, so an edit applied partway would be saved or not by
+	// whether what it edits was written yet, and the song wouldn't hold the state of any one moment. An edit of a
+	// shared baseline would leave the clips written before it and after it disagreeing. Gold knobs and the other
+	// controls already wait for the card routine to end. Waiting as raw messages, the input goes through every check an
+	// edit makes, against the state it then meets, rather than through an imitation of them. Live expression, MIDI thru
+	// and notes don't wait.
 	class SongWrite {
 	public:
 		explicit SongWrite(Song* song);

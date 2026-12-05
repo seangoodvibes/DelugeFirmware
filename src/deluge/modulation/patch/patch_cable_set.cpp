@@ -1419,7 +1419,7 @@ void PatchCableSet::writePatchCablesToFile(Serializer& writer, bool writeAutomat
 	};
 
 	// Writes a route to a parameter, with the routes controlling its depth. A placeholder stands in for a route a
-	// clip lost, e.g. to a linked clear, while routes controlling its depth remain: a song keeps them under a primary
+	// clip lost, e.g. turned down to zero, while routes controlling its depth remain: a song keeps them under a primary
 	// route marked absent, which reads back as none, taking no cable, so recreating the route restores their
 	// automation.
 	auto write_primary = [&](const Route& route, bool placeholder) {

@@ -3,6 +3,14 @@
 // instrument's way of passing the message on (SoundInstrument, Kit and its SoundDrums, AudioOutput), the
 // learned-knob handlers, MIDI Follow, and what holds an edit while a song is written (Output::SongWrite).
 #include "CppUTest/TestHarness.h"
+#include "gui/menu_item/patch_cable_strength/regular.h"
+#include "gui/menu_item/source_selection/regular.h"
+#include "gui/ui/sound_editor.h"
+#include "gui/ui/ui.h"
+#include "gui/views/automation_view.h"
+#include "gui/views/instrument_clip_view.h"
+#include "gui/views/view.h"
+#include "hid/button.h"
 #include "io/midi/midi_device.h"
 #include "io/midi/midi_engine.h"
 #include "io/midi/midi_follow.h"
@@ -18,11 +26,13 @@
 #include "modulation/params/param.h"
 #include "modulation/params/param_manager.h"
 #include "modulation/params/param_set.h"
+#include "modulation/patch/patch_cable_set.h"
 #include "playback/mode/session.h"
 #include "playback/playback_handler.h"
 #include "processing/audio_output.h"
 #include "processing/sound/sound_drum.h"
 #include "processing/sound/sound_instrument.h"
+#include "storage/flash_storage.h"
 #include "storage/storage_manager.h"
 #include "util/misc.h"
 #include <array>
@@ -30,6 +40,21 @@
 #include <utility>
 
 namespace params = deluge::modulation::params;
+
+// The UI's navigation (gui/ui/ui.cpp). The firmware never goes back to showing no UI, as the tests begin: closing
+// every UI keeps the last for getCurrentUI() to return (nullifyUIs()), for a song's load.
+namespace deluge::gui {
+// NOLINTBEGIN(readability-identifier-naming,cppcoreguidelines-avoid-non-const-global-variables)
+extern int32_t numUIsOpen;
+extern UI* lastUIBeforeNullifying;
+// NOLINTEND(readability-identifier-naming,cppcoreguidelines-avoid-non-const-global-variables)
+} // namespace deluge::gui
+namespace {
+void showNoUI() {
+	deluge::gui::numUIsOpen = 0;
+	deluge::gui::lastUIBeforeNullifying = nullptr;
+}
+} // namespace
 
 namespace {
 class SilentCable final : public MIDICable {
@@ -187,6 +212,16 @@ public:
 		return expression != nullptr ? expression->params[1].getCurrentValue() : 0;
 	}
 	static int32_t wheelAt(uint8_t value) { return static_cast<int32_t>(value) << 24; }
+	// A clip of the synth only in the arrangement, added as arrangement recording adds its clones
+	// (Output::SongWrite::addArrangementOnlyClip()). Its parameters are cloned from the synth's other clip
+	// (Clip::solicitParamManager()).
+	InstrumentClip* addArrangementClip() {
+		auto* clip = create<InstrumentClip>(song);
+		clip->loopLength = 96;
+		CHECK(clip->setInstrument(synth, song, nullptr) == Error::NONE);
+		Output::SongWrite::addArrangementOnlyClip(song, clip);
+		return clip;
+	}
 	// What a knob on a patched parameter shows: the value a control reads, with Track Link on or off.
 	[[nodiscard]] int32_t shown(Clip* clip, ModControllable* owner, ParamManager& manager, int32_t patched) const {
 		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
@@ -497,6 +532,133 @@ TEST(InstrumentInputTests, EachMidiFollowTrackChannelTurnsOneOutput) {
 	CHECK(turned_by_any[3]);
 }
 
+// A learned knob turned while a region of its clip is step-edited sets the region as a step, also while the
+// automation editor is shown with its interpolation on: that's for what the editor's grid and gold knobs write
+// (AutomationEditorLayoutModControllable::editorInterpolation()), not every region write made while it's up.
+TEST(InstrumentInputTests, ALearnedKnobsRegionWriteStepsWhileTheAutomationEditorIsShown) {
+	Instruments world;
+	world.learn(*world.synth, 33, params::LOCAL_PAN);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	ModelStackWithAutoParam* lane = world.stack(memory)
+	                                    ->addTimelineCounter(world.synth_clip)
+	                                    ->addOtherTwoThingsButNoNoteRow(world.synth, &world.synth_clip->paramManager)
+	                                    ->getPatchedAutoParamFromId(params::LOCAL_PAN);
+	AutoParam* pan = lane->autoParam;
+	// A curve with a node either side of the region.
+	CHECK(pan->setNodeAtPos(0, 0, false) >= 0);
+	CHECK(pan->setNodeAtPos(72, 0, false) >= 0);
+
+	setRootUILowLevel(&automationView);
+	automationView.interpolationBefore = true;
+	automationView.interpolationAfter = true;
+	view.activeModControllableModelStack.setTimelineCounter(world.synth_clip);
+	view.modPos = 24;
+	view.modLength = 24;
+	world.cc(33, 127);
+	int32_t in = pan->getValuePossiblyAtPos(12, lane);
+	int32_t out = pan->getValuePossiblyAtPos(30, lane);
+	int32_t region = pan->getValuePossiblyAtPos(24, lane);
+	view.modLength = 0;
+	view.modPos = 0xFFFFFFFF;
+	view.activeModControllableModelStack.setTimelineCounter(nullptr);
+	automationView.initInterpolation();
+	showNoUI();
+
+	CHECK(region > 0);
+	CHECK_EQUAL(0, in);
+	CHECK_EQUAL(region, out);
+}
+
+// The patch cable strength menu creates a route with the polarity it shows. Turned down to zero, the route is
+// deleted; turned up again, it's created again with the polarity the menu shows, not its source's default.
+TEST(InstrumentInputTests, APatchCableRecreatedFromItsMenuHasThePolarityItShows) {
+	namespace menu_item = deluge::gui::menu_item;
+	Instruments world;
+	// The sound editor on the synth's clip, from the instrument clip view.
+	setRootUILowLevel(&instrumentClipView);
+	world.song->setCurrentClip(world.synth_clip);
+	soundEditor.currentSound = world.synth;
+	soundEditor.currentModControllable = world.synth;
+	soundEditor.currentParamManager = &world.synth_clip->paramManager;
+	soundEditor.patchingParamSelected = params::LOCAL_PITCH_ADJUST;
+	menu_item::source_selection::regularMenu.s = PatchSource::LFO_GLOBAL_1;
+	auto& menu = menu_item::patch_cable_strength::regularMenu;
+	const Polarity shown =
+	    FlashStorage::defaultPatchCablePolarity == Polarity::BIPOLAR ? Polarity::UNIPOLAR : Polarity::BIPOLAR;
+	menu.beginSession(nullptr);
+	menu.buttonAction(shown == Polarity::BIPOLAR ? deluge::hid::button::MIDI : deluge::hid::button::CV, true, false);
+	PatchCableSet* cables = world.synth_clip->paramManager.getPatchCableSet();
+	auto polarity = [&] {
+		uint32_t c = cables->getPatchCableIndex(PatchSource::LFO_GLOBAL_1, menu.getDestinationDescriptor());
+		CHECK(c != kNoSelection);
+		return cables->patchCables[c].polarity;
+	};
+	for (int32_t value : {2500, 0, 2500}) {
+		menu.setValue(value);
+		menu.writeCurrentValue();
+	}
+	CHECK(polarity() == shown);
+	menu.endSession();
+	soundEditor.currentSound = nullptr;
+	soundEditor.currentModControllable = nullptr;
+	soundEditor.currentParamManager = nullptr;
+	world.song->setCurrentClip(nullptr);
+	showNoUI();
+}
+
+// A gold knob assigned to a route the synth lacks. Naming the knob's parameter, as holding it does, and drawing its
+// indicator create nothing, so they take none of the clip's cable slots; turning the knob creates the route
+// (View::getModelStackWithParam()).
+TEST(InstrumentInputTests, AGoldKnobCreatesARouteTheSoundLacksOnlyWhenTurned) {
+	Instruments world;
+	ParamDescriptor route;
+	route.setToHaveParamAndSource(params::LOCAL_PAN, PatchSource::LFO_GLOBAL_1);
+	world.synth->modKnobs[*world.synth->getModKnobMode()][0].paramDescriptor = route;
+	PatchCableSet* cables = world.synth_clip->paramManager.getPatchCableSet();
+	const int32_t before = cables->numPatchCables;
+	view.setActiveModControllableTimelineCounter(world.synth_clip);
+
+	std::array<char, 30> name{};
+	view.getParameterNameFromModEncoder(0, name.data());
+	CHECK(name.front() != '\0');
+	view.setKnobIndicatorLevel(0);
+	LONGS_EQUAL(before, cables->numPatchCables);
+
+	view.modEncoderAction(0, 1);
+	LONGS_EQUAL(before + 1, cables->numPatchCables);
+	ParamDescriptor pan;
+	pan.setToHaveParamOnly(params::LOCAL_PAN);
+	CHECK(cables->getPatchCableIndex(PatchSource::LFO_GLOBAL_1, pan) != kNoSelection);
+}
+
+// The automation editor looks a route up to draw it, select it or show its value, and creates it only for an edit
+// which writes it (AutomationView::getModelStackWithParamForClip()). A route the clip lacks shows the value a turn
+// edits: none.
+TEST(InstrumentInputTests, TheAutomationEditorCreatesARouteOnlyForAnEdit) {
+	Instruments world;
+	ParamDescriptor route;
+	route.setToHaveParamAndSource(params::LOCAL_PAN, PatchSource::LFO_GLOBAL_1);
+	const auto id = static_cast<int32_t>(route.data);
+	PatchCableSet* cables = world.synth_clip->paramManager.getPatchCableSet();
+	const int32_t before = cables->numPatchCables;
+	// The editor shows the current clip.
+	world.song->setCurrentClip(world.synth_clip);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* stack = world.stack(memory)->addTimelineCounter(world.synth_clip);
+
+	ModelStackWithAutoParam* looked =
+	    automationView.getModelStackWithParamForClip(stack, world.synth_clip, id, params::Kind::PATCH_CABLE);
+	CHECK(looked->autoParam == nullptr);
+	CHECK(looked->paramCollection == cables);
+	LONGS_EQUAL(0, looked->paramCollection->getValueToShow(looked, -1));
+	LONGS_EQUAL(before, cables->numPatchCables);
+
+	ModelStackWithAutoParam* edited =
+	    automationView.getModelStackWithParamForClip(stack, world.synth_clip, id, params::Kind::PATCH_CABLE, true);
+	CHECK(edited->autoParam != nullptr);
+	LONGS_EQUAL(before + 1, cables->numPatchCables);
+}
+
 // One relative CC is learned to the synth and to the kit's drum. The synth's clip records, so its edit is made as
 // the CC arrives during a song's write; the drum's waits. Each is made once: handling the message again for the
 // drum, once the song is written, passes over the synth.
@@ -511,6 +673,9 @@ TEST(InstrumentInputTests, ARecordingSynthsEditIsntMadeAgainForAKitWhichWaited) 
 
 	currentPlaybackMode = &session;
 	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	// Playback sets each clip's position as it starts (Clip::setPos()); a clip's constructor leaves it unset.
+	world.synth_clip->lastProcessedPos = 0;
+	world.kit_clip->lastProcessedPos = 0;
 	playbackHandler.recording = RecordingMode::NORMAL;
 	playbackHandler.ticksLeftInCountIn = 0;
 	world.synth_clip->activeIfNoSolo = true;
@@ -648,6 +813,28 @@ TEST(InstrumentInputTests, AMidiFollowTrackSoloIsntRepeatedForAnEditWhichWaited)
 	}
 	CHECK(world.ofAudio(params::UNPATCHED_PAN) != pan_before);
 	CHECK(world.synth_clip->soloingInSessionMode);
+}
+
+// A clip added to the arrangement while its song is written, e.g. the clone arrangement recording makes of a clip a
+// learned edit arrives for (Clip::possiblyCloneForArrangementRecording()), goes after the clips already there. They
+// keep the positions their instances are written with (Song::setupClipIndexesForSaving()).
+TEST(InstrumentInputTests, AClipAddedToTheArrangementDuringASongWriteGoesAfterTheOthers) {
+	Instruments world;
+	ClipArray& clips = world.song->arrangementOnlyClips;
+	InstrumentClip* first = world.addArrangementClip();
+	InstrumentClip* second = world.addArrangementClip();
+	CHECK(clips.getClipAtIndex(0) == second);
+	CHECK(clips.getClipAtIndex(1) == first);
+	{
+		Output::SongWrite writing(world.song);
+		InstrumentClip* during = world.addArrangementClip();
+		CHECK(clips.getClipAtIndex(0) == second);
+		CHECK(clips.getClipAtIndex(1) == first);
+		CHECK(clips.getClipAtIndex(2) == during);
+		LONGS_EQUAL(2, during->indexForSaving);
+	}
+	InstrumentClip* after = world.addArrangementClip();
+	CHECK(clips.getClipAtIndex(0) == after);
 }
 
 // A song goes on after one of its kit rows, clips or instruments is removed. The removed thing's parameters go to

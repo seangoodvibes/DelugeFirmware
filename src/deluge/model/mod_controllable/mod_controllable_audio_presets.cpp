@@ -415,7 +415,7 @@ PLACE_SDRAM_TEXT void ModControllableAudio::writePresetValuesToFile(Serializer& 
 		return;
 	}
 	if (presets_->hasPatchCables) {
-		// Writing can service MIDI input, whose linked edits change the table, so both tags write one copy of it,
+		// Writing can service MIDI input, which can change the table, so both tags write one copy of it,
 		// keeping each route's strength and polarity together.
 		const PatchCablePresetValues table = presets_->patchCables;
 		auto entries = std::span(table.entries).first(table.count);

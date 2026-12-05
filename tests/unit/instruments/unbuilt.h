@@ -1,7 +1,12 @@
-// The instrument tests build the firmware's instruments, clips, song and MIDI input, which refer to firmware the
-// tests don't build: the UI, the audio and MIDI engines, the SD card and the hardware. The unbuilt_*.cpp files define
-// each such function with the firmware's own signature, taken from the firmware's header, so a change to one stops
-// the build. A test which calls one has reached code it doesn't cover, and fails naming the function.
+// The instrument tests build everything the firmware runs above its hardware. The unbuilt_*.cpp files stand in for
+// what's left: start-up, the scheduler, the firmware's own allocator, the audio engine, the drivers, the SD card below
+// its file system and ARM-only signal processing. Each function has the firmware's own signature, taken from the
+// firmware's header, so a change to one stops the build, and each variable its type and the value the firmware gives
+// it.
+//
+// A question about the hardware is answered as the hardware answers with nothing connected: no card is in, there's
+// no USB controller, and with no codec no audio runs. Anything else fails the test which calls it, naming the
+// function: the test has reached code it doesn't cover.
 #pragma once
 #include <source_location>
 

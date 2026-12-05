@@ -1018,7 +1018,8 @@ void AutomationEditorLayoutModControllable::setAutomationParameterValue(ModelSta
 	int32_t squareNodeLeftStart = squareStart - kParamNodeWidth;
 	// Each keeps the whole of its value, which may lie past the parameter's range.
 	if (squareNodeLeftStart >= 0) {
-		if (!ParamCollection::holdRegionValue(modelStack, squareNodeLeftStart, kParamNodeWidth)) {
+		if (!ParamCollection::holdRegionValue(modelStack, squareNodeLeftStart, kParamNodeWidth,
+		                                      editorInterpolation())) {
 			return;
 		}
 	}
@@ -1026,7 +1027,8 @@ void AutomationEditorLayoutModControllable::setAutomationParameterValue(ModelSta
 	// create a node to the right with the current interpolation status
 	int32_t squareNodeRightStart = squareStart + kParamNodeWidth;
 	if (squareNodeRightStart < effectiveLength) {
-		if (!ParamCollection::holdRegionValue(modelStack, squareNodeRightStart, kParamNodeWidth)) {
+		if (!ParamCollection::holdRegionValue(modelStack, squareNodeRightStart, kParamNodeWidth,
+		                                      editorInterpolation())) {
 			return;
 		}
 	}
@@ -1036,7 +1038,7 @@ void AutomationEditorLayoutModControllable::setAutomationParameterValue(ModelSta
 	initInterpolation();
 
 	// A whole-loop write of zero deletes a route, so nothing below may assume it's still there.
-	ParamCollection::setRegionValue(modelStack, squareStart, squareWidth, newValue);
+	ParamCollection::setRegionValue(modelStack, squareStart, squareWidth, newValue, editorInterpolation());
 
 	if (!getOnArrangerView()) {
 		modelStack->getTimelineCounter()->instrumentBeenEdited();
@@ -1371,7 +1373,8 @@ void AutomationEditorLayoutModControllable::handleAutomationMultiPadPress(
 			// set value for pads in between
 			int32_t newValue =
 			    modelStackWithParam->paramCollection->knobPosToParamValue(new_knob_pos, modelStackWithParam);
-			ParamCollection::setRegionValue(modelStackWithParam, squareStart, square_width, newValue);
+			ParamCollection::setRegionValue(modelStackWithParam, squareStart, square_width, newValue,
+			                                editorInterpolation());
 
 			if (!getOnArrangerView()) {
 				modelStackWithParam->getTimelineCounter()->instrumentBeenEdited();

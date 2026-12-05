@@ -18,6 +18,7 @@
 #pragma once
 #include <cstdint>
 
+#include "modulation/automation/region_interpolation.h"
 #include "modulation/params/param.h"
 
 class ParamManagerForTimeline;
@@ -52,9 +53,12 @@ public:
 	static Output* getLinkedOutput(ModelStackWithParamId const* modelStack);
 	// Sets a region of the stack's parameter, which must exist. A write which leaves a patch cable or MIDI CC without
 	// effect deletes it, so the stack's parameter is looked up again afterwards: false if the write deleted it.
-	static bool setRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length, int32_t value);
+	// interpolation is the region's edges' (AutoParam::setValueForRegion()).
+	static bool setRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length, int32_t value,
+	                           RegionInterpolation interpolation = {});
 	// As setRegionValue(), setting the region to the parameter's whole value at its start.
-	static bool holdRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length);
+	static bool holdRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length,
+	                            RegionInterpolation interpolation = {});
 	static bool controlsEditClipValue(ModelStackWithThreeMainThings const* modelStack);
 	// Whether a control's edit of this timeline's parameters records its automation: playback is recording into it.
 	static bool recordsAutomation(TimelineCounter const* timelineCounter);

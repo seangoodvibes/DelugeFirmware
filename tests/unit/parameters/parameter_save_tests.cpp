@@ -157,7 +157,7 @@ TEST(ParameterSaveTests, APresetRecordsADepthRouteOfARouteWithoutStrengthAtZero)
 	CHECK_EQUAL(0, saved.find(&cables, depth).value_or(-1));
 }
 
-// A route can lose its primary route, e.g. to a linked clear, while a route controlling its depth keeps automation.
+// A route can lose its primary route, e.g. turned down to zero, while a route controlling its depth keeps automation.
 // A song keeps the depth route under its primary route marked absent, which reloads as no route, taking no cable, so
 // a clip with every other cable slot used keeps the curve too.
 TEST(ParameterSaveTests, ASongKeepsADepthRouteWhosePrimaryRouteIsMissing) {

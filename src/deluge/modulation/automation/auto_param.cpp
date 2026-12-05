@@ -18,7 +18,6 @@
 #include "modulation/automation/auto_param.h"
 #include "definitions_cxx.hpp"
 #include "gui/l10n/l10n.h"
-#include "gui/views/automation_view.h"
 #include "gui/views/view.h"
 #include "hid/buttons.h"
 #include "hid/display/display.h"
@@ -58,8 +57,8 @@ void AutoParam::copyOverridingFrom(AutoParam* otherParam) {
 		setOverridingTime(otherParam->getOverridingTime());
 		resetInterpolationIncrement();
 	}
-	// A layered value can hold more than its playing value, e.g. after a linked edit pushed it, or the automation
-	// over it, past the range. Copy it whole, so a later edit bringing it back into range gives the same value as
+	// A layered value can hold more than its playing value, e.g. after its baseline moved, or the automation over
+	// it, past the range. Copy it whole, so a later edit bringing it back into range gives the same value as
 	// the original.
 	if (clipValue() == nullptr || otherParam->clipValue() == nullptr) {
 		setCurrentValueBasicForSetup(otherParam->getCurrentValue());
@@ -1192,11 +1191,12 @@ void AutoParam::deleteNodesWithinRegion(ModelStackWithAutoParam const* modelStac
 	modelStack->paramCollection->notifyParamModifiedInSomeWay(modelStack, old_value, true, true, isAutomated());
 }
 
-void AutoParam::holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWithAutoParam const* modelStack) {
+void AutoParam::holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWithAutoParam const* modelStack,
+                                   RegionInterpolation interpolation) {
 	int64_t offset = getOffsetAtPos(pos, modelStack);
 	// The live value, if the write sets it, gets the whole offset too, so playback and the stored step agree when the
 	// clip value changes.
-	setValueForRegion(pos, length, resolveOffset(offset), modelStack, ActionType::NOTE_EDIT, &offset);
+	setValueForRegion(pos, length, resolveOffset(offset), modelStack, ActionType::NOTE_EDIT, &offset, interpolation);
 	// A write over the whole loop leaves no nodes, and can delete a route.
 	if (length >= static_cast<uint32_t>(modelStack->getLoopLength())) {
 		return;
@@ -1209,7 +1209,7 @@ void AutoParam::holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWith
 
 void AutoParam::setValueForRegion(uint32_t pos, uint32_t length, int32_t value,
                                   ModelStackWithAutoParam const* modelStack, ActionType actionType,
-                                  int64_t const* liveOffset) {
+                                  int64_t const* liveOffset, RegionInterpolation interpolation) {
 
 	int32_t old_value = getCurrentValue();
 	bool automatedBefore = isAutomated();
@@ -1257,17 +1257,8 @@ void AutoParam::setValueForRegion(uint32_t pos, uint32_t length, int32_t value,
 		nodes.testSequentiality("E441");
 #endif
 
-		// automation interpolation
-		// when this feature is enabled, interpolation is enforced on manual automation editing in the automation
-		// instrument clip view
-
-		if (getRootUI() == &automationView) {
-			firstI = homogenizeRegion(modelStack, pos, length, value, automationView.interpolationBefore,
-			                          automationView.interpolationAfter, effectiveLength, false);
-		}
-		else {
-			firstI = homogenizeRegion(modelStack, pos, length, value, false, false, effectiveLength, false);
-		}
+		firstI = homogenizeRegion(modelStack, static_cast<int32_t>(pos), static_cast<int32_t>(length), value,
+		                          interpolation.before, interpolation.after, effectiveLength, false);
 
 		if (firstI == -1) {
 			return;

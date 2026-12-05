@@ -1192,7 +1192,8 @@ void Song::writeTemplateSong(const char* templatePath) {
 }
 
 void Song::writeToFile() {
-	// Linked edits made while the song is written wait until it's written, so it holds the state it began with.
+	// Parameter edits from MIDI made while the song is written wait until it's written, so it holds the state it began
+	// with.
 	Output::SongWrite writing(this);
 
 	setupClipIndexesForSaving();

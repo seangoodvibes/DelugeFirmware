@@ -21,22 +21,27 @@ through `Output::getModelStackWithParam()`.
 | `MidiFollowTurnsTheCurrentClipsParameter` | MIDI Follow reaches a synth, a kit's drum, a kit with affect-entire, and an audio output |
 | `AMidiFollowFaderMovedAndReturnedDuringASongWriteEndsWhereItBegan` | Each waiting MIDI Follow message starts from where the last left the parameter |
 | `EachMidiFollowTrackChannelTurnsOneOutput` | Each Track channel turns one output, no two the same |
+| `ALearnedKnobsRegionWriteStepsWhileTheAutomationEditorIsShown` | A learned knob turned while its clip is step-edited sets the region as a step, also with the automation editor shown and its interpolation on |
+| `APatchCableRecreatedFromItsMenuHasThePolarityItShows` | The patch cable strength menu recreates a route it turned down to zero with the polarity it shows |
+| `AGoldKnobCreatesARouteTheSoundLacksOnlyWhenTurned` | Naming a gold knob's route and drawing its indicator create nothing; turning it creates the route |
+| `TheAutomationEditorCreatesARouteOnlyForAnEdit` | The automation editor looks a route up without creating it, and shows it at the value a turn edits |
 | `ARecordingSynthsEditIsntMadeAgainForAKitWhichWaited` | An edit a recording clip took isn't repeated when the message is handled again for a kit |
 | `AnInstrumentsOwnUseOfACCIsntRepeatedForAnEditWhichWaited` | A synth's use of the mod wheel on its own channel isn't repeated when the CC is handled again for a knob which waited |
 | `MidiFollowsPassToTheInstrumentIsntRepeated` | Nor is MIDI Follow's pass of a CC to the current clip's instrument |
 | `AMidiFollowTrackChannelsPassToTheInstrumentIsntRepeated` | Nor a Track channel's |
 | `AMidiFollowTrackMuteIsntRepeatedForAnEditWhichWaited` | A Track channel's mute toggles its clip once |
 | `AMidiFollowTrackSoloIsntRepeatedForAnEditWhichWaited` | A Track channel's solo is done once |
+| `AClipAddedToTheArrangementDuringASongWriteGoesAfterTheOthers` | A clip added to the arrangement during a song's write leaves the others' positions as they're written |
 | `ANewInstrumentsParametersAreBoundToItsBaselines` | A new synth's, kit's, drum's and audio output's parameters are bound to their owner's baselines |
 | `ADeletedKitRowsDrumGetsItsParametersBack` | A kit row is deleted; a row given the drum again gets its parameters back from the song's backups |
 | `ARowInAnotherClipIsBoundToTheSameDrum` | A second kit clip's row for the same drum is bound to it, and with Track Link follows its knob |
 | `AClipMadeForAnInstrumentTakesTheParametersADeletedClipLeft` | A clip is deleted from the song view; a new clip of the synth takes what it left |
 | `AnInstrumentIsReplacedInASongWhichGoesOn` | A new synth replaces the song's; the track keeps its learned knob and its Track Link |
 
-The five from `AnInstrumentsOwnUse...` to `...TrackSolo...` each cover one of the checks which stop a message kept for a song's write from doing again what
-it did as it arrived (`Output::SongWrite::replaying()`): removing any one fails its test and no other. Each has
-something move on before the write ends, so that a second handling would put it back: another controller moves
-the wheel, or a toggle would undo itself.
+The five from `AnInstrumentsOwnUse...` to `...TrackSolo...` each cover one of the checks which stop a message kept
+for a song's write from doing again what it did as it arrived (`Output::SongWrite::replaying()`): removing any one
+fails its test and no other. Each has something move on before the write ends, so that a second handling would put
+it back: another controller moves the wheel, or a toggle would undo itself.
 
 ## Where it builds
 
@@ -46,25 +51,30 @@ such as macOS. CTest runs the binary with the other tests.
 
 ## What's built, and what stands in for the rest
 
-- **The firmware's.** `CMakeLists.txt` builds every source under `src/deluge` except the UI, the hardware
-  drivers, the audio engine, the MIDI engine, the firmware's allocator and start-up, and a few files which don't
-  compile for a host. That's the song, clips, instruments, sounds, parameters, playback and MIDI input. The linker
-  takes from it what the tests reach.
-- **Stand-ins, written out.** What those sources refer to and isn't built is in the `unbuilt_*.cpp` files, by
-  subsystem: the UI, the audio engine, the MIDI engine, the SD card and the hardware. Each of the 186 functions
-  has the firmware's signature, declared by the firmware's own header, so a change to one stops the build; and
-  each fails the test which calls it, naming the function (`unbuilt.h`).
-- **Objects.** `unbuilt_objects.cpp` defines the variables of unbuilt firmware with their firmware types, at zero:
-  no audio is running, there's no card, and nothing is read from flash. Nineteen objects are of classes whose
-  constructors aren't built (the views and UIs, the audio file manager, the CV engine, stem export).
-  `unbuilt_placeholders.cpp` gives each its name and a block of zeroes, as `../parameters/mocks/ui_objects.cpp`
-  does: the firmware compares their addresses and reads a few members, which read as zero.
-- **Answers.** `host_services.cpp` answers the few questions the tests' paths ask which have one answer on a host:
-  no UI is shown so nothing is redrawn and there's no UI mode to leave, the file browser lists nothing, no button
-  is held, there's no audio to yield to, and the audio engine's debugging log takes nothing. It also holds `currentSong`, a display which keeps an error and fails on anything else, and a
-  default-constructed `MidiEngine`, whose file isn't built.
+- **The firmware's.** `CMakeLists.txt` builds every source under `src/deluge` but start-up (`deluge.cpp`), the
+  firmware's own allocator, the drivers, the encoders' interrupts, the debug port and the audio engine, which the
+  codec drives; and builds FatFs and the firmware's `printf`. That's the song, clips, instruments, sounds,
+  parameters, playback, MIDI input, the MIDI engine, the UI and what it draws into. The UI's objects (the views,
+  the sound editor, the browsers) are the firmware's, made by their own constructors, so what the firmware reads
+  of them is what it reads on the device. The linker takes from all of it what the tests reach.
+- **Stand-ins, written out.** What those sources refer to and isn't built is in the `unbuilt_*.cpp` files, one for
+  each part of the firmware left out: start-up, the scheduler, the allocator's fast paths, the audio engine, the
+  drivers, the SD card below its file system, and ARM-only signal processing. Each function has the firmware's
+  signature, declared by the firmware's own header, so a change to one stops the build; each variable its type and
+  the value the firmware gives it.
+- **What a stand-in does.** A question about the hardware is answered as the hardware answers with nothing
+  connected: no card is in, there's no USB controller, and with no codec no audio runs, so the audio routine has
+  nothing to render. Anything else fails the test which calls it, naming the function (`unbuilt.h`).
+- **The display.** `host_services.cpp` points the firmware's `display` at the tests' own, as start-up points it at
+  the OLED or seven-segment display: it keeps an error or popup for the test to read and fails on anything else
+  shown. Like the OLED, it chooses English, so the firmware's strings can be read.
+- **Portability.** The firmware's sources build for the host as they are, but for three lines: `std::max` given
+  both an `int32_t` and a `long` (`gui/ui/ui.cpp`), a header of the firmware's C library (`rhythm.h`), and the byte
+  swaps, which are ARM instructions on the device and the compiler's builtins elsewhere (`util/functions.h`).
+  `model/sync.cpp` is built without `IN_UNIT_TESTS`, which would switch it to the unit tests' mocks.
 - **Host headers.** `host/` has the headers the firmware's build generates or takes from its hardware layer: the
-  version, interrupt masking which does nothing, and NEON intrinsics from SIMDe.
+  version, interrupt masking which does nothing, the chip's memory map without the uncached mirror of its
+  memory, which a host doesn't have, and NEON intrinsics from SIMDe.
 - **The allocator** is the parameter tests' (`../parameters/mocks/memory.cpp`). Here it also answers the size of a
   block from an address inside it, which `String::set(String const*)` asks.
 
@@ -78,10 +88,11 @@ song, which destroys its clips, instruments and drums. `RunAllTests.cpp` then ch
 
 A baseline an instrument didn't free, or a sound which stayed in the list, fails every test.
 
-A test which reaches firmware that isn't built fails with `Unbuilt firmware function called: <name>`. Either the
-test went somewhere it shouldn't, or that file needs building: remove it from the exclusions in `CMakeLists.txt`
-and delete its stand-ins. A firmware change which makes the built sources call something new that isn't built
-stops the link with an undefined reference: add a stand-in for it to the file for its subsystem.
+A test which reaches firmware that isn't built fails with `Unbuilt firmware function called: <name>`: the test
+went somewhere it shouldn't, or reached the hardware. A firmware change which makes the built sources call
+something new that isn't built stops the link with an undefined reference: add a stand-in for it, with the
+firmware's signature, to the file for its part. One which builds what a stand-in defines stops it with a multiple
+definition: delete the stand-in.
 
 ## What isn't covered
 

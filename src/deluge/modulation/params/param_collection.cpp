@@ -112,14 +112,16 @@ bool ParamCollection::findParamAgain(ModelStackWithAutoParam* modelStack) {
 	return found->autoParam != nullptr;
 }
 
-bool ParamCollection::setRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length,
-                                     int32_t value) {
-	modelStack->autoParam->setValueForRegion(pos, length, value, modelStack);
+bool ParamCollection::setRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length, int32_t value,
+                                     RegionInterpolation interpolation) {
+	modelStack->autoParam->setValueForRegion(pos, length, value, modelStack, ActionType::NOTE_EDIT, nullptr,
+	                                         interpolation);
 	return findParamAgain(modelStack);
 }
 
-bool ParamCollection::holdRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length) {
-	modelStack->autoParam->holdValueForRegion(pos, length, modelStack);
+bool ParamCollection::holdRegionValue(ModelStackWithAutoParam* modelStack, uint32_t pos, uint32_t length,
+                                      RegionInterpolation interpolation) {
+	modelStack->autoParam->holdValueForRegion(pos, length, modelStack, interpolation);
 	return findParamAgain(modelStack);
 }
 

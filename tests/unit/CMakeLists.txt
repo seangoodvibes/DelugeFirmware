@@ -34,6 +34,11 @@ else ()
 endif ()
 
 FetchContent_MakeAvailable(CppUTest)
+if (TESTS_UBSAN)
+    # The test framework's own undefined behaviour, e.g. its 32-bit timer overflowing, is its to fix.
+    target_compile_options(CppUTest PRIVATE -fno-sanitize=all)
+    target_compile_options(CppUTestExt PRIVATE -fno-sanitize=all)
+endif ()
 
 file(GLOB_RECURSE deluge_SOURCES
         # Mock implementations

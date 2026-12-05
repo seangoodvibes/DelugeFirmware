@@ -565,7 +565,7 @@ TEST(AutoParamTests, ReusingAZeroPresetSlotLeavesOtherZeroRoutesBound) {
 	CHECK(storage == slot);
 	*storage = 300;
 	CHECK_EQUAL(0, reused.getValue());
-	// The other zero route still follows its own baseline, e.g. a later Track Link edit.
+	// The other zero route still follows its own baseline, e.g. one a later preset save sets.
 	values.entries[1].value = 40;
 	CHECK_EQUAL(40, unrelated.getValue());
 }

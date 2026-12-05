@@ -67,6 +67,14 @@ jobs:
           # another suite's.
           ../unit/parameters/ParameterTests -ojunit -k ParameterTests
 
+      # Undefined behaviour stops the test which reaches it (TESTS_UBSAN in tests/CMakeLists.txt).
+      - name: Run the unit and instrument tests under UBSan
+        run: |
+          cmake -B build-ubsan -S tests -G Ninja -DTESTS_UBSAN=ON
+          cmake --build build-ubsan --target UnitTests InstrumentTests
+          build-ubsan/unit/UnitTests
+          build-ubsan/unit/instruments/InstrumentTests
+
       # The firmware's verifier checks every resolved render read against the parameter's layers. The run fails if
       # any read mismatched.
       - name: Run the parameter tests with render reads verified

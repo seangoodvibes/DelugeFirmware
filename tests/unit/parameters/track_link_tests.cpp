@@ -1992,6 +1992,35 @@ TEST(TrackLinkTests, HoldingARegionKeepsTheLiveValuePastTheRange) {
 	lane->autoParam->deleteAutomationBasicForSetup();
 }
 
+// A region write ramps into and out of its region only when its caller asks: the automation editor does, for what its
+// grid and gold knobs write. Every other region write steps, whatever screen is shown.
+TEST(TrackLinkTests, ARegionWriteRampsOnlyWhenAsked) {
+	for (bool asked : {false, true}) {
+		LinkedWorld world;
+		world.output.trackLink = false;
+		constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		auto* lane = patchedLane(memory, world, world.a, p);
+		CHECK(lane->autoParam->setNodeAtPos(0, 0, false) >= 0);
+		CHECK(lane->autoParam->setNodeAtPos(24, 0, false) >= 0);
+		CHECK(ParamCollection::setRegionValue(lane, 12, 3, 0x40000000, {.before = asked, .after = asked}));
+		// Ramping in reaches the region's value at its start; ramping out leaves it there for the value after it.
+		int32_t in = lane->autoParam->getValueAtPos(6, 32);
+		int32_t out = lane->autoParam->getValueAtPos(13, 32);
+		CHECK_EQUAL(0x40000000, lane->autoParam->getValueAtPos(12, 32));
+		CHECK_EQUAL(0, lane->autoParam->getValueAtPos(20, 32));
+		if (asked) {
+			CHECK_TEXT(in > 0 && in < 0x40000000, "ramps in");
+			CHECK_TEXT(out > 0 && out < 0x40000000, "ramps out");
+		}
+		else {
+			CHECK_EQUAL(0, in);
+			CHECK_EQUAL(0x40000000, out);
+		}
+		lane->autoParam->deleteAutomationBasicForSetup();
+	}
+}
+
 // Shortening a clip past all but one of a curve's nodes deletes the curve. The value playing stays, as the clip value,
 // rather than the clip value from before the curve taking over.
 TEST(TrackLinkTests, TrimmingACurveToOneNodeKeepsItsValue) {

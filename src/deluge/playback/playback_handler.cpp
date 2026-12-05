@@ -2932,6 +2932,7 @@ void PlaybackHandler::programChangeReceived(MIDICable& cable, int32_t channel, i
 		offerNoteToLearnedThings(cable, true, channel + IS_A_PC, program);
 	}
 }
+
 void PlaybackHandler::noteMessageReceived(MIDICable& cable, bool on, int32_t channel, int32_t note, int32_t velocity,
                                           bool* doingMidiThru) {
 	// If user assigning/learning MIDI commands, do that

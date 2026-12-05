@@ -18,6 +18,7 @@
 #pragma once
 #include "model/action/action.h"
 #include "modulation/automation/auto_param_data.h"
+#include "modulation/automation/region_interpolation.h"
 #include <type_traits>
 
 class ModelStackWithAutoParam;
@@ -83,11 +84,13 @@ public:
 	                          bool mayInterpolate = true, bool mustUpdateValueAtEveryNode = false);
 	// Sets a region to the parameter's value at its start, keeping the whole of it in the region's first node, which
 	// a value clamped to the parameter's range would lose.
-	void holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWithAutoParam const* modelStack);
+	void holdValueForRegion(uint32_t pos, uint32_t length, ModelStackWithAutoParam const* modelStack,
+	                        RegionInterpolation interpolation = {});
 	// liveOffset, if given, is the whole offset the live value takes if the write sets it, e.g. when value is it
-	// clamped.
+	// clamped. interpolation is the region's edges': only the automation editor asks for it.
 	void setValueForRegion(uint32_t pos, uint32_t length, int32_t value, ModelStackWithAutoParam const* modelStack,
-	                       ActionType actionType = ActionType::NOTE_EDIT, int64_t const* liveOffset = nullptr);
+	                       ActionType actionType = ActionType::NOTE_EDIT, int64_t const* liveOffset = nullptr,
+	                       RegionInterpolation interpolation = {});
 	// Each returns whether the current value changed. step receives the value before the tick, and
 	// the value after it when it changed.
 	// Interpolation does not announce its changes: slot, if given, receives the new render value.

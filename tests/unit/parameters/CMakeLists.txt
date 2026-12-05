@@ -7,6 +7,7 @@ add_executable(ParameterTests
   parameter_save_tests.cpp
   track_link_tests.cpp
   ../../../src/deluge/model/output_track_link.cpp
+  ../../../src/deluge/model/output_song_write.cpp
   ../../../src/deluge/model/output_preset.cpp
   ../../../src/deluge/processing/sound/sound_template.cpp
   ../../../src/deluge/model/song/clip_iterators.cpp

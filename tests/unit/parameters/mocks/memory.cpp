@@ -147,12 +147,15 @@ uint32_t GeneralMemoryAllocator::shortenRight(void* /*address*/, uint32_t /*newS
 extern "C" void delugeDealloc(void* address) {
 	GeneralMemoryAllocator::get().dealloc(address);
 }
+#ifndef TEST_BUILDS_WHOLE_FIRMWARE
+// The instrument tests build the firmware above its hardware, whose freezeWithError() reaches the test's display.
 extern "C" void freezeWithError(char const* errmsg) {
 	std::fputs("Firmware invariant failed: ", stderr);
 	std::fputs(errmsg, stderr);
 	std::fputc('\n', stderr);
 	std::abort();
 }
+#endif
 
 void* GeneralMemoryAllocator::allocExternal(uint32_t size) {
 	return alloc(size, false, false, nullptr);
