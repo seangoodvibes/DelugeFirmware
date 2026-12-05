@@ -1382,8 +1382,6 @@ void SoundEditor::selectEncoderAction(int8_t offset) {
 		bool hadNoteTails;
 		SynthMode oldMode;
 		OscType oldOscTypes[kNumSources];
-		char modelStackMemory[MODEL_STACK_MAX_SIZE];
-		ModelStackWithSoundFlags* modelStack = getCurrentModelStack(modelStackMemory)->addSoundFlags();
 
 		if (currentSound) {
 			char modelStackMemory[MODEL_STACK_MAX_SIZE];
@@ -2387,36 +2385,28 @@ ModelStackWithThreeMainThings* SoundEditor::getCurrentModelStack(void* memory) {
 		return currentSong->setupModelStackWithSongAsTimelineCounter(memory);
 	}
 
-	InstrumentClip* clip = getCurrentInstrumentClip();
-	Instrument* instrument = getCurrentInstrument();
-
-	// Both are null for an audio clip, whose output isn't an Instrument
-	bool isKit = (instrument != nullptr && instrument->type == OutputType::KIT);
-
-	if (isKit && clip->affectEntire) {
-		ModelStackWithTimelineCounter* modelStack = currentSong->setupModelStackWithCurrentClip(memory);
-
-		return modelStack->addOtherTwoThingsButNoNoteRow(currentModControllable, currentParamManager);
-	}
-	else {
-		NoteRow* noteRow = nullptr;
-		int32_t note_row_index = 0;
-		if (isKit) {
-			Drum* selectedDrum = ((Kit*)instrument)->selectedDrum;
-			if (selectedDrum) {
-				noteRow = clip->getNoteRowForDrum(selectedDrum, &note_row_index);
+	auto* modelStack = currentSong->setupModelStackWithCurrentClip(memory);
+	auto* clip = getCurrentClip();
+	if (clip && clip->type == ClipType::INSTRUMENT && clip->output && clip->output->type == OutputType::KIT
+	    && !static_cast<InstrumentClip*>(clip)->affectEntire) {
+		auto* drum = static_cast<Kit*>(clip->output)->selectedDrum;
+		if (drum) {
+			int32_t noteRowIndex;
+			auto* noteRow = static_cast<InstrumentClip*>(clip)->getNoteRowForDrum(drum, &noteRowIndex);
+			if (noteRow) {
+				return modelStack->addNoteRow(noteRowIndex, noteRow)
+				    ->addOtherTwoThings(currentModControllable, currentParamManager);
 			}
 		}
-
-		// currentModControllable is audio-only and stays null for MIDI/CV menus.
-		// Their parameter model stack still needs the actual output owner.
-		ModControllable* owner = currentModControllable;
-		if ((owner == nullptr) && (clip != nullptr) && currentParamManager == &clip->paramManager) {
-			owner = clip->output->toModControllable();
-		}
-		return setupModelStackWithThreeMainThingsIncludingNoteRow(memory, currentSong, getCurrentClip(), note_row_index,
-		                                                          noteRow, owner, currentParamManager);
 	}
+	// currentModControllable is audio-only and stays null for MIDI/CV menus.
+	// Their parameter model stack still needs the actual output owner.
+	ModControllable* owner = currentModControllable;
+	if (owner == nullptr && clip != nullptr && clip->type == ClipType::INSTRUMENT
+	    && currentParamManager == &clip->paramManager) {
+		owner = clip->output->toModControllable();
+	}
+	return modelStack->addOtherTwoThingsButNoNoteRow(owner, currentParamManager);
 }
 
 void SoundEditor::mpeZonesPotentiallyUpdated() {
