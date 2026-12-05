@@ -1,5 +1,5 @@
 // What the instrument tests answer for the firmware they don't build. The firmware's instruments, clips, song and
-// MIDI input are built whole; everything else they call is a stand-in which fails the test (unbuilt_firmware.py),
+// MIDI input are built whole; everything else they call is a stand-in which fails the test (unbuilt_*.cpp),
 // but for the few questions here, which the tests' paths ask and which have one answer on a host with no UI shown,
 // no audio running and no SD card.
 #include "CppUTest/TestHarness.h"
@@ -12,16 +12,14 @@
 #include "memory/general_memory_allocator.h"
 #include "model/song/song.h"
 #include "processing/engines/audio_engine.h"
+#include "unbuilt.h"
 #include <cstdio>
 #include <cstdlib>
-#include <cxxabi.h>
 
-// A firmware function which isn't built was called: the test reached code it doesn't cover.
-extern "C" void unbuilt_firmware(const char* symbol) {
-	int status = 0;
-	char* name = abi::__cxa_demangle(symbol, nullptr, nullptr, &status);
+// A firmware function which isn't built was called (unbuilt.h): the test reached code it doesn't cover.
+void unbuiltFirmware(std::source_location caller) {
 	SimpleString message("Unbuilt firmware function called: ");
-	message += (status == 0 && name != nullptr) ? name : symbol;
+	message += caller.function_name();
 	std::fputs(message.asCharString(), stderr);
 	std::fputc('\n', stderr);
 	FAIL(message.asCharString());

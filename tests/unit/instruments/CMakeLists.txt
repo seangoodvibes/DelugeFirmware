@@ -5,11 +5,8 @@
 # Their sources need a host whose pointers are 32 bits wide, as the firmware's are, so this is only built where
 # the tests are built 32-bit (see ../../CMakeLists.txt): on Linux, as in CI.
 #
-# The rest of the firmware, which these refer to and the tests don't build, isn't written out by hand:
-# unbuilt_firmware.py links the tests once and writes a stand-in for each symbol left over, which fails the test
-# that calls it.
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
-
+# The rest of the firmware, which these refer to and the tests don't build, is in the unbuilt_*.cpp files: each
+# function with the firmware's signature, failing the test which calls it, and each object at its zero.
 set(firmware ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/deluge)
 file(GLOB_RECURSE instrument_firmware_SOURCES CONFIGURE_DEPENDS ${firmware}/*.cpp ${firmware}/*.c)
 # The UI, the hardware, the audio engine, the SD card and the firmware's own allocator and start-up: not built.
@@ -45,32 +42,24 @@ set_target_properties(InstrumentFirmware PROPERTIES CXX_STANDARD 23 CXX_STANDARD
 
 # The parameter tests' allocator, which here answers the size of a block from an address inside it, as the
 # firmware's String::set() asks.
-add_library(InstrumentTestObjects OBJECT
+add_executable(InstrumentTests
   RunAllTests.cpp
   instrument_input_tests.cpp
   host_services.cpp
+  unbuilt_audio.cpp
+  unbuilt_hardware.cpp
+  unbuilt_midi.cpp
+  unbuilt_objects.cpp
+  unbuilt_placeholders.cpp
+  unbuilt_storage.cpp
+  unbuilt_ui.cpp
   ../parameters/mocks/memory.cpp)
-target_include_directories(InstrumentTestObjects PRIVATE ${instrument_INCLUDES})
-target_compile_definitions(InstrumentTestObjects PRIVATE
+target_include_directories(InstrumentTests PRIVATE ${instrument_INCLUDES})
+target_compile_definitions(InstrumentTests PRIVATE
   IN_UNIT_TESTS=1 CPPUTEST_MEM_LEAK_DETECTION_DISABLED TEST_ALLOCATOR_SIZES_INTERIOR_ADDRESSES=1)
-target_compile_options(InstrumentTestObjects PRIVATE -ffunction-sections -fdata-sections)
-target_link_libraries(InstrumentTestObjects PRIVATE CppUTestExt argon etl::etl)
-set_target_properties(InstrumentTestObjects PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
-
-set(unbuilt ${CMAKE_CURRENT_BINARY_DIR}/unbuilt_firmware.c)
-add_custom_command(
-  OUTPUT ${unbuilt}
-  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unbuilt_firmware.py --output ${unbuilt} --nm ${CMAKE_NM}
-          -- ${CMAKE_CXX_COMPILER} -m32 $<TARGET_OBJECTS:InstrumentTestObjects> $<TARGET_FILE:InstrumentFirmware>
-          $<TARGET_FILE:CppUTestExt> $<TARGET_FILE:CppUTest> -Wl,--gc-sections
-  DEPENDS InstrumentFirmware InstrumentTestObjects $<TARGET_OBJECTS:InstrumentTestObjects> CppUTestExt CppUTest
-          ${CMAKE_CURRENT_SOURCE_DIR}/unbuilt_firmware.py
-  COMMAND_EXPAND_LISTS
-  VERBATIM
-  COMMENT "Writing stand-ins for the firmware the instrument tests don't build")
-
-add_executable(InstrumentTests $<TARGET_OBJECTS:InstrumentTestObjects> ${unbuilt})
-target_link_libraries(InstrumentTests PRIVATE InstrumentFirmware CppUTestExt CppUTest)
+target_compile_options(InstrumentTests PRIVATE -ffunction-sections -fdata-sections)
+target_link_libraries(InstrumentTests PRIVATE InstrumentFirmware CppUTestExt argon etl::etl)
 target_link_options(InstrumentTests PRIVATE -Wl,--gc-sections)
+set_target_properties(InstrumentTests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 add_test(NAME InstrumentTests COMMAND InstrumentTests)
 set_tests_properties(InstrumentTests PROPERTIES LABELS "instruments" TIMEOUT 60)

@@ -50,12 +50,15 @@ such as macOS. CTest runs the binary with the other tests.
   drivers, the audio engine, the MIDI engine, the firmware's allocator and start-up, and a few files which don't
   compile for a host. That's the song, clips, instruments, sounds, parameters, playback and MIDI input. The linker
   takes from it what the tests reach.
-- **Generated stand-ins.** What those sources refer to and isn't built is not written out by hand.
-  `unbuilt_firmware.py` links the tests once, lists the symbols left unresolved, and writes a definition for each:
-  a function fails the test which calls it, naming the function; a class's virtual functions do the same; and an
-  object reads as zero, as nothing constructed it. Objects are only zeroed for the groups the script names (the
-  UI's, the audio engine's, flash settings, a few hardware buffers); any other missing object stops the build.
-  The build prints the counts.
+- **Stand-ins, written out.** What those sources refer to and isn't built is in the `unbuilt_*.cpp` files, by
+  subsystem: the UI, the audio engine, the MIDI engine, the SD card and the hardware. Each of the 186 functions
+  has the firmware's signature, declared by the firmware's own header, so a change to one stops the build; and
+  each fails the test which calls it, naming the function (`unbuilt.h`).
+- **Objects.** `unbuilt_objects.cpp` defines the variables of unbuilt firmware with their firmware types, at zero:
+  no audio is running, there's no card, and nothing is read from flash. Nineteen objects are of classes whose
+  constructors aren't built (the views and UIs, the audio file manager, the CV engine, stem export).
+  `unbuilt_placeholders.cpp` gives each its name and a block of zeroes, as `../parameters/mocks/ui_objects.cpp`
+  does: the firmware compares their addresses and reads a few members, which read as zero.
 - **Answers.** `host_services.cpp` answers the few questions the tests' paths ask which have one answer on a host:
   no UI is shown so nothing is redrawn and there's no UI mode to leave, the file browser lists nothing, no button
   is held, there's no audio to yield to, and the audio engine's debugging log takes nothing. It also holds `currentSong`, a display which keeps an error and fails on anything else, and a
@@ -76,7 +79,9 @@ song, which destroys its clips, instruments and drums. `RunAllTests.cpp` then ch
 A baseline an instrument didn't free, or a sound which stayed in the list, fails every test.
 
 A test which reaches firmware that isn't built fails with `Unbuilt firmware function called: <name>`. Either the
-test went somewhere it shouldn't, or that file needs building: remove it from the exclusions in `CMakeLists.txt`.
+test went somewhere it shouldn't, or that file needs building: remove it from the exclusions in `CMakeLists.txt`
+and delete its stand-ins. A firmware change which makes the built sources call something new that isn't built
+stops the link with an undefined reference: add a stand-in for it to the file for its subsystem.
 
 ## What isn't covered
 

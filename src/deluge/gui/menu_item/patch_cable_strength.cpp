@@ -244,10 +244,10 @@ ModelStackWithAutoParam* PatchCableStrength::getModelStack(void* memory, bool al
 }
 
 void PatchCableStrength::writeCurrentValue() {
-	char modelStackMemory[MODEL_STACK_MAX_SIZE];
+	std::array<char, MODEL_STACK_MAX_SIZE> model_stack_memory{};
 	// A linked edit creates the route in every clip sharing the output, once they all have room for it, so don't
 	// create it here first.
-	ModelStackWithAutoParam* model_stack_with_param = getModelStack(modelStackMemory, false);
+	ModelStackWithAutoParam* model_stack_with_param = getModelStack(model_stack_memory.data(), false);
 	bool linked = ParamCollection::getLinkedOutput(model_stack_with_param) != nullptr;
 	if (linked) {
 		// Turning the route down to zero can have deleted it since the menu opened, so whether the clip has it is
@@ -255,7 +255,7 @@ void PatchCableStrength::writeCurrentValue() {
 		patch_cable_exists_ = model_stack_with_param->autoParam != nullptr;
 	}
 	else {
-		model_stack_with_param = getModelStack(modelStackMemory, true);
+		model_stack_with_param = getModelStack(model_stack_memory.data(), true);
 		if (model_stack_with_param->autoParam == nullptr) {
 			return;
 		}
@@ -275,7 +275,7 @@ void PatchCableStrength::writeCurrentValue() {
 	}
 	if (linked && !patch_cable_exists_) {
 		// Give a route the edit created here the polarity the menu shows.
-		model_stack_with_param = getModelStack(modelStackMemory, false);
+		model_stack_with_param = getModelStack(model_stack_memory.data(), false);
 		if (model_stack_with_param->autoParam != nullptr && !isInHorizontalMenu()) {
 			setPatchCablePolarity(polarity_in_the_ui_);
 			patch_cable_exists_ = true;
