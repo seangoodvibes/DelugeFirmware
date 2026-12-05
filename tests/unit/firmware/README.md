@@ -14,10 +14,11 @@ such as macOS. CTest runs both binaries with the other tests.
 
 - **The firmware's.** `CMakeLists.txt` builds every source under `src/deluge` but start-up (`deluge.cpp`), the
   firmware's own allocator, the drivers, the encoders' interrupts, the debug port and the audio engine, which the
-  codec drives; and builds FatFs and the firmware's `printf`. That's the song, clips, instruments, sounds,
-  parameters, playback, MIDI input, the MIDI engine, the UI and what it draws into. The UI's objects (the views,
-  the sound editor, the browsers) are the firmware's, made by their own constructors, so what the firmware reads
-  of them is what it reads on the device. The linker takes from all of it what the tests reach.
+  codec drives; and builds FatFs, the firmware's `printf` and the virtual analog oscillators (`src/dsp`). That's the
+  song, clips, instruments, sounds, parameters, playback, MIDI input, the MIDI engine, the UI and what it draws into.
+  The UI's objects (the views, the sound editor, the browsers) are the firmware's, made by their own constructors, so
+  what the firmware reads of them is what it reads on the device. The linker takes from all of it what the tests
+  reach.
 - **Stand-ins, written out.** What those sources refer to and isn't built is in the `unbuilt_*.cpp` files, one for
   each part of the firmware left out: start-up, the scheduler, the allocator's fast paths, the audio engine, the
   drivers, the SD card below its file system, and ARM-only signal processing. Each function has the firmware's
