@@ -198,8 +198,10 @@ public:
 		// A handler about to edit a parameter of timelineCounter from MIDI input asks this first. While a song is
 		// written it notes that the message is wanted and returns true: the handler stops there, as if it had used the
 		// message. Live expression the message carries is handled as it arrives. An edit recording automation into
-		// timelineCounter doesn't wait: it stays in that clip, which writes it from a copy taken before its first
-		// write, and needs the position it's made at.
+		// timelineCounter doesn't wait, as it needs the position it's made at: it stays in that clip, which writes it
+		// from a copy taken before its first write, or goes to the clone arrangement recording makes of it
+		// (addArrangementOnlyClip()). When the message comes back for the handlers which waited, the one which
+		// records is passed over.
 		[[nodiscard]] static bool waitForParameterInput(TimelineCounter const* timelineCounter);
 		// The MIDI dispatch brackets each message it hands the handlers, keeping it if one of them wanted it.
 		static void beginInput();
@@ -207,11 +209,18 @@ public:
 		// Handling the input which waited, once the song is written: only the parameter handlers run, as everything
 		// else was handled as it arrived. Undo records are taken under the save screen too.
 		[[nodiscard]] static bool replaying() { return replaying_; }
+		// Adds a clip which is only in the arrangement. While the song is written its clips have the indexes their
+		// instances are written with (Song::setupClipIndexesForSaving()), so one added then, e.g. cloned by
+		// arrangement recording, goes after them and takes the next index rather than moving them all up one.
+		static void addArrangementOnlyClip(Song* song, Clip* clip);
+		// MIDI input being handled while a song is written: what acts on it then is an edit recording automation.
+		[[nodiscard]] static bool recordingInput() { return writing() && handling_input_; }
 
 	private:
 		inline static Song* writing_song = nullptr;
 		inline static bool wanted_ = false;
 		inline static bool replaying_ = false;
+		inline static bool handling_input_ = false;
 	};
 	// Makes value the baseline stored at preset and announces it, creating no parameters and recording no undo.
 	Error applyPresetParameter(Song* song, ModControllable* owner, deluge::modulation::params::Kind kind, int32_t id,

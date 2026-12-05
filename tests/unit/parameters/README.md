@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-326 parameter tests, in the binaries described below. One of them is only in the build which verifies render
+335 parameter tests, in the binaries described below. One of them is only in the build which verifies render
 reads.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
@@ -34,6 +34,12 @@ along with the bugs found while building them.
   the containers and the sorter, and runs them with the same CppUTest `TEST_GROUP` / `TEST` fixtures and assertions
   as the existing unit tests. No parameter, manager or collection algorithm is copied into the tests, so a test
   can't pass against a copy that has drifted from the firmware.
+- **MIDI input through the firmware's dispatch.** A test's CC or pitch bend enters where the MIDI engine hands one
+  over, `PlaybackHandler::midiCCReceived()` or `pitchBendReceived()`, and goes on through
+  `playback/parameter_input.cpp` to MIDI Follow and to knobs the firmware learned
+  (`mod_controllable_audio_midi.cpp`); input which waited for a song's write comes back through the firmware's
+  `replayParameterInput()`. A handler which stopped asking to wait, or a replay which reached the wrong handlers,
+  fails these tests.
 - **A test for each bug found.** Most tests past the basic value model were written for a bug found in review or
   testing. Each was checked to fail with its fix removed, so it would catch the bug coming back. The categories
   below say which kinds of bug each group guards against.
@@ -44,7 +50,8 @@ along with the bugs found while building them.
 - **No leaks, no double frees.** The allocator tracks live blocks, and rejects interior and duplicate frees. The
   target's runner installs a CppUTest plugin which checks for leaked firmware allocations after **every** test.
 - **No silent services.** The UI, playback, MIDI and file services the code reaches are fail-on-call stubs, so a
-  test which unexpectedly reaches one fails rather than passing on a default.
+  test which unexpectedly reaches one fails rather than passing on a default. The few which answer do so as with
+  no UI shown and no audio rendered, e.g. a playing clip's sound has no voices to move to a changed value.
 - **Real undo.** Track Link tests record edits into the production action logger and undo and redo them through
   it, so a refused undo is checked to keep the action and the history.
 
@@ -75,6 +82,10 @@ fail with its fix removed.
 | An arranger cut flattening a ramp before it | A fade running into the cut, or across it, held still before the cut or ramped at another slope | `DeletingArrangerTimeKeepsARampRunningIntoTheCut` |
 | A linked edit during a song save splitting clips | Clips written before and after the edit loaded at different offsets from the baseline, or without a cleared route, or a route saved with another's strength or polarity, so switching clips changed the sound | `ALinkedEditDuringASongSaveKeepsClipsSavedTogether`<br>`ALinkedClearDuringASongSaveKeepsTheRouteInEveryClip`<br>`ASongSaveKeepsEachBaselineSlotsRoute`<br>`ASongSaveKeepsARoutesStrengthAndPolarityAsTheyWere` |
 | Edits made during a song save ending otherwise than after it | Edits held in a queue imitated the edit path and kept diverging from it: a controller's steps or return lost, a retried route lost or recalled with the old strength, polarities taken from the wrong clip, repeated clears filling the queue, a relative turn refused at the route limit still counted, a clear after a failed bind dropped. MIDI input now waits as raw messages and goes through the edit path afterwards. A recorded sweep made during a save no longer loses its timing | `MidiInputDuringASongSaveEndsAsAfterIt`<br>`AClearSentDuringASongSaveAfterAFailedBindRemovesTheRoute`<br>`ALinkedEditReachingTheSetterDuringASongSaveIsRefused`<br>`AnEditRecordingAutomationDuringASongSaveAppliesAtOnce` |
+| A message learned to a recording clip and to another parameter handled twice | The clip's edit was made as the message arrived and again once the song was written, so a relative controller moved it two steps | `ARecordingClipsEditIsntMadeAgainOnceTheSongIsWritten` |
+| An edit recorded during a song save with no undo record | The action logger refused its action under the save screen, so the recording couldn't be undone | `AnEditRecordedDuringASongSaveHasUndo` |
+| A clip added to the arrangement during a song save | Arrangement recording cloned a clip to the front of the arrangement's clips after their instances were written by index, so an earlier passage loaded with the wrong clip | `AClipAddedToTheArrangementDuringASongWriteGoesAfterTheOthers` |
+| Tests of MIDI input during a save running a copy of the dispatch | The tests re-enacted the dispatch and the learned knob's handler, so they'd pass with the firmware's changed, and didn't show a message handled twice. They now send through the firmware's | `MidiInputDuringASongSaveEndsAsAfterIt` |
 | A refused linked edit leaving a MIDI CC in one clip | A MIDI clip's gold knob created the CC in the edited clip before the linked edit was refused for memory, so that clip alone sent and saved it | `AMidiGoldKnobLeavesACcTheClipLacksToTheLinkedEdit` |
 | MIDI Follow not following automation | During playback a controller's ring or fader stayed at the clip value while the automation moved, or showed a linked edit which had failed | `MidiFollowTracksTheValuePlayingDuringPlayback`<br>`AFollowingControllerMovesTheCurveByItsOwnMovement`<br>`AFailedLinkedEditShowsTheStrengthTheRouteHas`<br>`AnEditWhichDeletedARouteShowsZero`<br>`MidiFollowShowsAClipNotPlayingAtItsClipValue`<br>`AFollowingControllerSettingTheSameValueAgainChangesNothing` |
 | An action recording a change it never made | Redo, after a reset failed for memory, created a route the reset never had | `RedoLeavesARouteAFailedResetNeverCreated` |
@@ -518,9 +529,15 @@ them.
 | `DeletingArrangerTimeKeepsBothPassagesAsTheyPlayed` | TrackLinkTests | Deleting arranger time keeps both passages it leaves as they played: every tick before the cut, and every tick after it, moved back by the time deleted. Over curves of steps and ramps, with nodes on, inside and either side of the cut's edges, ramps running into, out of and across it, flat ramps, a passage before the first node holding a ramp's or the last node's value, and every node cut. A tick may round by one where a node now splits a ramp. The cut adds at most two nodes. Without memory, the curve still moves with the clips: from the first node after the cut on, it plays as it did, as it does before its first node and after its last, and where nodes are cut and nodes follow the cut, the passage before the cut plays as it did too. |
 | `DeletingArrangerTimeAddsNoNodeItDoesntNeed` | TrackLinkTests | A cut adds a node only where the curve would otherwise change. Ending on a node, the cut makes that node a step, rather than adding another before it to end the passage there; a curve holding still across a cut with no node in it, or a cut within the passage before the first node, needs no node at all, nor memory. |
 | `MidiInputHandledAfterASongSaveIsRecordedForUndo` | TrackLinkTests | Input handled once a song is written is handled under the save screen, which is still the current UI. The action logger makes no action from a UI which isn't the root, so it's told the input waited for the write: its edits are recorded, and undo takes them back. |
-| `MidiInputPastWhatASongSaveKeepsIsDroppedAndReported` | TrackLinkTests | A song's write keeps 1,024 messages for after it. Past that, later ones are dropped and an error shown once it's written: the ones kept are handled in order. |
+| `MidiInputPastWhatASongSaveKeepsIsDroppedAndReported` | TrackLinkTests | A song's write keeps 1,024 messages for after it. Past that, later ones are dropped and an error shown once it's written: the ones kept are handled in order. A relative controller is turned back and forth against the ends of the filter's range, where the order of its steps decides where it ends. So the filter ends where the first 1,024 leave it sent in order outside a write, which isn't where they leave it backwards, or where all 1,100 do. |
 | `ARouteTheClipLacksShowsTheValueATurnEdits` | TrackLinkTests | A route the clip lacks shows the value a turn of it edits, here the shared strength, with or without a position. |
 | `ShowingARouteTheClipLacksLeavesItsSlotFree` | TrackLinkTests | Looking a route up to show it creates nothing. A cleared route the editor shows doesn't take back the slot its clear freed in a full patch cable set, so a replacement route still fits. Only an edit creates a route. |
+| `ARecordingClipsEditIsntMadeAgainOnceTheSongIsWritten` | TrackLinkTests | One relative CC is learned to two synths. The first's clip records, so its edit is made as the CC arrives during a song's write; the second's waits and is made once the song is written. Each is made once: handling the message again for the second mustn't reach the first, which would move it another step. |
+| `AClipAddedToTheArrangementDuringASongWriteGoesAfterTheOthers` | TrackLinkTests | A clip added to the arrangement while its song is written, e.g. the clone arrangement recording makes when a learned edit arrives, leaves the clips already there at the positions their instances were written with. |
+| `ACCLearnedToACommandIsntOfferedToParameters` | TrackLinkTests | A CC learned to a command is the command's, as the firmware looks its commands up before its parameters (PlaybackHandler::midiCCReceived()). So a knob learned to the same CC isn't turned, and nothing waits for a song's write. The command here is a clip's mute, and the CC's value zero, which the firmware uses up and does nothing on: the tests don't link what a command does. |
+| `AnMPEMemberChannelsCCIsntOfferedToLearnedParameters` | TrackLinkTests | A CC on an MPE member channel is per-note expression: the firmware keeps it as the channel's value for the next note, and offers it to no learned knob, so nothing waits for a song's write either. |
+| `PitchBendLearnedToAParameterWaitsForASongWrite` | TrackLinkTests | Pitch bend learned to a parameter sets it (PlaybackHandler::pitchBendReceived()). While a song is written the edit waits, and is made once the song is written. |
+| `APitchBendARecordingClipTookIsntMadeAgainOnceTheSongIsWritten` | TrackLinkTests | Pitch bend is learned to two synths. The first's clip records, so its edit is made as the bend arrives during a song's write; the second's waits. Handling the bend again for the second mustn't reach the first: a CC has moved the first's parameter since, and the bend made again would put it back. |
 
 ### Track Link: undo and redo
 
@@ -584,6 +601,7 @@ memory.
 | `RecallingARouteWithoutMemoryCreatesItInNoClip` | TrackLinkTests | Recalling a linked route without memory for some clip's patching creates it in none. |
 | `DeletingCablesWithReservedPatchingCantFail` | TrackLinkTests | A sound template deletes cables in a loop which retries from the start after each. Without memory to rebuild the patching a deletion fails, leaving the cable, so the template reserves that memory first: held, every deletion succeeds even with no memory left. |
 | `ALinkedClearWithoutMemoryDeletesTheRouteEverywhereOrNowhere` | TrackLinkTests | A linked clear deletes the route from every clip it leaves without effect, or, without memory to rebuild their patching, changes nothing: never leaves a clip's slot taken by a route at zero strength. |
+| `ARecordedEditWithoutMemoryForItsAutomationSetsTheClipsValue` | TrackLinkTests | A knob turned while its clip records, without memory for the automation's nodes, sets the clip's value instead. So the turn is heard, in that clip only, with Track Link on or off. |
 
 ### Track Link: preset saves and loading
 
@@ -634,10 +652,12 @@ route is restored during playback, playing the wrong value until its next node, 
 | `MidiFollowTracksTheValuePlayingDuringPlayback` | TrackLinkTests | MIDI Follow shows what the mod-encoder indicators do. During playback without Track Link that's an automated parameter's value playing, so a controller ring or motorised fader follows the automation. |
 | `ALinkedEditDuringASongSaveKeepsClipsSavedTogether` | TrackLinkTests | A linked edit sent while a song is written, between two clips' writes, leaves both clips saved at the same offset from the baseline, as they have in the song: it waits for the write, so the song writes the baseline, and each clip against it, as at the start. |
 | `ALinkedClearDuringASongSaveKeepsTheRouteInEveryClip` | TrackLinkTests | A linked clear sent while a song is written waits for the write to finish, so a clip written after it still has the route, saved with the strength every other clip has. The clear then applies. |
-| `MidiInputDuringASongSaveEndsAsAfterIt` | TrackLinkTests | MIDI input which would edit a parameter waits while a song is written, and is handled once it's written as if it had just arrived. So it changes nothing the song saves while it's written, and ends as the same input sent after the write: the same strengths, routes, polarities and errors. The scenarios are the ones which held edits once got wrong: relative steps, an absolute controller moved away and back, route edits which free and take baseline slots, a swept control, a repeated CC recalling a route, polarities of routes created from different clips or after a clear, a retried route, repeated clears, and a relative turn refused at the route limit. |
+| `MidiInputDuringASongSaveEndsAsAfterIt` | TrackLinkTests | MIDI input which would edit a parameter waits while a song is written, and is handled once it's written as if it had just arrived. So it changes nothing the song saves while it's written, and ends as the same input sent after the write: the same strengths, routes, polarities and errors. The knobs are learned and handled by the firmware. The scenarios are the ones which held edits once got wrong: relative steps, an absolute controller moved away and back, route edits which free and take baseline slots, a swept control, a repeated CC recalling a route, the polarity of a route created from the clip the knobs edit or after a clear, a retried route, repeated clears, and a relative turn refused at the route limit. |
 | `AClearSentDuringASongSaveAfterAFailedBindRemovesTheRoute` | TrackLinkTests | A linked clear sent while a song is written, of a route whose baseline a failed bind left uncaptured, removes the route once the song is written, as it does outside a write: handled then, it binds first, capturing the baseline. |
 | `ALinkedEditReachingTheSetterDuringASongSaveIsRefused` | TrackLinkTests | Only MIDI input edits parameters while a song is written, and it waits. Were another edit to reach the linked setter, it would be refused rather than split the clips written before and after it. |
 | `AnEditRecordingAutomationDuringASongSaveAppliesAtOnce` | TrackLinkTests | An edit recording automation into a clip doesn't wait for a song's write: it stays in that clip, which writes it from a copy taken before its first write, and records at the position it's made. A clip not recording waits. |
+| `AControllerRecordedDuringASongSaveKeepsItsTicks` | TrackLinkTests | A controller swept while its clip records during a song's write records each value at the tick it arrived, as it does outside a write: the recording doesn't wait. |
+| `AnEditRecordedDuringASongSaveHasUndo` | TrackLinkTests | An edit which records as its CC arrives during a song's write, under the save screen, has an undo record as it has outside a save. Only while the message is handled: an action asked for after it, under the save screen, is refused. |
 
 ### Automation editor writes
 
@@ -750,8 +770,25 @@ bind failed; undo or redo of a reset which fails partway, or needs a cable slot 
   tests call as the editor does. Neither is `sound.cpp`, so a sound template's check is tested through the
   `Output::linkedRoutesFit()` it calls, and a MIDI clip's CC loading through `MIDIParamCollection::readLayeredParam()`.
 - The test clips have a loop length of 32 ticks, which `Clip` leaves to whatever creates it.
-- `mocks/ui_objects.cpp` gives the UI, session and MIDI Follow objects, which the logger compares by address,
-  placeholders nothing reads.
+- `mocks/ui_objects.cpp` gives the UI and session objects, which the logger compares by address, placeholders
+  nothing reads.
+- MIDI input is sent through the firmware (`LearnedKnobs`): `ModControllableAudio::learnKnob()` learns a CC or
+  pitch bend to a route or a parameter of the fixture's sound, and a test's message enters where the MIDI engine
+  hands it over, at `PlaybackHandler::midiCCReceived()` or `pitchBendReceived()`. From there everything is the
+  firmware's: the sound editor's, MIDI learn's and the learned commands' turns at the message
+  (`playback/learned_commands.cpp`), the dispatch and replay (`playback/parameter_input.cpp`), MIDI Follow, the
+  learned knobs' handlers and their parameter lookup (`mod_controllable_audio_midi.cpp`), MIDI takeover and the
+  knob's match against the cable. As in the firmware, a knob edits the output's active clip.
+- Two things there aren't the firmware's. The fixture's output passes a learned CC or pitch bend to its sound in
+  one line each, as `SoundInstrument` does, since `sound_instrument.cpp` isn't built here. And
+  `mocks/midi_input_services.cpp` holds what the input can reach and the tests don't: UI redraws, the sound editor
+  and MIDI learn, note locks, what a learned command does once it's found, and instruments' own use of a CC, each
+  failing if called. So a test of a learned command sends the CC's value zero, which the firmware uses up without
+  acting on.
+- The firmware's own instruments are tested in `../instruments` (`InstrumentTests`): a synth, a kit with a sound
+  drum and an audio output, each passing MIDI input on by its own code, and MIDI Follow reaching each through
+  `Output::getModelStackWithParam()`. Those sources need 32-bit pointers, so that binary is built only where the
+  tests build 32-bit, as in CI.
 
 ### What isn't covered
 
@@ -761,7 +798,11 @@ bind failed; undo or redo of a reset which fails partway, or needs a cable slot 
 - Whole-song loading and physical SD IO; the readers and writers are tested on their own.
 - Whole-song save, reset and stop routing through the UIs, which is checked in the emulator (delugemu).
 - Song loading's JSON reading of `midiParams`, which doesn't enter the JSON objects, and predates this format.
-- Kit rows and note rows, which need files that don't build for a 64-bit host.
+- Kit rows and note rows, which need files that don't build for a 64-bit host. `../instruments` builds them, 32-bit,
+  for MIDI input.
+- What a learned command, the sound editor or MIDI learn does with a message once it takes it, and an instrument's
+  own use of a CC: these fail if reached. Kits' and audio outputs' passing of input to their learned knobs, and MIDI
+  Follow reaching an instrument, are tested in `../instruments` only, so only where the tests build 32-bit.
 - The clip loader (`instrument_clip.cpp`), the sound editor and menus, and `MIDIInstrument`, whose fixes are
   checked by the ARM build instead, e.g. old songs' arpeggiator rate conversion and Reset of MIDI CCs.
 - Hardware: the tests run on the host only.

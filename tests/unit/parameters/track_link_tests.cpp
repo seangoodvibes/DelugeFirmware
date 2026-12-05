@@ -1,4 +1,5 @@
 #include "CppUTest/TestHarness.h"
+#include "io/midi/midi_device.h"
 #include "memory/general_memory_allocator.h"
 #include "mocks/attribute_io.h"
 #include "mocks/memory.h"
@@ -93,9 +94,25 @@ public:
 	Clip* createNewClipForArrangementRecording(ModelStack* /*modelStack*/) override {
 		unexpected("createNewClipForArrangementRecording");
 	}
+	// A learned CC or pitch bend goes to the output's sound, as a synth's output sends it
+	// (SoundInstrument::offerReceivedCCToLearnedParams() and offerReceivedPitchBendToLearnedParams()), once a test
+	// has given the output's sound learned knobs.
+	void offerReceivedCCToLearnedParams(MIDICable& cable, uint8_t channel, uint8_t ccNumber, uint8_t value,
+	                                    ModelStackWithTimelineCounter* modelStack) override {
+		if (learned_knobs_ != nullptr) {
+			learned_knobs_->offerReceivedCCToLearnedParamsForClip(cable, channel, ccNumber, value, modelStack);
+		}
+	}
+	bool offerReceivedPitchBendToLearnedParams(MIDICable& cable, uint8_t channel, uint8_t data1, uint8_t data2,
+	                                           ModelStackWithTimelineCounter* modelStack) override {
+		return learned_knobs_ != nullptr
+		       && learned_knobs_->offerReceivedPitchBendToLearnedParams(cable, channel, data1, data2, modelStack);
+	}
+	void setLearnedKnobs(ModControllableAudio* sound) { learned_knobs_ = sound; }
 
 private:
 	ModControllable* owner_;
+	ModControllableAudio* learned_knobs_ = nullptr;
 };
 
 // A clip of the output. Track Link reads only its output and parameters. It isn't an instrument clip, as the tests
@@ -1610,46 +1627,120 @@ ModelStackWithAutoParam* patchedLane(std::array<char, MODEL_STACK_MAX_SIZE>& mem
 } // namespace
 
 namespace {
-// MIDI input as the playback handler dispatches it to the parameter handlers: each CC goes to the edit a test learns to
-// it. A handler asks Output::SongWrite::waitForParameterInput() before it edits, as the firmware's learned knobs and
-// MIDI Follow do, and the dispatch brackets each message (beginInput(), endInput()). Input which waited for a song's
-// write comes back to the same edit, through replayParameterInput(), once the song is written.
-class LearnedController {
+// A MIDI cable which sends nothing. Delivering input needs only the cable's identity and its ports.
+class SilentCable final : public MIDICable {
 public:
-	// timeline: the clip the learned edits are of, which decides whether they record automation.
-	explicit LearnedController(TimelineCounter* timeline = nullptr) : timeline_(timeline) {
-		active = this;
-		parameter_test::replay_parameter_input = &replay;
+	void writeToFlash(uint8_t* /*memory*/) override {}
+	char const* getDisplayName() override { return "test"; }
+	void sendMessage(MIDIMessage /*message*/) override {}
+	void sendSysex(const uint8_t* /*data*/, int32_t /*len*/) override {}
+	[[nodiscard]] size_t sendBufferSpace() const override { return 0; }
+	void writeReferenceAttributesToFile(Serializer& /*writer*/) override {}
+};
+
+// A CC and a pitch bend as the MIDI engine hands them to the firmware: PlaybackHandler::midiCCReceived() and
+// pitchBendReceived() (playback/parameter_input.cpp), the learned commands (playback/learned_commands.cpp), the
+// learned-knob handlers (mod_controllable_audio_midi.cpp) and MIDI Follow. Input which waits for a song's write
+// comes back through the firmware's replayParameterInput().
+void deliverCC(MIDICable& cable, uint8_t cc, uint8_t value, uint8_t channel = 0) {
+	bool thru = false;
+	playbackHandler.midiCCReceived(cable, channel, cc, value, &thru);
+}
+void deliverPitchBend(MIDICable& cable, uint8_t lsb, uint8_t msb, uint8_t channel = 0) {
+	bool thru = false;
+	playbackHandler.pitchBendReceived(cable, channel, lsb, msb, &thru);
+}
+
+// A synth's MIDI-learned knobs, learned and handled by the firmware. As in the firmware, a knob edits the
+// parameter of the output's active clip, and a controller's CC is a position unless the knob is relative.
+class LearnedKnobs {
+public:
+	LearnedKnobs(Song& song, LinkedOutput& output, LinkedSound& sound, LinkedClip& clip)
+	    : song_(song), output_(output), sound_(sound) {
+		song.firstOutput = &output;
+		output.makeActive(&clip);
+		output.setLearnedKnobs(&sound);
+		midiEngine.midiTakeover = MIDITakeoverMode::JUMP;
 	}
-	~LearnedController() {
-		active = nullptr;
-		parameter_test::replay_parameter_input = nullptr;
+	explicit LearnedKnobs(LinkedWorld& world) : LearnedKnobs(world.song, world.output, world.sound, world.a) {}
+	~LearnedKnobs() {
+		song_.firstOutput = nullptr;
+		output_.makeActive(nullptr);
+		output_.setLearnedKnobs(nullptr);
+		sound_.midi_knobs.clear();
 	}
-	LearnedController(const LearnedController&) = delete;
-	LearnedController& operator=(const LearnedController&) = delete;
-	LearnedController(LearnedController&&) = delete;
-	LearnedController& operator=(LearnedController&&) = delete;
-	void learn(uint8_t cc, std::function<void(uint8_t)> edit) { edits_[cc] = std::move(edit); }
-	void send(uint8_t cc, uint8_t value) {
-		Output::SongWrite::beginInput();
-		handle(cc, value);
-		Output::SongWrite::endInput(
-		    {.cable = nullptr, .kind = Output::SongWrite::Input::CC, .channel = 0, .data1 = cc, .data2 = value});
+	LearnedKnobs(const LearnedKnobs&) = delete;
+	LearnedKnobs& operator=(const LearnedKnobs&) = delete;
+	LearnedKnobs(LearnedKnobs&&) = delete;
+	LearnedKnobs& operator=(LearnedKnobs&&) = delete;
+
+	// Learns cc to a patch route's strength.
+	void learnRoute(uint8_t cc, int32_t route, bool relative = false) {
+		ParamDescriptor descriptor;
+		descriptor.data = static_cast<uint32_t>(route);
+		learn(cc, descriptor, relative);
 	}
+	// Learns cc to a parameter: a patched one, or an unpatched one as params::UNPATCHED_START + its id.
+	void learnParam(uint8_t cc, int32_t param, bool relative = false, uint8_t channel = 0) {
+		ParamDescriptor descriptor;
+		descriptor.setToHaveParamOnly(param);
+		learn(cc, descriptor, relative, channel);
+	}
+	// Learns pitch bend to a parameter, which the firmware keeps as a knob of "CC" 128.
+	void learnBend(int32_t param) {
+		ParamDescriptor descriptor;
+		descriptor.setToHaveParamOnly(param);
+		CHECK(sound_.learnKnob(&cable_, descriptor, kBend, 0, 0, &song_));
+	}
+	void send(uint8_t cc, uint8_t value, uint8_t channel = 0) { deliverCC(cable_, cc, value, channel); }
+	void bend(uint8_t lsb, uint8_t msb) { deliverPitchBend(cable_, lsb, msb); }
+	// The parameter value a pitch bend sets.
+	static int32_t bent(uint8_t lsb, uint8_t msb) {
+		return static_cast<int32_t>((((static_cast<uint32_t>(msb) << 7) | lsb) << 18) - 2147483648U);
+	}
+	static constexpr uint8_t kBend = 128;
+	// The clip the knobs edit from here on, as launching another of the output's clips makes it.
+	void edits(LinkedClip& clip) { output_.makeActive(&clip); }
+	// The CC value an absolute controller sends at a knob position.
+	static uint8_t at(int32_t position) { return static_cast<uint8_t>(position >= 64 ? 127 : position + 64); }
+	// The controller's cable, for a knob another synth learns to the same CC, or a command.
+	SilentCable& cable() { return cable_; }
 
 private:
-	void handle(uint8_t cc, uint8_t value) {
-		auto edit = edits_.find(cc);
-		if (edit == edits_.end() || Output::SongWrite::waitForParameterInput(timeline_)) {
-			return;
-		}
-		edit->second(value);
+	void learn(uint8_t cc, ParamDescriptor descriptor, bool relative, uint8_t channel = 0) {
+		CHECK(sound_.learnKnob(&cable_, descriptor, cc, 0, channel, &song_));
+		// The firmware guesses a new knob is relative until a CC says otherwise. The tests' controllers are known.
+		sound_.midi_knobs.back().relative = relative;
 	}
-	static void replay(const Output::SongWrite::WaitingInput& input) { active->handle(input.data1, input.data2); }
-	std::map<uint8_t, std::function<void(uint8_t)>> edits_;
-	TimelineCounter* timeline_;
-	inline static LearnedController* active = nullptr;
+	SilentCable cable_;
+	Song& song_;
+	LinkedOutput& output_;
+	LinkedSound& sound_;
 };
+
+// The firmware records while playback runs with RECORD on, into an armed clip which is playing.
+void startRecording() {
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	playbackHandler.recording = RecordingMode::NORMAL;
+	playbackHandler.ticksLeftInCountIn = 0;
+	parameter_test::time_per_internal_tick = 2205;
+	parameter_test::elapsed_swung_ticks = 0;
+	parameter_test::clips_active = true;
+}
+void stopRecording() {
+	playbackHandler.playbackState = 0;
+	playbackHandler.recording = RecordingMode::OFF;
+	parameter_test::time_per_internal_tick = 0;
+	parameter_test::elapsed_swung_ticks = -1;
+	parameter_test::clips_active = false;
+}
+
+// The knob position of a strength on the fixture's route.
+int32_t strengthPosition(LinkedWorld& world, int32_t strength) {
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	auto* lane = world.stack(memory, world.a, kRoute)->addAutoParam(nullptr);
+	return lane->paramCollection->paramValueToKnobPos(strength, lane);
+}
 } // namespace
 
 // Zero written over the whole loop deletes an unautomated route, which can move another cable into its place. The
@@ -3821,8 +3912,9 @@ TEST(TrackLinkTests, ALinkedEditDuringASongSaveKeepsClipsSavedTogether) {
 	{
 		LinkedWorld world;
 		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
-		LearnedController midi;
-		midi.learn(1, [&](uint8_t /*value*/) { CHECK(world.setLinked(kRoute, 2 * kStrength) == Error::NONE); });
+		LearnedKnobs midi(world);
+		midi.learnRoute(1, kRoute);
+		const uint8_t doubled = LearnedKnobs::at(strengthPosition(world, 2 * kStrength));
 		Output::SongWrite writing(&world.song);
 		ObservedXmlWriter baseline;
 		world.sound.writePresetValuesToFile(baseline);
@@ -3830,7 +3922,7 @@ TEST(TrackLinkTests, ALinkedEditDuringASongSaveKeepsClipsSavedTogether) {
 		ObservedXmlWriter a;
 		ObservedXmlWriter b;
 		LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(a, true);
-		midi.send(1, 127);
+		midi.send(1, doubled);
 		LinkedWorld::cables(world.b.paramManager).writePatchCablesToFile(b, true);
 		LONGS_EQUAL(0, LinkedWorld::cables(world.a.paramManager).getClipValueStorage(kRoute)->getOffset());
 		LONGS_EQUAL(0, LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute)->getOffset());
@@ -3934,15 +4026,16 @@ TEST(TrackLinkTests, ALinkedClearDuringASongSaveKeepsTheRouteInEveryClip) {
 	{
 		LinkedWorld world;
 		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
-		LearnedController midi;
-		midi.learn(1, [&](uint8_t /*value*/) { CHECK(world.setLinked(kRoute, 0) == Error::NONE); });
+		LearnedKnobs midi(world);
+		midi.learnRoute(1, kRoute);
+		const uint8_t cleared = LearnedKnobs::at(strengthPosition(world, 0));
 		Output::SongWrite writing(&world.song);
 		ObservedXmlWriter baseline;
 		ObservedXmlWriter a;
 		ObservedXmlWriter b;
 		world.sound.writePresetValuesToFile(baseline);
 		LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(a, true);
-		midi.send(1, 0);
+		midi.send(1, cleared);
 		LinkedWorld::cables(world.b.paramManager).writePatchCablesToFile(b, true);
 		baseline_xml = baseline.bytes;
 		clip_a = a.bytes;
@@ -3980,12 +4073,14 @@ TEST(TrackLinkTests, ASongSaveKeepsEachBaselineSlotsRoute) {
 		for (int i = 0; world.sound.getPresetPatchCableValues().count < kMaxNumPatchCables; ++i) {
 			CHECK(world.setLinked(otherRoute(i), kStrength) == Error::NONE);
 		}
-		LearnedController midi;
-		midi.learn(1, [&](uint8_t /*value*/) { CHECK(world.setLinked(kRoute, 0) == Error::NONE); });
-		midi.learn(2, [&](uint8_t /*value*/) { CHECK(world.setLinked(replacement, kStrength / 2) == Error::NONE); });
+		LearnedKnobs midi(world);
+		midi.learnRoute(1, kRoute);
+		midi.learnRoute(2, replacement);
+		const uint8_t cleared = LearnedKnobs::at(strengthPosition(world, 0));
+		const uint8_t halved = LearnedKnobs::at(strengthPosition(world, kStrength / 2));
 		Output::SongWrite writing(&world.song);
-		midi.send(1, 0);
-		midi.send(2, 64);
+		midi.send(1, cleared);
+		midi.send(2, halved);
 		ObservedXmlWriter writer;
 		world.sound.writePresetValuesToFile(writer);
 		xml = writer.bytes;
@@ -4061,14 +4156,11 @@ TEST(TrackLinkTests, ASongSaveKeepsARoutesStrengthAndPolarityAsTheyWere) {
 		LinkedWorld world;
 		saveUnipolarRouteMissingFromB(world);
 		{
-			LearnedController midi;
-			midi.learn(1, [&](uint8_t /*value*/) {
-				std::array<char, MODEL_STACK_MAX_SIZE> memory{};
-				LinkedWorld::cables(world.a.paramManager)
-				    .setValueFromControl(2 * kStrength, world.stack(memory, world.a, kRoute));
-			});
+			LearnedKnobs midi(world);
+			midi.learnRoute(1, kRoute);
+			const uint8_t doubled = LearnedKnobs::at(strengthPosition(world, 2 * kStrength));
 			Output::SongWrite writing(&world.song);
-			midi.send(1, 127);
+			midi.send(1, doubled);
 			CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
 			ObservedXmlWriter writer;
 			world.sound.writePresetValuesToFile(writer);
@@ -4793,174 +4885,161 @@ void fillRouteSlots(LinkedWorld& world) {
 	}
 }
 
-// A learned knob on a route from a clip: an absolute CC at the position the control reads recalls the route in clips
-// lacking it, and otherwise sets the strength it's at; a relative one steps the strength from where the control reads.
-void learnRouteKnob(LearnedController& midi, uint8_t cc, LinkedWorld& world, LinkedClip& clip, int32_t id,
-                    std::function<int32_t(int32_t knob, uint8_t value)> target) {
-	midi.learn(cc, [&world, &clip, id, target](uint8_t value) {
-		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
-		auto* lane = world.stack(memory, clip, id)->addAutoParam(nullptr);
-		auto* set = lane->paramCollection;
-		const int32_t knob = set->paramValueToKnobPos(set->getValueForControl(lane), lane);
-		const int32_t position = target(knob, value);
-		if (position == knob) {
-			static_cast<void>(Output::recallLinkedRoute(lane));
-		}
-		else {
-			set->setValueFromControl(set->knobPosToParamValue(position, lane), lane);
-		}
-	});
-}
-
-int32_t strengthPosition(LinkedWorld& world, int32_t strength) {
-	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
-	auto* lane = world.stack(memory, world.a, kRoute)->addAutoParam(nullptr);
-	return lane->paramCollection->paramValueToKnobPos(strength, lane);
-}
-
+// Knobs to learn, and the CCs a controller then sends.
 struct SaveScenario {
 	const char* name;
-	std::function<void(LinkedWorld&, LearnedController&)> setup;
-	std::vector<std::pair<uint8_t, uint8_t>> sent;
+	std::function<void(LinkedWorld&, LearnedKnobs&)> setup;
+	std::function<std::vector<std::pair<uint8_t, uint8_t>>(LinkedWorld&)> sent;
 };
 } // namespace
 
 // MIDI input which would edit a parameter waits while a song is written, and is handled once it's written as if it had
 // just arrived. So it changes nothing the song saves while it's written, and ends as the same input sent after the
-// write: the same strengths, routes, polarities and errors. The scenarios are the ones which held edits once got
-// wrong: relative steps, an absolute controller moved away and back, route edits which free and take baseline slots,
-// a swept control, a repeated CC recalling a route, polarities of routes created from different clips or after a
-// clear, a retried route, repeated clears, and a relative turn refused at the route limit.
+// write: the same strengths, routes, polarities and errors. The knobs are learned and handled by the firmware. The
+// scenarios are the ones which held edits once got wrong: relative steps, an absolute controller moved away and back,
+// route edits which free and take baseline slots, a swept control, a repeated CC recalling a route, the polarity of
+// a route created from the clip the knobs edit or after a clear, a retried route, repeated clears, and a relative
+// turn refused at the route limit.
 TEST(TrackLinkTests, MidiInputDuringASongSaveEndsAsAfterIt) {
 	const int32_t replacement = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
-	auto absolute = [](int32_t position) {
-		return [position](int32_t /*knob*/, uint8_t /*value*/) { return position; };
-	};
-	auto relative = [](int32_t /*knob*/, uint8_t value) { return value; };
+	using Sent = std::vector<std::pair<uint8_t, uint8_t>>;
+	// What an absolute controller sends at the position of a strength.
+	auto strength = [](LinkedWorld& world, int32_t value) { return LearnedKnobs::at(strengthPosition(world, value)); };
 	const std::vector<SaveScenario> scenarios = {
 	    {"relative steps",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
-		     learnRouteKnob(midi, 1, world, world.a, kRoute, [](int32_t knob, uint8_t) { return knob + 1; });
+		     midi.learnRoute(1, kRoute, true);
 	     },
-	     {{1, 1}, {1, 1}}},
+	     [](LinkedWorld&) { return Sent{{1, 1}, {1, 1}}; }},
 	    {"absolute away and back",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
-		     const int32_t start = strengthPosition(world, kStrength);
-		     learnRouteKnob(midi, 1, world, world.a, kRoute,
-		                    [start](int32_t, uint8_t value) { return value == 0 ? start : start + 8; });
+		     midi.learnRoute(1, kRoute);
 	     },
-	     {{1, 1}, {1, 0}}},
+	     [](LinkedWorld& world) {
+		     const int32_t start = strengthPosition(world, kStrength);
+		     return Sent{{1, LearnedKnobs::at(start + 8)}, {1, LearnedKnobs::at(start)}};
+	     }},
 	    {"route edits taking and freeing slots",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 		     fillRouteSlots(world);
-		     midi.learn(1, [&world](uint8_t) { static_cast<void>(world.setLinked(kRoute, 0)); });
-		     midi.learn(2,
-		                [&world, replacement](uint8_t) { static_cast<void>(world.setLinked(replacement, kStrength)); });
-		     midi.learn(3, [&world](uint8_t) { static_cast<void>(world.setLinked(otherRoute(0), 0)); });
-		     midi.learn(4, [&world](uint8_t) { static_cast<void>(world.setLinked(kRoute, 2 * kStrength)); });
+		     midi.learnRoute(1, kRoute);
+		     midi.learnRoute(2, replacement);
+		     midi.learnRoute(3, otherRoute(0));
+		     midi.learnRoute(4, kRoute);
 	     },
-	     {{1, 0}, {2, 0}, {3, 0}, {4, 0}}},
+	     [&](LinkedWorld& world) {
+		     return Sent{{1, strength(world, 0)},
+		                 {2, strength(world, kStrength)},
+		                 {3, strength(world, 0)},
+		                 {4, strength(world, 2 * kStrength)}};
+	     }},
 	    {"swept control",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
-		     learnRouteKnob(midi, 1, world, world.a, kRoute, relative);
+		     midi.learnRoute(1, kRoute);
 	     },
-	     [] {
-		     std::vector<std::pair<uint8_t, uint8_t>> sweep;
+	     [](LinkedWorld&) {
+		     Sent sweep;
 		     for (int32_t i = 0; i < 300; ++i) {
-			     sweep.emplace_back(1, static_cast<uint8_t>(i % 60));
+			     sweep.emplace_back(1, LearnedKnobs::at(i % 60));
 		     }
 		     return sweep;
-	     }()},
+	     }},
 	    {"repeated CC recalling a strength",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 		     world.deleteRoute(world.b, kRoute);
-		     learnRouteKnob(midi, 1, world, world.a, kRoute, absolute(strengthPosition(world, 2 * kStrength)));
+		     midi.learnRoute(1, kRoute);
 	     },
-	     {{1, 0}, {1, 0}}},
+	     [&](LinkedWorld& world) {
+		     return Sent{{1, strength(world, 2 * kStrength)}, {1, strength(world, 2 * kStrength)}};
+	     }},
 	    {"repeated CC recalling a clear",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 		     world.deleteRoute(world.b, kRoute);
-		     learnRouteKnob(midi, 1, world, world.a, kRoute, absolute(strengthPosition(world, 0)));
+		     midi.learnRoute(1, kRoute);
 	     },
-	     {{1, 0}, {1, 0}}},
-	    {"routes created from two clips",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world) { return Sent{{1, strength(world, 0)}, {1, strength(world, 0)}}; }},
+	    {"a route created from the clip the knobs edit",
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 		     LinkedWorld::setPolarity(world.a.paramManager, kRoute, Polarity::UNIPOLAR);
 		     LinkedWorld::setPolarity(world.b.paramManager, kRoute, Polarity::BIPOLAR);
 		     world.deleteRoute(world.c, kRoute);
-		     learnRouteKnob(midi, 1, world, world.a, kRoute, absolute(strengthPosition(world, 2 * kStrength)));
-		     learnRouteKnob(midi, 2, world, world.b, kRoute, absolute(strengthPosition(world, 3 * kStrength)));
+		     midi.edits(world.b);
+		     midi.learnRoute(1, kRoute);
+		     midi.learnRoute(2, kRoute);
 	     },
-	     {{1, 0}, {2, 0}}},
+	     [&](LinkedWorld& world) {
+		     return Sent{{1, strength(world, 2 * kStrength)}, {2, strength(world, 3 * kStrength)}};
+	     }},
 	    {"route cleared and raised",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     {
 			     Output::CreatedRoutePolarity chosen(Polarity::BIPOLAR);
 			     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 		     }
 		     LinkedWorld::setPolarity(world.a.paramManager, kRoute, Polarity::UNIPOLAR);
-		     learnRouteKnob(midi, 1, world, world.a, kRoute, absolute(strengthPosition(world, 0)));
-		     learnRouteKnob(midi, 2, world, world.a, kRoute, absolute(strengthPosition(world, 2 * kStrength)));
+		     midi.learnRoute(1, kRoute);
+		     midi.learnRoute(2, kRoute);
 	     },
-	     {{1, 0}, {2, 0}}},
+	     [&](LinkedWorld& world) { return Sent{{1, strength(world, 0)}, {2, strength(world, 2 * kStrength)}}; }},
 	    {"route retried once a clear frees a slot",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 		     fillRouteSlots(world);
-		     learnRouteKnob(midi, 1, world, world.a, replacement, absolute(strengthPosition(world, 2 * kStrength)));
-		     midi.learn(2, [&world](uint8_t) { static_cast<void>(world.setLinked(kRoute, 0)); });
+		     midi.learnRoute(1, replacement);
+		     midi.learnRoute(2, kRoute);
 	     },
-	     {{1, 0}, {2, 0}, {1, 0}}},
+	     [&](LinkedWorld& world) {
+		     return Sent{
+		         {1, strength(world, 2 * kStrength)}, {2, strength(world, 0)}, {1, strength(world, 2 * kStrength)}};
+	     }},
 	    {"repeated clears",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 		     CHECK(world.setLinked(otherRoute(0), kStrength) == Error::NONE);
-		     midi.learn(1, [&world](uint8_t) { static_cast<void>(world.setLinked(kRoute, 0)); });
-		     midi.learn(2, [&world](uint8_t) { static_cast<void>(world.setLinked(otherRoute(0), 0)); });
-		     midi.learn(3, [&world](uint8_t) {
-			     static_cast<void>(world.output.setPresetParameter(&world.song, &world.sound, Kind::PATCHED,
-			                                                       params::LOCAL_LPF_FREQ, kStrength));
-		     });
+		     midi.learnRoute(1, kRoute);
+		     midi.learnRoute(2, otherRoute(0));
+		     midi.learnParam(3, params::LOCAL_LPF_FREQ);
 	     },
-	     [] {
-		     std::vector<std::pair<uint8_t, uint8_t>> clears;
+	     [&](LinkedWorld& world) {
+		     Sent clears;
 		     for (int32_t i = 0; i < 100; ++i) {
-			     clears.emplace_back(1, 0);
-			     clears.emplace_back(2, 0);
+			     clears.emplace_back(1, strength(world, 0));
+			     clears.emplace_back(2, strength(world, 0));
 		     }
-		     clears.emplace_back(3, 0);
+		     clears.emplace_back(3, LearnedKnobs::at(8));
 		     return clears;
-	     }()},
+	     }},
 	    {"relative turn refused at the route limit",
-	     [&](LinkedWorld& world, LearnedController& midi) {
+	     [&](LinkedWorld& world, LearnedKnobs& midi) {
 		     CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 		     fillRouteSlots(world);
-		     learnRouteKnob(midi, 1, world, world.a, replacement, [](int32_t knob, uint8_t) { return knob + 1; });
-		     midi.learn(2, [&world](uint8_t) { static_cast<void>(world.setLinked(kRoute, 0)); });
+		     midi.learnRoute(1, replacement, true);
+		     midi.learnRoute(2, kRoute);
 	     },
-	     {{1, 1}, {2, 0}, {1, 1}}},
+	     [&](LinkedWorld& world) { return Sent{{1, 1}, {2, strength(world, 0)}, {1, 1}}; }},
 	};
 	for (const SaveScenario& scenario : scenarios) {
 		std::vector<int64_t> outcome[2];
 		for (bool during_save : {false, true}) {
 			parameter_test::displayed_error = Error::NONE;
 			LinkedWorld world;
-			LearnedController midi;
+			LearnedKnobs midi(world);
 			scenario.setup(world, midi);
+			const Sent sent = scenario.sent(world);
 			const std::vector<int64_t> before = savedState(world);
 			{
 				std::optional<Output::SongWrite> writing;
 				if (during_save) {
 					writing.emplace(&world.song);
 				}
-				for (auto [cc, value] : scenario.sent) {
+				for (auto [cc, value] : sent) {
 					midi.send(cc, value);
 				}
 				if (during_save) {
@@ -4968,6 +5047,8 @@ TEST(TrackLinkTests, MidiInputDuringASongSaveEndsAsAfterIt) {
 				}
 			}
 			outcome[static_cast<int32_t>(during_save)] = savedState(world);
+			// Every scenario changes something, so one whose knobs did nothing fails rather than passing emptily.
+			CHECK_TEXT(outcome[static_cast<int32_t>(during_save)] != before, scenario.name);
 			LinkedWorld::forgetUndo();
 		}
 		parameter_test::displayed_error = Error::NONE;
@@ -5001,15 +5082,18 @@ TEST(TrackLinkTests, AClearSentDuringASongSaveAfterAFailedBindRemovesTheRoute) {
 		CHECK_FALSE(owner.bindPresetValues(&clip.paramManager));
 		parameter_test::resetAllocator();
 		{
-			LearnedController midi;
-			midi.learn(1, [&](uint8_t) {
-				CHECK(output.setPresetParameter(&world.song, &owner, Kind::PATCH_CABLE, kRoute, 0) == Error::NONE);
-			});
+			LearnedKnobs midi(world.song, output, owner, clip);
+			midi.learnRoute(1, kRoute);
+			// With no baseline captured the knob reads the route as cleared, and a controller already there sends
+			// nothing new. So it's turned up, then down to the clear.
+			const uint8_t raised = LearnedKnobs::at(strengthPosition(world, 2 * kStrength));
+			const uint8_t cleared = LearnedKnobs::at(strengthPosition(world, 0));
 			std::optional<Output::SongWrite> writing;
 			if (during_save) {
 				writing.emplace(&world.song);
 			}
-			midi.send(1, 0);
+			midi.send(1, raised);
+			midi.send(1, cleared);
 		}
 		bool survives = LinkedWorld::hasRoute(clip.paramManager, kRoute);
 		world.song.sessionClips.deleteAtIndex(0);
@@ -5026,45 +5110,84 @@ TEST(TrackLinkTests, MidiInputHandledAfterASongSaveIsRecordedForUndo) {
 	LinkedWorld::forgetUndo();
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	auto* lane = patchedLane(memory, world, world.a, params::LOCAL_LPF_FREQ);
-	const int32_t before = lane->paramCollection->getValueForControl(lane);
+	auto* filter = lane->paramCollection;
+	const int32_t before = filter->getValueForControl(lane);
+	const int32_t position = filter->paramValueToKnobPos(kStrength, lane);
+	const int32_t sent = filter->knobPosToParamValue(position, lane);
+	CHECK(sent != before);
 	parameter_test::song_save_ui_open = true;
 	{
-		LearnedController midi;
-		midi.learn(1, [&](uint8_t) { lane->paramCollection->setValueFromControl(kStrength, lane); });
+		LearnedKnobs midi(world);
+		midi.learnParam(1, params::LOCAL_LPF_FREQ);
 		Output::SongWrite writing(&world.song);
-		midi.send(1, 0);
-		LONGS_EQUAL(before, lane->paramCollection->getValueForControl(lane));
+		midi.send(1, LearnedKnobs::at(position));
+		LONGS_EQUAL(before, filter->getValueForControl(lane));
 	}
 	parameter_test::song_save_ui_open = false;
-	LONGS_EQUAL(kStrength, lane->paramCollection->getValueForControl(lane));
+	LONGS_EQUAL(sent, filter->getValueForControl(lane));
 	CHECK(LinkedWorld::numUndoRecords() > 0);
 	LinkedWorld::undo();
-	LONGS_EQUAL(before, lane->paramCollection->getValueForControl(lane));
+	LONGS_EQUAL(before, filter->getValueForControl(lane));
 	LinkedWorld::forgetUndo();
 }
 
 // A song's write keeps 1,024 messages for after it. Past that, later ones are dropped and an error shown once it's
-// written: the ones kept are handled in order.
+// written: the ones kept are handled in order. A relative controller is turned back and forth against the ends of the
+// filter's range, where the order of its steps decides where it ends. So the filter ends where the first 1,024
+// leave it sent in order outside a write, which isn't where they leave it backwards, or where all 1,100 do.
 TEST(TrackLinkTests, MidiInputPastWhatASongSaveKeepsIsDroppedAndReported) {
-	LinkedWorld world;
-	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
-	std::vector<int32_t> handled;
-	LearnedController midi;
-	midi.learn(1, [&](uint8_t value) { handled.push_back(value); });
-	parameter_test::displayed_error = Error::NONE;
-	{
-		Output::SongWrite writing(&world.song);
-		for (int32_t i = 0; i < 1100; ++i) {
-			midi.send(1, static_cast<uint8_t>(i % 128));
+	// Message number to the controller's step, from 15 down to 15 up: small enough that the firmware goes on taking
+	// the knob for a relative one.
+	auto step = [](int32_t message) {
+		const int32_t offset = static_cast<int32_t>(((static_cast<uint32_t>(message) * 2654435761U) >> 16) % 31) - 15;
+		return static_cast<uint8_t>(offset >= 0 ? offset : 128 + offset);
+	};
+	struct Outcome {
+		int32_t value;
+		Error shown;
+	};
+	auto send = [&](const std::vector<int32_t>& messages, bool during_write) {
+		LinkedWorld world;
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		auto* lane = patchedLane(memory, world, world.a, params::LOCAL_LPF_FREQ);
+		auto* filter = lane->paramCollection;
+		const int32_t before = filter->getValueForControl(lane);
+		LearnedKnobs midi(world);
+		midi.learnParam(1, params::LOCAL_LPF_FREQ, true);
+		parameter_test::displayed_error = Error::NONE;
+		{
+			std::optional<Output::SongWrite> writing;
+			if (during_write) {
+				writing.emplace(&world.song);
+			}
+			for (int32_t message : messages) {
+				midi.send(1, step(message));
+			}
+			if (during_write) {
+				LONGS_EQUAL(before, filter->getValueForControl(lane));
+			}
 		}
-		CHECK(handled.empty());
+		Outcome outcome{.value = filter->getValueForControl(lane), .shown = parameter_test::displayed_error};
+		parameter_test::displayed_error = Error::NONE;
+		LinkedWorld::forgetUndo();
+		return outcome;
+	};
+	std::vector<int32_t> all(1100);
+	for (int32_t i = 0; i < 1100; ++i) {
+		all.at(i) = i;
 	}
-	CHECK(parameter_test::displayed_error == Error::INSUFFICIENT_RAM);
-	parameter_test::displayed_error = Error::NONE;
-	LONGS_EQUAL(1024, handled.size());
-	for (int32_t i = 0; i < 1024; ++i) {
-		LONGS_EQUAL(i % 128, handled.at(i));
-	}
+	const std::vector<int32_t> kept(all.begin(), all.begin() + 1024);
+	const std::vector<int32_t> backwards(kept.rbegin(), kept.rend());
+
+	const Outcome in_order = send(kept, false);
+	CHECK(in_order.shown == Error::NONE);
+	// The steps are such that their order matters, and so do the 76 past the 1,024th.
+	CHECK(send(backwards, false).value != in_order.value);
+	CHECK(send(all, false).value != in_order.value);
+
+	const Outcome during_write = send(all, true);
+	CHECK(during_write.shown == Error::INSUFFICIENT_RAM);
+	LONGS_EQUAL(in_order.value, during_write.value);
 }
 
 // Only MIDI input edits parameters while a song is written, and it waits. Were another edit to reach the linked
@@ -5143,28 +5266,370 @@ TEST(TrackLinkTests, AnEditRecordingAutomationDuringASongSaveAppliesAtOnce) {
 	LinkedWorld world;
 	world.output.trackLink = false;
 	world.a.activeIfNoSolo = true;
+	world.a.lastProcessedPos = 4;
 	std::array<bool, 2> handled_during_write{};
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	playbackHandler.recording = RecordingMode::NORMAL;
-	parameter_test::clips_active = true;
+	startRecording();
 	for (bool armed : {true, false}) {
 		world.a.armedForRecording = armed;
-		bool handled = false;
-		LearnedController midi(&world.a);
-		midi.learn(1, [&](uint8_t /*value*/) { handled = true; });
+		// A parameter of its own each time, so one's recording isn't the other's starting point.
+		const int32_t param = armed ? params::LOCAL_LPF_FREQ : params::LOCAL_LPF_RESONANCE;
+		const AutoParam& edited = world.a.paramManager.getPatchedParamSet()->params[param];
+		const int32_t before = edited.getCurrentValue();
+		LearnedKnobs midi(world);
+		midi.learnParam(1, param);
 		{
 			Output::SongWrite writing(&world.song);
-			midi.send(1, 0);
-			handled_during_write.at(static_cast<size_t>(armed)) = handled;
+			midi.send(1, LearnedKnobs::at(20));
+			handled_during_write.at(static_cast<size_t>(armed)) = edited.getCurrentValue() != before;
 		}
-		CHECK(handled);
+		CHECK(edited.getCurrentValue() != before);
 	}
 	world.a.armedForRecording = true;
-	playbackHandler.recording = RecordingMode::OFF;
-	playbackHandler.playbackState = 0;
-	parameter_test::clips_active = false;
+	stopRecording();
 	CHECK(handled_during_write.at(1));
 	CHECK_FALSE(handled_during_write.at(0));
+	LinkedWorld::forgetUndo();
+}
+
+// A controller swept while its clip records during a song's write records each value at the tick it arrived, as it
+// does outside a write: the recording doesn't wait.
+TEST(TrackLinkTests, AControllerRecordedDuringASongSaveKeepsItsTicks) {
+	struct Recorded {
+		std::array<int32_t, 2> values;
+		std::array<int32_t, 2> sent;
+	};
+	auto record = [](bool save) {
+		LinkedWorld world;
+		world.output.trackLink = false;
+		world.a.armedForRecording = true;
+		constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		LearnedKnobs midi(world);
+		midi.learnParam(7, p);
+		startRecording();
+		auto sweep = [&] {
+			world.a.lastProcessedPos = 4;
+			midi.send(7, 16);
+			world.a.lastProcessedPos = 12;
+			midi.send(7, 96);
+			world.a.lastProcessedPos = 20;
+		};
+		if (save) {
+			Output::SongWrite writing(&world.song);
+			sweep();
+		}
+		else {
+			sweep();
+		}
+		auto* lane = patchedLane(memory, world, world.a, p);
+		Recorded recorded{.values = {lane->autoParam->getValueAtPos(4, lane), lane->autoParam->getValueAtPos(12, lane)},
+		                  .sent = {lane->paramCollection->knobPosToParamValue(16 - 64, lane),
+		                           lane->paramCollection->knobPosToParamValue(96 - 64, lane)}};
+		stopRecording();
+		LinkedWorld::forgetUndo();
+		return recorded;
+	};
+	const Recorded immediate = record(false);
+	LONGS_EQUAL(immediate.sent[0], immediate.values[0]);
+	LONGS_EQUAL(immediate.sent[1], immediate.values[1]);
+	const Recorded during_save = record(true);
+	LONGS_EQUAL(immediate.values[0], during_save.values[0]);
+	LONGS_EQUAL(immediate.values[1], during_save.values[1]);
+}
+
+namespace {
+int32_t panOf(LinkedClip& clip) {
+	return clip.paramManager.getUnpatchedParamSet()->params[params::UNPATCHED_PAN].getCurrentValue();
+}
+} // namespace
+
+// One relative CC is learned to two synths. The first's clip records, so its edit is made as the CC arrives during a
+// song's write; the second's waits and is made once the song is written. Each is made once: handling the message
+// again for the second mustn't reach the first, which would move it another step.
+TEST(TrackLinkTests, ARecordingClipsEditIsntMadeAgainOnceTheSongIsWritten) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	LearnedKnobs midi(world);
+	LinkedSound other_sound;
+	LinkedOutput other_output{&other_sound};
+	LinkedClip waiting{&other_output};
+	CHECK(waiting.paramManager.setupWithPatching() == Error::NONE);
+	other_sound.bindPresetValues(&waiting.paramManager);
+	CHECK(world.song.sessionClips.insertClipAtIndex(&waiting, 3) == Error::NONE);
+	world.output.next = &other_output;
+	other_output.makeActive(&waiting);
+	other_output.setLearnedKnobs(&other_sound);
+	world.a.armedForRecording = true;
+	world.a.lastProcessedPos = 4;
+	waiting.armedForRecording = false;
+
+	midi.learnParam(41, params::UNPATCHED_START + params::UNPATCHED_PAN, true);
+	ParamDescriptor pan;
+	pan.setToHaveParamOnly(params::UNPATCHED_START + params::UNPATCHED_PAN);
+	CHECK(other_sound.learnKnob(&midi.cable(), pan, 41, 0, 0, &world.song));
+
+	startRecording();
+	int32_t recorded_at_once = 0;
+	int32_t waited_during_write = 0;
+	{
+		Output::SongWrite writing(&world.song);
+		midi.send(41, 1);
+		recorded_at_once = panOf(world.a);
+		waited_during_write = panOf(waiting);
+	}
+	int32_t recording_after = panOf(world.a);
+	int32_t waiting_after = panOf(waiting);
+	stopRecording();
+
+	CHECK(recorded_at_once > 0);
+	LONGS_EQUAL(0, waited_during_write);
+	LONGS_EQUAL(recorded_at_once, waiting_after);
+	LONGS_EQUAL(recorded_at_once, recording_after);
+
+	world.output.next = nullptr;
+	world.song.sessionClips.deleteAtIndex(3);
+	LinkedWorld::forgetUndo();
+}
+
+// An edit which records as its CC arrives during a song's write, under the save screen, has an undo record as it has
+// outside a save. Only while the message is handled: an action asked for after it, under the save screen, is refused.
+TEST(TrackLinkTests, AnEditRecordedDuringASongSaveHasUndo) {
+	for (bool saving : {false, true}) {
+		LinkedWorld world;
+		world.output.trackLink = false;
+		LinkedWorld::forgetUndo();
+		LearnedKnobs midi(world);
+		midi.learnParam(41, params::UNPATCHED_START + params::UNPATCHED_PAN, true);
+		world.a.armedForRecording = true;
+		world.a.lastProcessedPos = 4;
+
+		startRecording();
+		if (saving) {
+			parameter_test::song_save_ui_open = true;
+			{
+				Output::SongWrite writing(&world.song);
+				midi.send(41, 1);
+				CHECK(actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED) == nullptr);
+			}
+			parameter_test::song_save_ui_open = false;
+		}
+		else {
+			midi.send(41, 1);
+		}
+		int32_t recorded = panOf(world.a);
+		int32_t undo_records = LinkedWorld::numUndoRecords();
+		stopRecording();
+		CHECK(recorded > 0);
+		CHECK_TEXT(undo_records > 0, saving ? "during a save" : "outside a save");
+		LinkedWorld::forgetUndo();
+	}
+}
+
+// A clip added to the arrangement while its song is written, e.g. the clone arrangement recording makes when a
+// learned edit arrives, leaves the clips already there at the positions their instances were written with.
+TEST(TrackLinkTests, AClipAddedToTheArrangementDuringASongWriteGoesAfterTheOthers) {
+	LinkedWorld world;
+	LinkedClip first(&world.output);
+	LinkedClip second(&world.output);
+	LinkedClip during(&world.output);
+	LinkedClip after(&world.output);
+	ClipArray& clips = world.song.arrangementOnlyClips;
+	Output::SongWrite::addArrangementOnlyClip(&world.song, &first);
+	Output::SongWrite::addArrangementOnlyClip(&world.song, &second);
+	CHECK(clips.getClipAtIndex(0) == &second);
+	CHECK(clips.getClipAtIndex(1) == &first);
+	{
+		Output::SongWrite writing(&world.song);
+		Output::SongWrite::addArrangementOnlyClip(&world.song, &during);
+		CHECK(clips.getClipAtIndex(0) == &second);
+		CHECK(clips.getClipAtIndex(1) == &first);
+		CHECK(clips.getClipAtIndex(2) == &during);
+		LONGS_EQUAL(2, during.indexForSaving);
+	}
+	Output::SongWrite::addArrangementOnlyClip(&world.song, &after);
+	CHECK(clips.getClipAtIndex(0) == &after);
+	while (clips.getNumElements() != 0) {
+		clips.deleteAtIndex(0);
+	}
+}
+
+// A knob turned while its clip records, without memory for the automation's nodes, sets the clip's value instead. So
+// the turn is heard, in that clip only, with Track Link on or off.
+TEST(TrackLinkTests, ARecordedEditWithoutMemoryForItsAutomationSetsTheClipsValue) {
+	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	for (bool linked : {false, true}) {
+		LinkedWorld world;
+		world.output.trackLink = linked;
+		world.a.armedForRecording = true;
+		world.a.lastProcessedPos = 4;
+		auto* set = world.a.paramManager.getPatchedParamSet();
+		ClipParamValue* edited = set->getClipValueStorage(p);
+		ClipParamValue* other = world.b.paramManager.getPatchedParamSet()->getClipValueStorage(p);
+		const int32_t other_before = other->getValue();
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		auto* lane = patchedLane(memory, world, world.a, p);
+		const int32_t sent = set->knobPosToParamValue(20, lane);
+		CHECK(sent != edited->getValue());
+		LearnedKnobs midi(world);
+		midi.learnParam(1, p);
+
+		startRecording();
+		parameter_test::failAllocationsAfter(0, 1000);
+		midi.send(1, LearnedKnobs::at(20));
+		parameter_test::resetAllocator();
+		stopRecording();
+
+		LONGS_EQUAL(0, set->params[p].nodeCount());
+		LONGS_EQUAL(sent, edited->getValue());
+		LONGS_EQUAL(other_before, other->getValue());
+		LinkedWorld::forgetUndo();
+	}
 }
 
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
+
+namespace {
+int32_t patchedValue(LinkedClip& clip, int32_t param) {
+	return clip.paramManager.getPatchedParamSet()->params[param].getCurrentValue();
+}
+} // namespace
+
+// A CC learned to a command is the command's, as the firmware looks its commands up before its parameters
+// (PlaybackHandler::midiCCReceived()). So a knob learned to the same CC isn't turned, and nothing waits for a song's
+// write. The command here is a clip's mute, and the CC's value zero, which the firmware uses up and does nothing
+// on: the tests don't link what a command does.
+TEST(TrackLinkTests, ACCLearnedToACommandIsntOfferedToParameters) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_LPF_FREQ;
+	constexpr uint8_t cc = 9;
+	LearnedKnobs midi(world);
+	midi.learnParam(cc, p);
+	midi.send(cc, LearnedKnobs::at(20));
+	const int32_t turned = patchedValue(world.a, p);
+
+	world.b.muteMIDICommand.cable = &midi.cable();
+	world.b.muteMIDICommand.channelOrZone = IS_A_CC;
+	world.b.muteMIDICommand.noteOrCC = cc;
+	midi.send(cc, 0);
+	LONGS_EQUAL(turned, patchedValue(world.a, p));
+	{
+		Output::SongWrite writing(&world.song);
+		midi.send(cc, 0);
+	}
+	LONGS_EQUAL(turned, patchedValue(world.a, p));
+
+	// Without the command, the same message turns the knob.
+	world.b.muteMIDICommand.clear();
+	midi.send(cc, 0);
+	CHECK(patchedValue(world.a, p) != turned);
+	LinkedWorld::forgetUndo();
+}
+
+// A CC on an MPE member channel is per-note expression: the firmware keeps it as the channel's value for the next
+// note, and offers it to no learned knob, so nothing waits for a song's write either.
+TEST(TrackLinkTests, AnMPEMemberChannelsCCIsntOfferedToLearnedParameters) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_LPF_FREQ;
+	constexpr uint8_t cc = 74;
+	constexpr uint8_t member = 2;
+	LearnedKnobs midi(world);
+	midi.learnParam(cc, p, false, member);
+	const int32_t before = patchedValue(world.a, p);
+	auto& port = midi.cable().ports[MIDI_DIRECTION_INPUT_TO_DELUGE];
+
+	port.mpeLowerZoneLastMemberChannel = 3;
+	midi.send(cc, 100, member);
+	LONGS_EQUAL(before, patchedValue(world.a, p));
+	LONGS_EQUAL((100 - 64) << 9, midi.cable().inputChannels[member].defaultInputMPEValues[1]);
+	{
+		Output::SongWrite writing(&world.song);
+		midi.send(cc, 90, member);
+	}
+	LONGS_EQUAL(before, patchedValue(world.a, p));
+	LONGS_EQUAL((90 - 64) << 9, midi.cable().inputChannels[member].defaultInputMPEValues[1]);
+
+	// With no MPE zone, the channel is an ordinary one and the same message turns the knob.
+	port.mpeLowerZoneLastMemberChannel = 0;
+	midi.send(cc, 100, member);
+	CHECK(patchedValue(world.a, p) != before);
+	LinkedWorld::forgetUndo();
+}
+
+// Pitch bend learned to a parameter sets it (PlaybackHandler::pitchBendReceived()). While a song is written the
+// edit waits, and is made once the song is written.
+TEST(TrackLinkTests, PitchBendLearnedToAParameterWaitsForASongWrite) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_LPF_FREQ;
+	LearnedKnobs midi(world);
+	midi.learnBend(p);
+
+	midi.bend(0, 96);
+	LONGS_EQUAL(LearnedKnobs::bent(0, 96), patchedValue(world.a, p));
+	{
+		Output::SongWrite writing(&world.song);
+		midi.bend(0, 32);
+		LONGS_EQUAL(LearnedKnobs::bent(0, 96), patchedValue(world.a, p));
+	}
+	LONGS_EQUAL(LearnedKnobs::bent(0, 32), patchedValue(world.a, p));
+	LinkedWorld::forgetUndo();
+}
+
+// Pitch bend is learned to two synths. The first's clip records, so its edit is made as the bend arrives during a
+// song's write; the second's waits. Handling the bend again for the second mustn't reach the first: a CC has
+// moved the first's parameter since, and the bend made again would put it back.
+TEST(TrackLinkTests, APitchBendARecordingClipTookIsntMadeAgainOnceTheSongIsWritten) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	constexpr int32_t p = params::LOCAL_LPF_FREQ;
+	LearnedKnobs midi(world);
+	LinkedSound other_sound;
+	LinkedOutput other_output{&other_sound};
+	LinkedClip waiting{&other_output};
+	CHECK(waiting.paramManager.setupWithPatching() == Error::NONE);
+	other_sound.bindPresetValues(&waiting.paramManager);
+	CHECK(world.song.sessionClips.insertClipAtIndex(&waiting, 3) == Error::NONE);
+	world.output.next = &other_output;
+	other_output.makeActive(&waiting);
+	other_output.setLearnedKnobs(&other_sound);
+	world.a.armedForRecording = true;
+	world.a.lastProcessedPos = 4;
+	waiting.armedForRecording = false;
+
+	midi.learnBend(p);
+	midi.learnParam(7, p);
+	ParamDescriptor descriptor;
+	descriptor.setToHaveParamOnly(p);
+	CHECK(other_sound.learnKnob(&midi.cable(), descriptor, LearnedKnobs::kBend, 0, 0, &world.song));
+	const int32_t waiting_before = patchedValue(waiting, p);
+
+	startRecording();
+	int32_t recorded_at_once = 0;
+	int32_t waited_during_write = 0;
+	int32_t turned_since = 0;
+	{
+		Output::SongWrite writing(&world.song);
+		midi.bend(0, 96);
+		recorded_at_once = patchedValue(world.a, p);
+		waited_during_write = patchedValue(waiting, p);
+		world.a.lastProcessedPos = 8;
+		midi.send(7, LearnedKnobs::at(-20));
+		turned_since = patchedValue(world.a, p);
+		world.a.lastProcessedPos = 12;
+	}
+	const int32_t recording_after = patchedValue(world.a, p);
+	const int32_t waiting_after = patchedValue(waiting, p);
+	stopRecording();
+
+	LONGS_EQUAL(LearnedKnobs::bent(0, 96), recorded_at_once);
+	LONGS_EQUAL(waiting_before, waited_during_write);
+	CHECK(turned_since != recorded_at_once);
+	LONGS_EQUAL(LearnedKnobs::bent(0, 96), waiting_after);
+	LONGS_EQUAL(turned_since, recording_after);
+
+	world.output.next = nullptr;
+	world.song.sessionClips.deleteAtIndex(3);
+	LinkedWorld::forgetUndo();
+}

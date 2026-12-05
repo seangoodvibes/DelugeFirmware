@@ -18,6 +18,7 @@
 #include "gui/views/clip_navigation_timeline_view.h"
 #include "gui/views/clip_view.h"
 #include "gui/views/instrument_clip_view.h"
+#include "gui/views/performance_view.h"
 #include "gui/views/session_view.h"
 #include "gui/views/timeline_view.h"
 #include "io/midi/midi_device.h"
@@ -89,9 +90,6 @@ void NonAudioInstrument::renderOutput(ModelStack* /*modelStack*/, std::span<Ster
                                       bool /*isClipActive*/) {
 	neverCalled();
 }
-bool MIDICable::wantsToOutputMIDIOnChannel(MIDIMessage /*message*/, int32_t /*filter*/) const {
-	neverCalled();
-}
 
 // Playback modes
 PlaybackMode::~PlaybackMode() {
@@ -152,6 +150,9 @@ bool ArrangerView::opened() {
 	neverCalled();
 }
 bool InstrumentClipView::opened() {
+	neverCalled();
+}
+bool PerformanceView::getGreyoutColsAndRows(uint32_t* /*cols*/, uint32_t* /*rows*/) {
 	neverCalled();
 }
 bool SoundEditor::opened() {

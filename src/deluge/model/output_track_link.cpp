@@ -813,7 +813,18 @@ PLACE_SDRAM_TEXT Output::SongWrite::~SongWrite() {
 	}
 }
 
+PLACE_SDRAM_TEXT void Output::SongWrite::addArrangementOnlyClip(Song* song, Clip* clip) {
+	int32_t index = (writing_song == song) ? song->arrangementOnlyClips.getNumElements() : 0;
+	if (song->arrangementOnlyClips.insertClipAtIndex(clip, index) == Error::NONE) {
+		clip->indexForSaving = index;
+	}
+}
+
 PLACE_SDRAM_TEXT bool Output::SongWrite::waitForParameterInput(TimelineCounter const* timelineCounter) {
+	if (replaying_) {
+		// A message is replayed to every destination, but one which records handled it as it arrived.
+		return ParamCollection::recordsAutomation(timelineCounter);
+	}
 	if (!writing() || ParamCollection::recordsAutomation(timelineCounter)) {
 		return false;
 	}
@@ -823,9 +834,11 @@ PLACE_SDRAM_TEXT bool Output::SongWrite::waitForParameterInput(TimelineCounter c
 
 PLACE_SDRAM_TEXT void Output::SongWrite::beginInput() {
 	wanted_ = false;
+	handling_input_ = true;
 }
 
 PLACE_SDRAM_TEXT void Output::SongWrite::endInput(const WaitingInput& input) {
+	handling_input_ = false;
 	if (!wanted_ || !writing()) {
 		return;
 	}

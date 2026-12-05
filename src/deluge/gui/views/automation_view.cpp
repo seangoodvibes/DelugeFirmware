@@ -1608,10 +1608,9 @@ bool AutomationView::handleHorizontalEncoderButtonAction(bool on, bool isAudioCl
 			}
 			else {
 				modelStackWithTimelineCounter = currentSong->setupModelStackWithCurrentClip(modelStackMemory);
-				// Pasting creates the parameter it pastes onto; copying creates nothing.
-				modelStackWithParam =
-				    getModelStackWithParamForClip(modelStackWithTimelineCounter, clip, kNoParamID, params::Kind::NONE,
-				                                  Buttons::isShiftButtonPressed());
+				// A paste creates the parameter it pastes onto once it has something to paste
+				// (AutomationEditorLayoutModControllable::pasteAutomation()); copying creates nothing.
+				modelStackWithParam = getModelStackWithParamForClip(modelStackWithTimelineCounter, clip);
 			}
 			int32_t effectiveLength = getEffectiveLength(modelStackWithTimelineCounter);
 
@@ -1972,12 +1971,8 @@ ActionResult AutomationView::handleEditPadAction(ModelStackWithAutoParam* modelS
 	// Enabling triplets can make a held pad's column undefined; its release must still end the press.
 	if (isUIModeWithinRange(allowedModes) && (!velocity || isSquareDefined(x, xScroll, xZoom))) {
 		if (inAutomationEditor()) {
-			// A press outside pad selection writes its pad's region, an edit which stays in the clip, so it creates a
-			// route or MIDI CC the clip lacks. Selecting a pad, or releasing one, creates nothing.
-			if (velocity && !padSelectionOn && modelStackWithParam && !modelStackWithParam->autoParam
-			    && modelStackWithParam->paramCollection) {
-				static_cast<void>(modelStackWithParam->paramCollection->getAutoParamFromId(modelStackWithParam, true));
-			}
+			// A press which writes its pad's region creates a route or MIDI CC the clip lacks, where it writes
+			// (AutomationEditorLayoutModControllable::createParamForWrite()).
 			automationEditorLayoutModControllable.automationEditPadAction(modelStackWithParam, clip, x, y, velocity,
 			                                                              effectiveLength, xScroll, xZoom);
 		}
@@ -2729,13 +2724,14 @@ void AutomationView::modEncoderButtonAction(uint8_t whichModEncoder, bool on) {
 	}
 	else {
 		modelStackWithTimelineCounter = currentSong->setupModelStackWithCurrentClip(modelStackMemory);
-		// Pasting creates the parameter it pastes onto; copying and deleting create nothing.
-		modelStackWithParam = getModelStackWithParamForClip(modelStackWithTimelineCounter, clip, kNoParamID,
-		                                                    params::Kind::NONE, is_paste_action);
+		// A paste creates the parameter it pastes onto once it has something to paste
+		// (AutomationEditorLayoutModControllable::pasteAutomation()); copying and deleting create nothing.
+		modelStackWithParam = getModelStackWithParamForClip(modelStackWithTimelineCounter, clip);
 	}
 
-	// if we don't have a model stack with param or auto param, then no automation to copy / paste or delete, so return
-	if (!modelStackWithParam || !modelStackWithParam->autoParam) {
+	// A parameter the clip lacks has no automation to delete. Copying one still empties the clipboard, and pasting
+	// onto one creates it, or with nothing to paste says so.
+	if (!modelStackWithParam || (!modelStackWithParam->autoParam && is_delete_action)) {
 		return;
 	}
 

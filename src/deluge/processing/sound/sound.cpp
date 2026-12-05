@@ -5252,45 +5252,6 @@ bool Sound::renderingVoicesInStereo(ModelStackWithSoundFlags* modelStack) {
 	return false;
 }
 
-ModelStackWithAutoParam* Sound::getParamFromMIDIKnob(MIDIKnob& knob, ModelStackWithThreeMainThings* modelStack) {
-
-	ParamCollectionSummary* summary;
-	int32_t paramId;
-
-	if (knob.paramDescriptor.isJustAParam()) {
-
-		int32_t p = knob.paramDescriptor.getJustTheParam();
-
-		// Unpatched parameter
-		if (p >= params::UNPATCHED_START) {
-			return ModControllableAudio::getParamFromMIDIKnob(knob, modelStack);
-		}
-
-		// Actual (patched) parameter
-		else {
-			summary = modelStack->paramManager->getPatchedParamSetSummary();
-			paramId = p;
-		}
-	}
-
-	// Patch cable strength
-	else {
-		summary = modelStack->paramManager->getPatchCableSetSummary();
-		paramId = knob.paramDescriptor.data;
-	}
-
-	ModelStackWithParamId* modelStackWithParamId =
-	    modelStack->addParamCollectionAndId(summary->paramCollection, summary, paramId);
-
-	// Step editing sets a region only in the clip the view edits.
-	bool region =
-	    view.modLength != 0 && modelStack->timelineCounterIsSet()
-	    && modelStack->getTimelineCounter() == view.activeModControllableModelStack.getTimelineCounterAllowNull();
-	// Allow patch cable creation. TODO: think this through better...
-	bool allow_creation = !Output::linkedEditCreatesRoute(modelStackWithParamId, region);
-	return summary->paramCollection->getAutoParamFromId(modelStackWithParamId, allow_creation);
-}
-
 const Sound::ActiveVoice& Sound::acquireVoice() noexcept(false) {
 	auto count_toward_voice_limit = [](const ActiveVoice& voice) { return !voice->isCullFading(); };
 

@@ -20,6 +20,7 @@ add_executable(ParameterTests
   mocks/firmware_services.cpp
   mocks/ui_objects.cpp
   mocks/track_link_firmware.cpp
+  mocks/midi_input_services.cpp
   ../../../src/deluge/model/clip/clip_array.cpp
   ../../../src/deluge/model/clip/clip_instance_vector.cpp
   ../../../src/deluge/model/timeline_counter.cpp
@@ -33,6 +34,13 @@ add_executable(ParameterTests
   ../../../src/deluge/model/consequence/consequence_param_change.cpp
   ../../../src/deluge/model/consequence/consequence_clip_length.cpp
   ../../../src/deluge/model/mod_controllable/mod_controllable_audio_presets.cpp
+  ../../../src/deluge/model/mod_controllable/mod_controllable_audio_midi.cpp
+  ../../../src/deluge/playback/parameter_input.cpp
+  ../../../src/deluge/playback/learned_commands.cpp
+  ../../../src/deluge/io/midi/midi_takeover.cpp
+  ../../../src/deluge/io/midi/midi_follow.cpp
+  ../../../src/deluge/io/midi/learned_midi.cpp
+  ../../../src/deluge/io/midi/midi_device.cpp
   ../../../src/deluge/model/scale/musical_key.cpp
   ../../../src/deluge/model/global_effectable/global_effectable_for_song.cpp
   ../../../src/deluge/util/container/array/resizeable_pointer_array.cpp

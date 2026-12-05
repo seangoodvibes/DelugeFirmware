@@ -104,7 +104,8 @@ Action* ActionLogger::getNewAction(ActionType newActionType, ActionAddition addT
 	// Exception for loadPatternUI which does edit note rows on the grid
 	if (!actionAllowedFromUI(getCurrentUI() == getRootUI(), getCurrentUI() == &soundEditor,
 	                         soundEditor.inNoteEditor() || soundEditor.inNoteRowEditor(),
-	                         getCurrentUI() == &loadPatternUI, origin, Output::SongWrite::replaying())) {
+	                         getCurrentUI() == &loadPatternUI, origin,
+	                         Output::SongWrite::replaying() || Output::SongWrite::recordingInput())) {
 		return nullptr;
 	}
 

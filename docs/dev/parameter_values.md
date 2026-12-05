@@ -526,14 +526,38 @@ end.
   `Output::SongWrite::waitForParameterInput()` first, and stops there as if it had used the message: MIDI Follow's
   CC handler and learned knobs' CC and pitch bend handlers. The dispatch (`PlaybackHandler::midiCCReceived()`,
   `pitchBendReceived()`) brackets each message and keeps the raw message if a handler wanted it.
-- An edit recording automation into a clip (`ParamCollection::recordsAutomation()`) doesn't wait: it stays in that
-  clip, which writes each parameter from a copy taken before its first write, and it records at the position it's
-  made. Handled after the write, a recorded sweep would lose its timing.
+- An edit recording automation into a clip (`ParamCollection::recordsAutomation()`) doesn't wait: it records at the
+  position it's made, and handled after the write a recorded sweep would lose its timing. It stays in that clip,
+  which writes each parameter from a copy taken before its first write.
+- Under arrangement recording that edit first clones the clip into the arrangement. A clip added to the
+  arrangement while the song is written goes after the ones already there, and takes the next index
+  (`Output::SongWrite::addArrangementOnlyClip()`, which everything adding one calls): the clip instances already
+  written name clips by index, and one added in front would leave an earlier passage naming the wrong clip.
 - Once the song is written, each message kept goes through the same parameter handlers, in the order received
   (`replayParameterInput()`), so it meets every check an edit makes against the state it then finds: there's no
   imitation of the edit path to diverge from it. Live expression, MIDI thru, notes, MIDI Follow's mute and solo, MIDI
   learn and learned commands are handled as the message arrives and not again.
-- Their undo records are taken under the save screen (`ActionLogger`, `Output::SongWrite::replaying()`).
+- A learned knob edits its output's active clip, and a message which waited finds that clip when it comes back.
+  If another of the output's clips was launched while the song was written, the edit is made in that one, as it
+  would be for a message arriving then.
+- A message learned to several parameters is kept if any of them waited, and goes to all of their handlers again.
+  One which records made its edit as the message arrived, so it's passed over then
+  (`Output::SongWrite::waitForParameterInput()`), rather than moved another step by a relative controller. It's
+  asked whether it records when the message comes back, not whether it did: arming or disarming a clip during the
+  write can make it miss or repeat one edit.
+- Undo records are taken under the save screen for both: the input which waited (`Output::SongWrite::replaying()`)
+  and the edits recorded as their input arrived (`recordingInput()`), which `ActionLogger` otherwise refuses there.
+- `midiCCReceived()`, `pitchBendReceived()` and the dispatch to the parameter handlers are in
+  `playback/parameter_input.cpp`, the lookup of learned commands in `playback/learned_commands.cpp`, and the learned
+  knobs' handlers in `mod_controllable_audio_midi.cpp`, apart from the playback handler and the sound's audio
+  processing, so that the host tests build them and send through them. The parameter tests send through a small
+  output; `tests/unit/instruments` sends through the firmware's synth, kit and audio output, built 32-bit.
+- What a message does as it arrives, apart from editing a parameter, isn't done again when it's handled for an edit
+  which waited: an instrument's own use of a CC, MIDI Follow's pass of it to an instrument, and a Track channel's
+  mute and solo each check `Output::SongWrite::replaying()`. `tests/unit/instruments` has a test for each of the
+  five checks.
+- A kit passes learned pitch bend to each row's drum with the row, as it does a CC, so the drum's parameter is found
+  in the row. Without the row it was looked up among the kit's own parameters, which have no patched set (E411).
 - Up to 1,024 messages are kept, in SDRAM allocated by the first. Past that, later ones are dropped and an error
   shown once the song is written.
 - No other edit reaches a linked baseline while a song is written. One that did would be refused, rather than split
@@ -571,17 +595,21 @@ play and save there alone.
   `Output::getModelStackWithParam()` and `AutomationView::getModelStackWithParamForClip()` create only with
   `allowCreation`, which defaults to false, and `MIDIInstrument::getParamForCC()` takes it. A new caller which doesn't
   ask creates nothing.
-- What creates: a press writing a pad's region in the automation editor, a paste, and an edit without a pad where
-  it isn't linked, which looks up without creating first (`Output::linkedEditCreatesRoute()`): the gold knobs,
-  learned knobs and the automation editor's encoder. Edits of the parameter's value, e.g. linked ones, live input,
-  undo, templates and moving a MIDI CC's automation, create through their own paths.
+- What creates: a press writing a pad's region in the automation editor, or a paste, each creating where it writes
+  (`createParamForWrite()`), so not for a pad past the clip's end or with nothing to paste; and an edit
+  without a pad where it isn't linked, which looks up without creating first
+  (`Output::linkedEditCreatesRoute()`): the gold knobs, learned knobs and the automation editor's encoder. Edits of
+  the parameter's value, e.g. linked ones, live input, undo, templates and moving a MIDI CC's automation, create
+  through their own paths.
 - What doesn't: drawing the automation editor's grid, overview and displays, selecting a pad, releasing one,
   shortcuts, copying, deleting and shifting automation, the knob indicators and the name of a knob's parameter, and
   the MIDI clip's CC searches (`getFirstUnusedCC()`, `doesAutomationExistOnMIDIParam()`, the CC a move takes
   automation from).
 - So display treats a parameter with a collection as there, lane or not: the overview shows a MIDI CC the clip hasn't
   used as available, as it does a route the clip lacks, and the grid and readouts draw it unautomated at the value a
-  turn edits.
+  turn edits. Two selected pads show that value at both ends.
+- Copying a parameter the clip lacks still empties the clipboard and says there's nothing to copy, and pasting
+  with nothing copied says so, without creating it, from both of the editor's copy and paste shortcuts.
 - Tested by `ShowingARouteTheClipLacksLeavesItsSlotFree`; the gold knob's by `AMidiGoldKnobLeavesACcTheClipLacksToTheLinkedEdit`.
 
 ## Validation and costs
@@ -757,8 +785,8 @@ culls. The other metrics help find the cause of one.
 | Worst-case render time (the costliest 100 ms) | −5.0% to +2.2%, −0.5% on average. The heaviest songs −0.2% to +0.2% |
 | Underruns | None on either firmware |
 | Voice culls | 2,575 on `main`, 2,584 on the branch, over every run. Per song they move with timing, e.g. Wake Up 2 172 → 180, SONG1I 9 → 2 |
-| Code and static data in internal RAM | +37,442 bytes, so the internal heap is 37,440 bytes (2.13%) smaller |
-| Code and static data in SDRAM | +71,264 bytes, and the SDRAM heap 73,752 bytes (0.11%) smaller |
+| Code and static data in internal RAM | +38,008 bytes, so the internal heap is 37,952 bytes (2.16%) smaller |
+| Code and static data in SDRAM | +71,424 bytes, and the SDRAM heap 73,880 bytes (0.11%) smaller |
 | Internal heap a song uses | −35.0 to +14.0 KB over the 18 problem songs and the synth preset shared with them |
 | SDRAM heap a song uses | +2.0 to +170.1 KB, mostly 1 KB of baselines per sound, kit row and audio output |
 
@@ -813,18 +841,18 @@ guest's clock from them, so the codec drains as fast as a heavier render lets it
 
 | Memory | Section | `main` | Branch | Change |
 | --- | --- | ---: | ---: | ---: |
-| Internal RAM | text | 617,992 | 653,802 | +35,810 |
+| Internal RAM | text | 617,992 | 654,336 | +36,344 |
 | | rodata | 333,268 | 334,836 | +1,568 |
 | | data | 10,528 | 10,528 | 0 |
-| | bss | 214,664 | 214,728 | +64 |
-| | **total** | 1,176,452 | 1,213,894 | **+37,442** |
-| SDRAM | text | 704,520 | 774,456 | +69,936 |
+| | bss | 214,664 | 214,760 | +96 |
+| | **total** | 1,176,452 | 1,214,460 | **+38,008** |
+| SDRAM | text | 704,520 | 774,616 | +70,096 |
 | | rodata | 144,756 | 145,692 | +936 |
 | | data | 48,436 | 48,484 | +48 |
 | | bss | 164,908 | 165,252 | +344 |
-| | **total** | 1,062,620 | 1,133,884 | **+71,264** |
-| Heap | internal | 1,759,628 | 1,722,188 | −37,440 (−2.13%) |
-| | external | 65,994,260 | 65,920,508 | −73,752 (−0.11%) |
+| | **total** | 1,062,620 | 1,134,044 | **+71,424** |
+| Heap | internal | 1,759,628 | 1,721,676 | −37,952 (−2.16%) |
+| | external | 65,994,260 | 65,920,380 | −73,880 (−0.11%) |
 
 #### Reading the PR's size table
 
@@ -841,9 +869,9 @@ The PR's check prints the same table. Each row:
 
 - **Code is memory.** The firmware runs from RAM: the whole image is copied into internal RAM and SDRAM at boot. Every
   byte the image grows comes out of the heap in the same memory.
-- **Internal:** the image grows 37,442 bytes and the heap shrinks 37,440. The 2 bytes are alignment.
-- **External:** the image grows 71,264 bytes and the heap shrinks 73,752. The C++ unwind tables (`.exceptions`, in
-  SDRAM), which the table doesn't list, grow the other 2,488 bytes.
+- **Internal:** the image grows 38,008 bytes and the heap shrinks 37,952. The 56 bytes are alignment.
+- **External:** the image grows 71,424 bytes and the heap shrinks 73,880. The C++ unwind tables (`.exceptions`, in
+  SDRAM), which the table doesn't list, grow 2,472 bytes, and alignment gives back 16.
 - **What else moves SDRAM rodata.** The image holds its version string, which ends in `-dirty` when the tree has
   uncommitted changes, and one source file's path, from a log call in `time_stretcher.cpp`. So two builds of one
   commit differ by 8 bytes with the first, and by up to a few tens with the length of the folder they were built
@@ -862,28 +890,29 @@ Each symbol's size in both ELFs, grouped by what it belongs to. Totals are the s
 padding between them.
 
 The table is this commit's code. Against the head before the review fixes (`8780f87f5c`: internal +37,173, SDRAM
-+68,196), the review fixes add 365 bytes of internal code and 2,740 of SDRAM code. Under "Automation curves and
-playback", 924 internal bytes: playback's node events writing a curve's value without reading its baseline, node
-storage reserved in one allocation while a file is read, and a clone allocating the ramp steps its automation needs.
-"Parameter collections and patching" keeps 800 internal bytes fewer, as the arranger's deletion of time now runs from
-SDRAM, inlined into the arranger view, as does undoing an insert of time. "Other" holds MIDI CC dispatch split so
-input arriving while a song is written can wait (`PlaybackHandler::offerReceivedCCToParams`). The SDRAM code is
-mostly the cut's rule, the controls' lookups which create nothing and the value they show, the polarity linked edits
-give the routes they create, and giving back node storage a file didn't need. Holding MIDI input while a song is
-written and replaying it after costs less SDRAM code than the queue of held edits it replaced.
++68,196), the review fixes add 900 bytes of internal code and 2,898 of SDRAM code. Under "Automation curves and
+playback", 924 internal bytes: playback's node events writing a curve's value without reading its baseline, node storage
+reserved in one allocation while a file is read, and a clone allocating the ramp steps its automation needs. "Parameter
+collections and patching" keeps 800 internal bytes fewer, as the arranger's deletion of time now runs from SDRAM,
+inlined into the arranger view, as does undoing an insert of time. "Other" holds MIDI CC dispatch split so input
+arriving while a song is written can wait (`PlaybackHandler::offerReceivedCCToParams`), which since moving to
+`playback/parameter_input.cpp` for the host tests LTO inlines more into, 392 bytes: it runs as a message arrives, not in
+render. The SDRAM code is mostly the cut's rule, the controls' lookups which create nothing and the value they show, the
+polarity linked edits give the routes they create, and giving back node storage a file didn't need. Holding MIDI input
+while a song is written and replaying it after costs less SDRAM code than the queue of held edits it replaced.
 
 | Part of the change | Internal RAM | SDRAM | Where it grew |
 | --- | ---: | ---: | --- |
 | Automation curves and playback | +14,350 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
 | Parameter collections and patching | +12,521 | +2,082 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation. Deleting arranger time runs from SDRAM |
-| Sounds, clips and songs | +6,680 | +1,418 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode |
+| Sounds, clips and songs | +6,719 | +1,418 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode |
 | Preset baselines and file formats | +1,612 | +27,696 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
-| Undo records | −1,056 | +7,606 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
-| Track Link | +298 | +15,326 | Linked edits, their undo records and reservations, and MIDI input held while a song is written |
+| Undo records | −1,032 | +7,606 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
+| Track Link | +298 | +15,388 | Linked edits, their undo records and reservations, and MIDI input held while a song is written |
 | Reset Param Values | +316 | +4,602 | The reset, its records and its menu |
-| Controls, menus and views | +258 | +4,510 | Menus and views reading and writing the layer a control edits, and showing the value it edits; the arranger's deletion of time, inlined into its encoder |
-| Other | +2,559 | +758 | Switch tables and static initialisers; MIDI CC dispatch to parameters |
-| **Total** | **+37,538** | **+70,936** | |
+| Controls, menus and views | +258 | +4,598 | Menus and views reading and writing the layer a control edits, and showing the value it edits; the arranger's deletion of time, inlined into its encoder |
+| Other | +3,031 | +766 | Switch tables and static initialisers; MIDI CC dispatch to parameters, which LTO inlines more of from its own file |
+| **Total** | **+38,073** | **+71,094** | |
 
 ### Memory
 
@@ -1552,7 +1581,6 @@ value to the end of the region instead of ramping on to the value the curve had 
   value with the clipboard's doubled cable value.
 - A paste deletes the nodes in the region before inserting the copied ones, so one without memory for them leaves the
   region empty.
-- An empty paste clears the redo history, as it creates its action before finding nothing to paste.
 
 #### MIDI ramps stopping one CC value short
 

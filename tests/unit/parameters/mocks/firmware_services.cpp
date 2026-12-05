@@ -192,9 +192,6 @@ int32_t PlaybackHandler::getNumSwungTicksInSinceLastActionedSwungTick(uint32_t* 
 bool Session::willClipContinuePlayingAtEnd(ModelStackWithTimelineCounter const* /*modelStack*/) {
 	unexpectedService();
 }
-// MIDI follow holds no notes, so a clip being freed has nothing to forget.
-void MidiFollow::removeClip(Clip* /*clip*/) {
-}
 void SampleRecorder::abort() {
 	unexpectedService();
 }

@@ -40,16 +40,6 @@ NoteRow* NoteRowVector::getElement(int32_t /*index*/) {
 	unexpectedCall();
 }
 
-// The playback handler replays MIDI input which waited for a song's write through its parameter handlers. A test
-// sets the handler its input goes to.
-void (*parameter_test::replay_parameter_input)(const Output::SongWrite::WaitingInput& input) = nullptr;
-void replayParameterInput(const Output::SongWrite::WaitingInput& input) {
-	if (parameter_test::replay_parameter_input == nullptr) {
-		unexpectedCall();
-	}
-	parameter_test::replay_parameter_input(input);
-}
-
 // The action logger copies these two when it starts an action, so they have the values the firmware's constructor
 // gives them.
 Song::Song() {
@@ -93,14 +83,6 @@ ModControllableAudio::~ModControllableAudio() {
 	freePresets();
 }
 void ModControllableAudio::cloneFrom(ModControllableAudio* /*other*/) {
-	unexpectedCall();
-}
-ModelStackWithAutoParam* ModControllableAudio::getParamFromMIDIKnob(MIDIKnob& /*knob*/,
-                                                                    ModelStackWithThreeMainThings* /*modelStack*/) {
-	unexpectedCall();
-}
-bool ModControllableAudio::learnKnob(MIDICable* /*cable*/, ParamDescriptor /*paramDescriptor*/, uint8_t /*whichKnob*/,
-                                     uint8_t /*modKnobMode*/, uint8_t /*midiChannel*/, Song* /*song*/) {
 	unexpectedCall();
 }
 Error ModControllableAudio::readTagFromFile(Deserializer& /*reader*/, char const* /*tagName*/,

@@ -98,10 +98,10 @@ PatchCableAcceptance Sound::maySourcePatchToParam(PatchSource /*unused*/, uint8_
                                                   ParamManager* /*unused*/) {
 	return PatchCableAcceptance::ALLOWED;
 }
+// Rendering isn't run, so a playing clip's sound has no voices to move to a changed value.
 void Sound::notifyValueChangeViaLPF(int32_t /*unused*/, bool /*unused*/,
                                     ModelStackWithThreeMainThings const* /*unused*/, int32_t /*unused*/,
                                     int32_t /*unused*/, bool /*unused*/) {
-	unexpectedService();
 }
 namespace parameter_test {
 int32_t patching_recalculations = 0;
@@ -133,7 +133,4 @@ bool Song::isOutputActiveInArrangement(Output* /*unused*/) {
 void Song::updateBPMFromAutomation(bool /*unused*/) {
 	unexpectedService();
 }
-// Only used by the zero-initialized static MidiEngine adapter.
-// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-LearnedMIDI::LearnedMIDI() = default;
 // NOLINTEND(readability-convert-member-functions-to-static)

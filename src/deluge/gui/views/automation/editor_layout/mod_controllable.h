@@ -106,6 +106,7 @@ private:
 	void updateAutomationModPosition(ModelStackWithAutoParam* modelStack, uint32_t squareStart,
 	                                 bool updateDisplay = true, bool updateIndicatorLevels = true);
 
+	static bool createParamForWrite(ModelStackWithAutoParam* modelStack);
 	void handleAutomationSinglePadPress(ModelStackWithAutoParam* modelStackWithParam, Clip* clip, int32_t xDisplay,
 	                                    int32_t yDisplay, int32_t effectiveLength, int32_t xScroll, int32_t xZoom);
 	void handleAutomationParameterChange(ModelStackWithAutoParam* modelStackWithParam, Clip* clip,

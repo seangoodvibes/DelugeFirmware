@@ -41,6 +41,7 @@ namespace deluge::gui {
 TYPED_PLACEHOLDER(arrangerView, "_ZTIN6deluge3gui12ArrangerViewE");
 TYPED_PLACEHOLDER(automationView, "_ZTIN6deluge3gui14AutomationViewE");
 TYPED_PLACEHOLDER(instrumentClipView, "_ZTIN6deluge3gui18InstrumentClipViewE");
+TYPED_PLACEHOLDER(performanceView, "_ZTIN6deluge3gui15PerformanceViewE");
 TYPED_PLACEHOLDER(sessionView, "_ZTIN6deluge3gui11SessionViewE");
 TYPED_PLACEHOLDER(soundEditor, "_ZTIN6deluge3gui11SoundEditorE");
 // No code the tests build checks these classes' types, so they have no typeinfo to name.
@@ -50,8 +51,7 @@ alignas(std::max_align_t) unsigned char loadPatternUI[1];
 alignas(std::max_align_t) unsigned char saveSongUI[1];
 } // namespace deluge::gui
 TYPED_PLACEHOLDER(session, "_ZTI7Session");
-// Not polymorphic, so it has no vptr to check.
-alignas(std::max_align_t) unsigned char midiFollow[1];
+TYPED_PLACEHOLDER(arrangement, "_ZTI11Arrangement");
 #else
 namespace deluge::gui {
 alignas(std::max_align_t) unsigned char arrangerView[1];
@@ -60,11 +60,12 @@ alignas(std::max_align_t) unsigned char automationView[1];
 alignas(std::max_align_t) unsigned char instrumentClipView[1];
 alignas(std::max_align_t) unsigned char keyboardScreen[1];
 alignas(std::max_align_t) unsigned char loadPatternUI[1];
+alignas(std::max_align_t) unsigned char performanceView[1];
 alignas(std::max_align_t) unsigned char saveSongUI[1];
 alignas(std::max_align_t) unsigned char sessionView[1];
 alignas(std::max_align_t) unsigned char soundEditor[1];
 } // namespace deluge::gui
-alignas(std::max_align_t) unsigned char midiFollow[1];
 alignas(std::max_align_t) unsigned char session[1];
+alignas(std::max_align_t) unsigned char arrangement[1];
 #endif
 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,cppcoreguidelines-avoid-non-const-global-variables,readability-identifier-naming)
