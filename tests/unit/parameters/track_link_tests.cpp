@@ -1,14 +1,18 @@
 #include "CppUTest/TestHarness.h"
+#include "firmware_host.h"
 #include "io/midi/midi_device.h"
 #include "memory/general_memory_allocator.h"
 #include "mocks/attribute_io.h"
 #include "mocks/memory.h"
-#include "mocks/sound_services.h"
 #include "model/action/action.h"
 #include "model/action/action_logger.h"
+#include "model/clip/audio_clip.h"
 #include "model/clip/clip.h"
+#include "model/clip/instrument_clip.h"
 #include "model/consequence/consequence.h"
 #include "model/consequence/consequence_param_change.h"
+#include "model/instrument/cv_instrument.h"
+#include "model/instrument/midi_instrument.h"
 #include "model/mod_controllable/mod_controllable_audio.h"
 #include "model/model_stack.h"
 #include "model/output.h"
@@ -21,6 +25,9 @@
 #include "modulation/params/param_manager.h"
 #include "modulation/patch/patch_cable_set.h"
 #include "playback/playback_handler.h"
+#include "processing/audio_output.h"
+#include "processing/sound/sound_drum.h"
+#include "processing/sound/sound_instrument.h"
 #include "processing/sound/sound_template.h"
 #include "storage/flash_storage.h"
 #include "storage/preset_save_values.h"
@@ -31,9 +38,12 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -46,139 +56,104 @@ namespace {
 	std::abort();
 }
 
-// The sound which owns a synth's shared baselines.
-class LinkedSound final : public ModControllableAudio {
-public:
-	ModFXType getModFXType() override { return ModFXType::NONE; }
-	// Counts the managers bound, so a test can tell whether an edit bound ones which were bound already.
-	bool bindPresetValues(ParamManager* manager) override {
-		++binds;
-		return ModControllableAudio::bindPresetValues(manager);
-	}
-	int32_t binds = 0;
-};
+// An object in the firmware's memory, as the firmware creates its songs, clips and instruments.
+template <typename T, typename... Args>
+T& create(Args&&... args) {
+	void* memory = GeneralMemoryAllocator::get().allocMaxSpeed(sizeof(T));
+	CHECK(memory != nullptr);
+	return *new (memory) T(std::forward<Args>(args)...);
+}
 
-// A MIDI output's owner, holding a shared baseline for each CC as a MIDI instrument does.
-class LinkedMidiOwner final : public ModControllable {
-public:
-	std::array<int32_t, 128> baselines{};
-	int32_t* getPresetValueStorage(Kind kind, int32_t id) override {
-		return kind == Kind::MIDI && id >= 0 && std::cmp_less(id, baselines.size())
-		           ? &std::span(baselines).subspan(id).front()
-		           : nullptr;
-	}
-};
+// Makes clip its output's active one, as launching it does, or leaves the output with none.
+void makeActive(Song& song, Output& output, Clip* clip) {
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	ModelStack* stack = setupModelStackWithSong(memory.data(), &song);
+	output.setActiveClip(clip != nullptr ? stack->addTimelineCounter(clip) : nullptr, PgmChangeSend::NEVER);
+}
 
-// A synth output whose sound is the owner, so its clips' parameters share that sound's baselines.
-class LinkedOutput final : public Output {
+// The current song, made and destroyed as the firmware makes and replaces one, with the instruments and clips the
+// firmware makes for them (StorageManager::createNewInstrument(), InstrumentClip::setInstrument()). Its undo history
+// goes before it, as the firmware's does, and the song destroys its clips and instruments.
+class FirmwareSong {
 public:
-	explicit LinkedOutput(ModControllable* owner) : Output(OutputType::SYNTH), owner_(owner) {}
-	ModControllable* toModControllable() override { return owner_; }
-	// As launching a clip does, without playback.
-	void makeActive(Clip* clip) { activeClip = clip; }
-	bool matchesPreset(OutputType /*otherType*/, int32_t /*channel*/, int32_t /*channelSuffix*/,
-	                   char const* /*otherName*/, char const* /*dirPath*/) override {
-		unexpected("matchesPreset");
-	}
-	void renderOutput(ModelStack* /*modelStack*/, std::span<StereoSample> /*outputBuffer*/, int32_t* /*reverbBuffer*/,
-	                  int32_t /*reverbAmountAdjust*/, int32_t /*sideChainHitPending*/,
-	                  bool /*shouldLimitDelayFeedback*/, bool /*isClipActive*/) override {
-		unexpected("renderOutput");
-	}
-	char const* getXMLTag() override { return "sound"; }
-	ModelStackWithAutoParam* getModelStackWithParam(ModelStackWithTimelineCounter* /*modelStack*/, Clip* /*clip*/,
-	                                                int32_t /*paramID*/, Kind /*paramKind*/, bool /*affectEntire*/,
-	                                                bool /*useMenuStack*/, bool /*allowCreation*/) override {
-		unexpected("getModelStackWithParam");
-	}
-	Clip* createNewClipForArrangementRecording(ModelStack* /*modelStack*/) override {
-		unexpected("createNewClipForArrangementRecording");
-	}
-	// A learned CC or pitch bend goes to the output's sound, as a synth's output sends it
-	// (SoundInstrument::offerReceivedCCToLearnedParams() and offerReceivedPitchBendToLearnedParams()), once a test
-	// has given the output's sound learned knobs.
-	void offerReceivedCCToLearnedParams(MIDICable& cable, uint8_t channel, uint8_t ccNumber, uint8_t value,
-	                                    ModelStackWithTimelineCounter* modelStack) override {
-		if (learned_knobs_ != nullptr) {
-			learned_knobs_->offerReceivedCCToLearnedParamsForClip(cable, channel, ccNumber, value, modelStack);
+	Song& song = create<Song>();
+
+	FirmwareSong() { currentSong = &song; }
+	FirmwareSong(const FirmwareSong&) = delete;
+	FirmwareSong& operator=(const FirmwareSong&) = delete;
+	FirmwareSong(FirmwareSong&&) = delete;
+	FirmwareSong& operator=(FirmwareSong&&) = delete;
+	~FirmwareSong() {
+		actionLogger.deleteAllLogs();
+		// The song deletes the clips it holds.
+		for (Clip* clip : loose_) {
+			if (song.sessionClips.getIndexForClip(clip) < 0 && song.arrangementOnlyClips.getIndexForClip(clip) < 0) {
+				clip->~Clip();
+				delugeDealloc(clip);
+			}
 		}
+		song.~Song();
+		delugeDealloc(&song);
+		currentSong = nullptr;
 	}
-	bool offerReceivedPitchBendToLearnedParams(MIDICable& cable, uint8_t channel, uint8_t data1, uint8_t data2,
-	                                           ModelStackWithTimelineCounter* modelStack) override {
-		return learned_knobs_ != nullptr
-		       && learned_knobs_->offerReceivedPitchBendToLearnedParams(cable, channel, data1, data2, modelStack);
+
+	// A new synth, as a new song's first clip gets (Song::ensureAtLeastOneSessionClip()), with no routes, and with the
+	// parameters its first clip takes.
+	SoundInstrument& addSynth() {
+		auto params = std::make_unique<ParamManagerForTimeline>();
+		auto& synth =
+		    *static_cast<SoundInstrument*>(StorageManager::createNewInstrument(OutputType::SYNTH, params.get()));
+		synth.setupAsBlankSynth(params.get());
+		// No routes, as a preset saved without any has: the tests add the ones they need. Cleared as a new DX synth's
+		// are, before any clip takes the parameters (Sound::setupAsBlankSynth()).
+		params->getPatchCableSet()->numPatchCables = 0;
+		song.addOutput(&synth);
+		new_params_.emplace_back(&synth, std::move(params));
+		return synth;
 	}
-	void setLearnedKnobs(ModControllableAudio* sound) { learned_knobs_ = sound; }
+	// A new MIDI instrument, with the parameters its first clip takes.
+	MIDIInstrument& addMidi() {
+		auto params = std::make_unique<ParamManagerForTimeline>();
+		auto& midi =
+		    *static_cast<MIDIInstrument*>(StorageManager::createNewInstrument(OutputType::MIDI_OUT, params.get()));
+		song.addOutput(&midi);
+		new_params_.emplace_back(&midi, std::move(params));
+		return midi;
+	}
+	// A clip of the instrument in the song's session, of a 32-tick loop. The instrument's first clip takes the
+	// parameters made with it; another's come from the song's backups or another of its clips
+	// (Clip::solicitParamManager()).
+	InstrumentClip& addClip(Instrument& instrument) {
+		auto& clip = create<InstrumentClip>(&song);
+		clip.loopLength = 32;
+		CHECK(song.sessionClips.insertClipAtIndex(&clip, song.sessionClips.getNumElements()) == Error::NONE);
+		ParamManagerForTimeline* made = nullptr;
+		for (auto& [owner, params] : new_params_) {
+			if (owner == &instrument && params->containsAnyMainParamCollections()) {
+				made = params.get();
+			}
+		}
+		CHECK(clip.setInstrument(&instrument, &song, made) == Error::NONE);
+		return clip;
+	}
+	// A clip of no instrument, for a test to set up by hand. The song deletes it if the test puts it in the song.
+	template <typename ClipType = InstrumentClip>
+	ClipType& addLooseClip() {
+		ClipType* clip = nullptr;
+		if constexpr (std::is_same_v<ClipType, InstrumentClip>) {
+			clip = &create<InstrumentClip>(&song);
+		}
+		else {
+			clip = &create<ClipType>();
+		}
+		clip->loopLength = 32;
+		loose_.push_back(clip);
+		return *clip;
+	}
 
 private:
-	ModControllable* owner_;
-	ModControllableAudio* learned_knobs_ = nullptr;
-};
-
-// A clip of the output. Track Link reads only its output and parameters. It isn't an instrument clip, as the tests
-// don't model note rows.
-class LinkedClip final : public Clip {
-public:
-	explicit LinkedClip(Output* clip_output) : Clip(ClipType::AUDIO) {
-		output = clip_output;
-		// Clip leaves its length to whatever creates it. The tests read curves over 32 ticks.
-		loopLength = 32;
-	}
-	Error clone(ModelStackWithTimelineCounter* /*modelStack*/, bool /*shouldFlattenReversing*/) const override {
-		unexpected("clone");
-	}
-	// Recording live asks where playback will cut the clip. The tests have no playback mode to ask, and nothing cuts
-	// this clip.
-	[[nodiscard]] int32_t getPosAtWhichPlaybackWillCut(ModelStackWithTimelineCounter const* /*stack*/) const override {
-		return 2147483647;
-	}
-	void expectNoFurtherTicks(Song* /*song*/, bool /*actuallySoundChange*/) override {
-		unexpected("expectNoFurtherTicks");
-	}
-	void resumePlayback(ModelStackWithTimelineCounter* /*modelStack*/, bool /*mayMakeSound*/) override {
-		unexpected("resumePlayback");
-	}
-	void detachFromOutput(ModelStackWithTimelineCounter* /*modelStack*/, bool /*shouldRememberDrumName*/,
-	                      bool /*shouldDeleteEmptyNoteRowsAtEndOfList*/, bool /*shouldRetainLinksToSounds*/,
-	                      bool /*keepNoteRowsWithMIDIInput*/, bool /*shouldGrabMidiCommands*/,
-	                      bool /*shouldBackUpExpressionParamsToo*/) override {
-		unexpected("detachFromOutput");
-	}
-	Error claimOutput(ModelStackWithTimelineCounter* /*modelStack*/) override { unexpected("claimOutput"); }
-	void finishLinearRecording(ModelStackWithTimelineCounter* /*modelStack*/, Clip* /*nextPendingLoop*/,
-	                           int32_t /*buttonLatencyForTempolessRecord*/) override {
-		unexpected("finishLinearRecording");
-	}
-	Error beginLinearRecording(ModelStackWithTimelineCounter* /*modelStack*/, int32_t /*buttonPressLatency*/) override {
-		unexpected("beginLinearRecording");
-	}
-	Clip* cloneAsNewOverdub(ModelStackWithTimelineCounter* /*modelStack*/, OverDubType /*newOverdubNature*/) override {
-		unexpected("cloneAsNewOverdub");
-	}
-	bool getCurrentlyRecordingLinearly() override { return false; }
-	bool currentlyScrollableAndZoomable() override { unexpected("currentlyScrollableAndZoomable"); }
-	char const* getXMLTag() override { return "audioClip"; }
-	Error readFromFile(Deserializer& /*reader*/, Song* /*song*/) override { unexpected("readFromFile"); }
-	bool isAbandonedOverdub() override { return false; }
-	void quantizeLengthForArrangementRecording(ModelStackWithTimelineCounter* /*modelStack*/, int32_t /*lengthSoFar*/,
-	                                           uint32_t /*timeRemainder*/, int32_t /*suggestedLength*/,
-	                                           int32_t /*alternativeLongerLength*/) override {
-		unexpected("quantizeLengthForArrangementRecording");
-	}
-	void abortRecording() override { unexpected("abortRecording"); }
-	bool shiftHorizontally(ModelStackWithTimelineCounter* /*modelStack*/, int32_t /*amount*/, bool /*shiftAutomation*/,
-	                       bool /*shiftSequenceAndMPE*/) override {
-		unexpected("shiftHorizontally");
-	}
-	bool isEmpty(bool /*displayPopup*/) override { unexpected("isEmpty"); }
-	// The production signature takes arrays.
-	// NOLINTBEGIN(cppcoreguidelines-avoid-c-arrays)
-	bool renderSidebar(uint32_t /*whichRows*/, RGB /*image*/[][kDisplayWidth + kSideBarWidth],
-	                   uint8_t /*occupancyMask*/[][kDisplayWidth + kSideBarWidth]) override {
-		unexpected("renderSidebar");
-	}
-	// NOLINTEND(cppcoreguidelines-avoid-c-arrays)
-	bool cloneOutput(ModelStackWithTimelineCounter* /*modelStack*/) override { unexpected("cloneOutput"); }
+	std::vector<std::pair<Instrument*, std::unique_ptr<ParamManagerForTimeline>>> new_params_;
+	std::vector<Clip*> loose_;
 };
 
 // The production JSON writer, discarding what it writes, for a preset write's record of what it saved.
@@ -211,45 +186,33 @@ constexpr int32_t kStrength = 1 << 28;
 
 // The current song, whose three clips play one synth with Track Link on. Linked edits record into the action
 // logger, which undoes and redoes them.
-class LinkedWorld {
+class LinkedWorld : public FirmwareSong {
 public:
-	Song song;
-	LinkedSound sound;
-	LinkedOutput output{&sound};
-	LinkedClip a{&output};
-	LinkedClip b{&output};
-	LinkedClip c{&output};
+	// The synth is its clips' output and the sound owning their shared baselines.
+	SoundInstrument& output = addSynth();
+	Sound& sound = output;
+	InstrumentClip& a = addClip(output);
+	InstrumentClip& b = addClip(output);
+	InstrumentClip& c = addClip(output);
 
-	LinkedWorld() {
-		output.trackLink = true;
-		int32_t index = 0;
-		for (LinkedClip* clip : clips()) {
-			CHECK(clip->paramManager.setupWithPatching() == Error::NONE);
-			sound.bindPresetValues(&clip->paramManager);
-			CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
-		}
-		currentSong = &song;
-	}
-	LinkedWorld(const LinkedWorld&) = delete;
-	LinkedWorld& operator=(const LinkedWorld&) = delete;
-	LinkedWorld(LinkedWorld&&) = delete;
-	LinkedWorld& operator=(LinkedWorld&&) = delete;
-	~LinkedWorld() {
-		forgetUndo();
-		currentSong = nullptr;
-		for (int32_t i = 0; i < song.backedUpParamManagers.getNumElements(); ++i) {
-			static_cast<BackedUpParamManager*>(song.backedUpParamManagers.getElementAddress(i))
-			    ->~BackedUpParamManager();
-		}
-	}
+	LinkedWorld() { output.trackLink = true; }
 
-	std::array<LinkedClip*, 3> clips() { return {&a, &b, &c}; }
+	void makeActive(Clip* clip) { ::makeActive(song, output, clip); }
+	// Whether the sound has recalculated its patching to the route's destination, which marks the destination's
+	// sources changed, so the next render, and a held note, hear the route (Sound::recalculatePatchingToParam()).
+	bool patchingRecalculated(int32_t id) const {
+		PatchSource source = PatchSource::NOT_AVAILABLE;
+		ParamDescriptor destination;
+		PatchCableSet::dissectParamId(id, &destination, &source);
+		return (sound.sourcesChanged & (1U << util::to_underlying(source))) != 0;
+	}
+	std::array<InstrumentClip*, 3> clips() { return {&a, &b, &c}; }
 
 	// A backed-up manager of the sound, as a removed kit row or instrument keeps.
 	ParamManager& addBackup() {
 		int32_t i = song.backedUpParamManagers.getNumElements();
 		CHECK(song.backedUpParamManagers.insertAtIndex(i) == Error::NONE);
-		// The song's array holds the element, which the world's destructor destroys.
+		// The song's array holds the element, which the song destroys with it.
 		// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
 		auto* backup = new (song.backedUpParamManagers.getElementAddress(i))
 		    BackedUpParamManager{.modControllable = &sound, .clip = nullptr, .paramManager{}};
@@ -273,12 +236,12 @@ public:
 	static Polarity polarity(ParamManager& manager, int32_t id) { return cable(manager, id).polarity; }
 	static void setPolarity(ParamManager& manager, int32_t id, Polarity value) { cable(manager, id).polarity = value; }
 
-	ModelStackWithParamId* stack(std::array<char, MODEL_STACK_MAX_SIZE>& memory, LinkedClip& clip, int32_t id) {
+	ModelStackWithParamId* stack(std::array<char, MODEL_STACK_MAX_SIZE>& memory, InstrumentClip& clip, int32_t id) {
 		return setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &song, &sound, &clip, &clip.paramManager)
 		    ->addParamCollectionAndId(&cables(clip.paramManager), clip.paramManager.getPatchCableSetSummary(), id);
 	}
 	// A route a clip's own edit creates, with that clip's strength.
-	void addRoute(LinkedClip& clip, int32_t id, int32_t value) {
+	void addRoute(InstrumentClip& clip, int32_t id, int32_t value) {
 		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 		CHECK(cables(clip.paramManager).getAutoParamFromId(stack(memory, clip, id), true)->autoParam != nullptr);
 		cables(clip.paramManager).getClipValueStorage(id)->setValue(value);
@@ -294,13 +257,13 @@ public:
 		}
 		return ids;
 	}
-	void deleteRoute(LinkedClip& clip, int32_t id) {
+	void deleteRoute(InstrumentClip& clip, int32_t id) {
 		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 		cables(clip.paramManager).deleteRoute(stack(memory, clip, id), id);
 		CHECK_FALSE(hasRoute(clip.paramManager, id));
 	}
 	// Uses every patch cable slot of a clip, with routes other than kRoute.
-	void fill(LinkedClip& clip) {
+	void fill(InstrumentClip& clip) {
 		for (int32_t p = params::LOCAL_OSC_A_VOLUME;
 		     static_cast<int32_t>(cables(clip.paramManager).numPatchCables) < kMaxNumPatchCables; ++p) {
 			for (int32_t s = 0; s < kNumPatchSources
@@ -348,7 +311,7 @@ TEST(TrackLinkTests, LinkedEditCreatesTheRouteInEveryClip) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		CHECK(LinkedWorld::hasRoute(clip->paramManager, kRoute));
 		CHECK_EQUAL(kStrength, LinkedWorld::cables(clip->paramManager).getClipValueStorage(kRoute)->getValue());
 	}
@@ -373,7 +336,8 @@ TEST(TrackLinkTests, AnOwnerWithoutKnobParametersLeavesNoCollection) {
 	LinkedWorld world;
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	ModelStackWithParamId* previous = world.stack(memory, world.a, kRoute);
-	ModelStackWithAutoParam* lookup = world.sound.getParamFromModEncoder(0, previous, true);
+	CVInstrument cv;
+	ModelStackWithAutoParam* lookup = cv.getParamFromModEncoder(0, previous, true);
 	CHECK(lookup->paramCollection == nullptr);
 	CHECK(lookup->autoParam == nullptr);
 	CHECK_EQUAL(0, lookup->paramId);
@@ -419,7 +383,7 @@ TEST(TrackLinkTests, UndoingLinkedEditsLeavesNoRoutesInBackups) {
 	LinkedWorld::undo();
 	CHECK_EQUAL(0, world.linkedValue(kRoute));
 	CHECK_FALSE(LinkedWorld::hasRoute(backup, kRoute));
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		CHECK_FALSE(LinkedWorld::hasRoute(clip->paramManager, kRoute));
 	}
 	LinkedWorld::redo();
@@ -448,7 +412,7 @@ TEST(TrackLinkTests, EachUndoAndRedoRestoresThePolaritiesItsDeletionLeft) {
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 	Polarity other = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR ? Polarity::UNIPOLAR
 	                                                                                                : Polarity::BIPOLAR;
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		LinkedWorld::setPolarity(clip->paramManager, kRoute, other);
 	}
 	LinkedWorld::setPolarity(backup, kRoute, other);
@@ -457,20 +421,20 @@ TEST(TrackLinkTests, EachUndoAndRedoRestoresThePolaritiesItsDeletionLeft) {
 	LinkedWorld::undo();
 	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
 	LinkedWorld::redo();
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		CHECK(other == LinkedWorld::polarity(clip->paramManager, kRoute));
 	}
 	CHECK(other == LinkedWorld::polarity(backup, kRoute));
 
 	// Back at the default, the next cycle doesn't bring back the earlier polarity.
 	Polarity standard = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2);
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		LinkedWorld::setPolarity(clip->paramManager, kRoute, standard);
 	}
 	LinkedWorld::setPolarity(backup, kRoute, standard);
 	LinkedWorld::undo();
 	LinkedWorld::redo();
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		CHECK(standard == LinkedWorld::polarity(clip->paramManager, kRoute));
 	}
 	CHECK(standard == LinkedWorld::polarity(backup, kRoute));
@@ -622,22 +586,22 @@ TEST(TrackLinkTests, UndoingAStrengthChangeThroughZeroRestoresPolarities) {
 // does, so a held note hears it.
 TEST(TrackLinkTests, RestoringARouteAtAnUnchangedStrengthUpdatesTheActiveClip) {
 	LinkedWorld world;
-	world.output.makeActive(&world.a);
+	world.makeActive(&world.a);
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 	world.deleteRoute(world.a, kRoute);
 	LinkedWorld::forgetUndo();
 
-	int32_t before = parameter_test::patching_recalculations;
+	world.sound.sourcesChanged = 0;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 	CHECK(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
-	CHECK(parameter_test::patching_recalculations > before);
+	CHECK(world.patchingRecalculated(kRoute));
 	LinkedWorld::undo();
 	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
-	before = parameter_test::patching_recalculations;
+	world.sound.sourcesChanged = 0;
 	LinkedWorld::redo();
 	CHECK(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
-	CHECK(parameter_test::patching_recalculations > before);
-	world.output.makeActive(nullptr);
+	CHECK(world.patchingRecalculated(kRoute));
+	world.makeActive(nullptr);
 }
 
 // A preset which saves a route at zero and adds a replacement needs no extra slot in a full clip.
@@ -684,7 +648,7 @@ TEST(TrackLinkTests, RedoAfterAnUndoWithoutMemoryForASnapshotRestoresTheRoute) {
 
 	LinkedWorld::redo();
 	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		CHECK(LinkedWorld::hasRoute(clip->paramManager, kRoute));
 	}
 }
@@ -692,7 +656,7 @@ TEST(TrackLinkTests, RedoAfterAnUndoWithoutMemoryForASnapshotRestoresTheRoute) {
 // Undo which gives a route back its polarity, with its strength unchanged, updates the active clip's sound.
 TEST(TrackLinkTests, RestoringAPolarityUpdatesTheActiveClip) {
 	LinkedWorld world;
-	world.output.makeActive(&world.a);
+	world.makeActive(&world.a);
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 	Polarity other = PatchCable::getDefaultPolarity(PatchSource::LFO_GLOBAL_2) == Polarity::BIPOLAR ? Polarity::UNIPOLAR
 	                                                                                                : Polarity::BIPOLAR;
@@ -701,26 +665,22 @@ TEST(TrackLinkTests, RestoringAPolarityUpdatesTheActiveClip) {
 	CHECK(world.setLinked(kRoute, 0) == Error::NONE);
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 
-	int32_t before = parameter_test::patching_recalculations;
+	world.sound.sourcesChanged = 0;
 	LinkedWorld::undo();
 	CHECK(other == LinkedWorld::polarity(world.a.paramManager, kRoute));
-	CHECK(parameter_test::patching_recalculations > before);
-	world.output.makeActive(nullptr);
+	CHECK(world.patchingRecalculated(kRoute));
+	world.makeActive(nullptr);
 }
 
 // A MIDI preset save allocates the CCs other clips lack before changing any baseline, so running out of memory
 // leaves every baseline as it was.
 TEST(TrackLinkTests, AMidiPresetSaveWithoutMemoryChangesNoBaseline) {
-	Song song;
-	LinkedMidiOwner owner;
-	LinkedOutput output(&owner);
-	LinkedClip a(&output);
-	LinkedClip b(&output);
-	int32_t index = 0;
-	for (LinkedClip* clip : {&a, &b}) {
-		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
-		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
-	}
+	FirmwareSong firmware;
+	Song& song = firmware.song;
+	MIDIInstrument& owner = firmware.addMidi();
+	MIDIInstrument& output = owner;
+	InstrumentClip& a = firmware.addClip(output);
+	InstrumentClip& b = firmware.addClip(output);
 	auto& saved_ccs = a.paramManager.getMIDIParamCollection()->params;
 	CHECK(saved_ccs.getOrCreateParamFromCC(1) != nullptr);
 	CHECK(saved_ccs.getOrCreateParamFromCC(2) != nullptr);
@@ -728,7 +688,6 @@ TEST(TrackLinkTests, AMidiPresetSaveWithoutMemoryChangesNoBaseline) {
 	for (int32_t cc : {1, 10, 11, 12, 13, 14, 15, 16}) {
 		CHECK(b.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(cc) != nullptr);
 	}
-	currentSong = &song;
 
 	// CC 1 changes baseline. CC 2 keeps its baseline, but clip b lacks it.
 	PresetSaveValues saved;
@@ -736,14 +695,12 @@ TEST(TrackLinkTests, AMidiPresetSaveWithoutMemoryChangesNoBaseline) {
 	PresetSaveValues::record(a.paramManager.getMIDIParamCollection(), 2, 0);
 	parameter_test::failAllocationsAfter(0, 2);
 	CHECK(output.captureSavedPreset(&song, &a, saved) == Error::INSUFFICIENT_RAM);
-	CHECK_EQUAL(0, owner.baselines.at(1));
+	CHECK_EQUAL(0, owner.getPresetMidiValue(1));
 	CHECK(b.paramManager.getMIDIParamCollection()->params.getParamFromCC(2) == nullptr);
 
 	CHECK(output.captureSavedPreset(&song, &a, saved) == Error::NONE);
-	CHECK_EQUAL(5, owner.baselines.at(1));
+	CHECK_EQUAL(5, owner.getPresetMidiValue(1));
 	CHECK(b.paramManager.getMIDIParamCollection()->params.getParamFromCC(2) != nullptr);
-	actionLogger.deleteAllLogs();
-	currentSong = nullptr;
 }
 // Undoing an action which cleared routes and added others in a full clip frees the added routes' slots before
 // restoring the cleared ones, so neither undo nor redo runs out of room.
@@ -819,10 +776,11 @@ TEST(TrackLinkTests, UndoWithoutMemoryForANoteStillDeletesACreatedRoute) {
 // Loading a MIDI clip leaves each CC at its clip value, not its curve's start, so the first value playback reaches
 // differs and goes out: an external synth may still be at the clip value.
 TEST(TrackLinkTests, AMidiCcLoadsAtItsClipValueSoItsFirstValueIsSent) {
-	LinkedMidiOwner owner;
-	LinkedOutput output(&owner);
-	LinkedClip clip(&output);
-	CHECK(clip.paramManager.setupMIDI() == Error::NONE);
+	FirmwareSong firmware;
+	Song& song = firmware.song;
+	MIDIInstrument& owner = firmware.addMidi();
+	MIDIInstrument& output = owner;
+	InstrumentClip& clip = firmware.addClip(output);
 	MIDIParam* cc = clip.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(74);
 	if (cc == nullptr) {
 		FAIL("No CC");
@@ -847,7 +805,6 @@ TEST(TrackLinkTests, AMidiCcLoadsAtItsClipValueSoItsFirstValueIsSent) {
 	// whose output plays another, or a muted one, leaves them to the next. (Sending needs the MIDI instrument,
 	// which the tests don't build.)
 	CHECK(ccs->sendsEveryValueOnPlay());
-	Song song;
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	{
 		MIDIParamCollection::InactiveClipsSilent silent(true);
@@ -863,25 +820,20 @@ TEST(TrackLinkTests, AMidiCcLoadsAtItsClipValueSoItsFirstValueIsSent) {
 
 // A MIDI preset save which can't give every clip lacking a CC the CC, without memory, gives it to none.
 TEST(TrackLinkTests, AMidiPresetSaveWithoutMemoryForACcGivesItToNoClip) {
-	Song song;
-	LinkedMidiOwner owner;
-	LinkedOutput output(&owner);
-	LinkedClip a(&output);
-	LinkedClip b(&output);
-	LinkedClip c(&output);
-	int32_t index = 0;
-	for (LinkedClip* clip : {&a, &b, &c}) {
-		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
-		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
-	}
+	FirmwareSong firmware;
+	Song& song = firmware.song;
+	MIDIInstrument& owner = firmware.addMidi();
+	MIDIInstrument& output = owner;
+	InstrumentClip& a = firmware.addClip(output);
+	InstrumentClip& b = firmware.addClip(output);
+	InstrumentClip& c = firmware.addClip(output);
 	CHECK(a.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(74) != nullptr);
 	CHECK(b.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(1) != nullptr);
 	// Clip c's CCs fill the storage it has, so gaining another allocates.
 	for (int32_t cc : {1, 10, 11, 12, 13, 14, 15, 16}) {
 		CHECK(c.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(cc) != nullptr);
 	}
-	currentSong = &song;
-	owner.baselines.at(74) = 9;
+	*owner.getPresetValueStorage(Kind::MIDI, 74) = 9;
 	// Growing an array tries a smaller size when the first fails.
 	parameter_test::failAllocationsAfter(0, 2);
 	Error error = output.preparePresetParameter(&song, &owner, Kind::MIDI, 74, 100);
@@ -889,22 +841,17 @@ TEST(TrackLinkTests, AMidiPresetSaveWithoutMemoryForACcGivesItToNoClip) {
 	CHECK(error == Error::INSUFFICIENT_RAM);
 	CHECK(b.paramManager.getMIDIParamCollection()->params.getParamFromCC(74) == nullptr);
 	CHECK(c.paramManager.getMIDIParamCollection()->params.getParamFromCC(74) == nullptr);
-	currentSong = nullptr;
 }
 
 // A MIDI preset save of several CCs makes room for all of them in every clip lacking them before creating any, so
 // without memory for the last, a clip gains none.
 TEST(TrackLinkTests, AMidiPresetSaveOfSeveralCcsWithoutMemoryGivesAClipNone) {
-	Song song;
-	LinkedMidiOwner owner;
-	LinkedOutput output(&owner);
-	LinkedClip a(&output);
-	LinkedClip b(&output);
-	int32_t index = 0;
-	for (LinkedClip* clip : {&a, &b}) {
-		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
-		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
-	}
+	FirmwareSong firmware;
+	Song& song = firmware.song;
+	MIDIInstrument& owner = firmware.addMidi();
+	MIDIInstrument& output = owner;
+	InstrumentClip& a = firmware.addClip(output);
+	InstrumentClip& b = firmware.addClip(output);
 	MIDIParamCollection* saved_ccs = a.paramManager.getMIDIParamCollection();
 	MIDIParamCollection* other_ccs = b.paramManager.getMIDIParamCollection();
 	for (int32_t cc : {74, 75}) {
@@ -914,7 +861,6 @@ TEST(TrackLinkTests, AMidiPresetSaveOfSeveralCcsWithoutMemoryGivesAClipNone) {
 	for (int32_t cc : {1, 10, 11, 12, 13, 14, 15}) {
 		CHECK(other_ccs->params.getOrCreateParamFromCC(cc) != nullptr);
 	}
-	currentSong = &song;
 	PresetSaveValues saved;
 	for (int32_t cc : {74, 75}) {
 		PresetSaveValues::record(saved_ccs, cc, 1 << 29);
@@ -923,46 +869,38 @@ TEST(TrackLinkTests, AMidiPresetSaveOfSeveralCcsWithoutMemoryGivesAClipNone) {
 	parameter_test::failAllocationsAfter(0, 2);
 	Error error = output.captureSavedPreset(&song, &a, saved);
 	parameter_test::resetAllocator();
-	currentSong = nullptr;
 	CHECK(error == Error::INSUFFICIENT_RAM);
 	CHECK(other_ccs->params.getParamFromCC(74) == nullptr);
 	CHECK(other_ccs->params.getParamFromCC(75) == nullptr);
-	CHECK_EQUAL(0, owner.baselines.at(74));
-	CHECK_EQUAL(0, owner.baselines.at(75));
+	CHECK_EQUAL(0, owner.getPresetMidiValue(74));
+	CHECK_EQUAL(0, owner.getPresetMidiValue(75));
 }
 
 // A linked MIDI edit without memory for a clip's CC changes nothing, including the redo history.
 TEST(TrackLinkTests, ALinkedMidiEditWithoutMemoryKeepsTheRedoHistory) {
-	Song song;
-	LinkedMidiOwner owner;
-	LinkedOutput output(&owner);
+	FirmwareSong firmware;
+	Song& song = firmware.song;
+	MIDIInstrument& owner = firmware.addMidi();
+	MIDIInstrument& output = owner;
 	output.trackLink = true;
-	LinkedClip a(&output);
-	LinkedClip b(&output);
-	int32_t index = 0;
-	for (LinkedClip* clip : {&a, &b}) {
-		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
-		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
-	}
+	InstrumentClip& a = firmware.addClip(output);
+	InstrumentClip& b = firmware.addClip(output);
 	CHECK(a.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(1) != nullptr);
 	// Clip b's CCs fill the storage it has, so gaining another allocates.
 	for (int32_t cc : {1, 10, 11, 12, 13, 14, 15, 16}) {
 		CHECK(b.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(cc) != nullptr);
 	}
-	currentSong = &song;
 	CHECK(output.setPresetParameter(&song, &owner, Kind::MIDI, 1, 5) == Error::NONE);
 	LinkedWorld::undo();
-	CHECK_EQUAL(0, owner.baselines.at(1));
+	CHECK_EQUAL(0, owner.getPresetMidiValue(1));
 
 	parameter_test::failAllocationsAfter(0, 2);
 	CHECK(output.setPresetParameter(&song, &owner, Kind::MIDI, 2, 7) == Error::INSUFFICIENT_RAM);
-	CHECK_EQUAL(0, owner.baselines.at(2));
+	CHECK_EQUAL(0, owner.getPresetMidiValue(2));
 	CHECK(a.paramManager.getMIDIParamCollection()->params.getParamFromCC(2) == nullptr);
 	CHECK(b.paramManager.getMIDIParamCollection()->params.getParamFromCC(2) == nullptr);
 	LinkedWorld::redo();
-	CHECK_EQUAL(5, owner.baselines.at(1));
-	actionLogger.deleteAllLogs();
-	currentSong = nullptr;
+	CHECK_EQUAL(5, owner.getPresetMidiValue(1));
 }
 // A full-loop edit of an automated route whose clip value is zero deletes its automation, which leaves the route
 // with no effect. The route is deleted only once the new value is in place, so no other cable is written to.
@@ -999,7 +937,7 @@ TEST(TrackLinkTests, ALinkedEditWithoutMemoryToPatchARouteKeepsEachClipsPatching
 		parameter_test::failAllocationsAfter(attempts, 1);
 		Error error = world.setLinked(second, kStrength);
 		parameter_test::resetAllocator();
-		for (LinkedClip* clip : world.clips()) {
+		for (InstrumentClip* clip : world.clips()) {
 			CHECK(LinkedWorld::cables(clip->paramManager).doesParamHaveSomethingPatchedToIt(params::LOCAL_LPF_FREQ));
 			CHECK(error != Error::NONE || LinkedWorld::hasRoute(clip->paramManager, second));
 		}
@@ -1063,7 +1001,7 @@ TEST(TrackLinkTests, RecallingALinkedRouteRestoresItAtItsFullStrength) {
 		CHECK(Output::recallLinkedRoute(world.stack(memory, from_lacking_clip ? world.b : world.a, kRoute))
 		      == Error::NONE);
 		CHECK_EQUAL(fine, world.linkedValue(kRoute));
-		for (LinkedClip* clip : world.clips()) {
+		for (InstrumentClip* clip : world.clips()) {
 			CHECK(LinkedWorld::hasRoute(clip->paramManager, kRoute));
 			CHECK_EQUAL(fine, LinkedWorld::cables(clip->paramManager).getClipValueStorage(kRoute)->getValue());
 		}
@@ -1116,30 +1054,22 @@ TEST(TrackLinkTests, ClearingARouteWithoutABaselineSlotNeedsNone) {
 
 // A preset saving a CC the clip lacks, at the output's baseline, gives it to every clip lacking it.
 TEST(TrackLinkTests, SavingAnInheritedMidiCCGivesItToClipsLackingIt) {
-	Song song;
-	LinkedMidiOwner owner;
-	owner.baselines.at(74) = 9;
-	LinkedOutput output(&owner);
-	LinkedClip a(&output);
-	LinkedClip b(&output);
-	int32_t index = 0;
-	for (LinkedClip* clip : {&a, &b}) {
-		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
-		clip->paramManager.getMIDIParamCollection()->params.bindPresetValues(owner.baselines.data());
-		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
-	}
-	currentSong = &song;
+	FirmwareSong firmware;
+	Song& song = firmware.song;
+	MIDIInstrument& owner = firmware.addMidi();
+	*owner.getPresetValueStorage(Kind::MIDI, 74) = 9;
+	MIDIInstrument& output = owner;
+	InstrumentClip& a = firmware.addClip(output);
+	InstrumentClip& b = firmware.addClip(output);
 
 	PresetSaveValues saved;
 	PresetSaveValues::record(a.paramManager.getMIDIParamCollection(), 74, 9);
 	CHECK(output.captureSavedPreset(&song, &a, saved) == Error::NONE);
-	for (LinkedClip* clip : {&a, &b}) {
+	for (InstrumentClip* clip : {&a, &b}) {
 		MIDIParam* cc = clip->paramManager.getMIDIParamCollection()->params.getParamFromCC(74);
 		CHECK(cc != nullptr);
 		CHECK_EQUAL(9, cc != nullptr ? cc->clipValue.getValue() : 0);
 	}
-	actionLogger.deleteAllLogs();
-	currentSong = nullptr;
 }
 // Resetting a clip's values recreates a route it lacks at the shared strength; undo deletes it and redo recreates it
 // at that strength again.
@@ -1176,9 +1106,9 @@ TEST(TrackLinkTests, RedoingAResetRecreatesARouteAtItsBaseline) {
 // value to the zero an unheld baseline reads as.
 TEST(TrackLinkTests, ResettingWithoutMemoryForTheBaselinesChangesNothing) {
 	LinkedWorld world;
-	LinkedSound sound;
-	LinkedOutput output{&sound};
-	LinkedClip clip{&output};
+	SoundInstrument& sound = world.addSynth();
+	auto& clip = world.addLooseClip();
+	clip.output = &sound;
 	CHECK(clip.paramManager.setupWithPatching() == Error::NONE);
 	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
 	ClipParamValue* volume = clip.paramManager.getPatchedParamSet()->getClipValueStorage(p);
@@ -1205,9 +1135,9 @@ TEST(TrackLinkTests, ResettingWithoutMemoryForTheBaselinesChangesNothing) {
 // to them would keep the edits, so the reset is refused instead.
 TEST(TrackLinkTests, ResettingToBaselinesTakenLateIsRefused) {
 	LinkedWorld world;
-	LinkedSound owner;
-	LinkedOutput output{&owner};
-	LinkedClip clip{&output};
+	SoundInstrument& owner = world.addSynth();
+	auto& clip = world.addLooseClip();
+	clip.output = &owner;
 	CHECK(clip.paramManager.setupUnpatched() == Error::NONE);
 	constexpr int32_t p = params::UNPATCHED_VOLUME;
 	ClipParamValue* volume = clip.paramManager.getUnpatchedParamSet()->getClipValueStorage(p);
@@ -1234,30 +1164,30 @@ TEST(TrackLinkTests, ResettingToBaselinesTakenLateIsRefused) {
 // A clone of an output, e.g. one an audio overdub creates, takes the other's baselines with whether they may be late,
 // and marks them late when it can't hold them.
 TEST(TrackLinkTests, ACloneTakesWhetherItsBaselinesMayBeLate) {
-	LinkedSound owner;
-	LinkedClip clip{nullptr};
+	FirmwareSong firmware;
+	SoundDrum owner;
+	auto& clip = firmware.addLooseClip();
 	CHECK(clip.paramManager.setupUnpatched() == Error::NONE);
 	parameter_test::failAllocationAfter(0);
 	CHECK_FALSE(owner.bindPresetValues(&clip.paramManager));
 	parameter_test::resetAllocator();
 	CHECK(owner.bindPresetValues(&clip.paramManager));
 	CHECK(owner.presetValuesMayBeLate());
-	LinkedSound clone;
+	SoundDrum clone;
 	clone.clonePresetsFrom(owner);
 	CHECK(clone.presetValuesMayBeLate());
 
-	LinkedSound timely;
-	// Declared after the baselines' owner, so destroyed before it while bound to them.
-	LinkedClip bound{nullptr};
+	SoundDrum timely;
+	auto& bound = firmware.addLooseClip();
 	CHECK(bound.paramManager.setupUnpatched() == Error::NONE);
 	CHECK(timely.bindPresetValues(&bound.paramManager));
 	CHECK_FALSE(timely.presetValuesMayBeLate());
-	LinkedSound unheld;
+	SoundDrum unheld;
 	parameter_test::failAllocationAfter(0);
 	unheld.clonePresetsFrom(timely);
 	parameter_test::resetAllocator();
 	CHECK(unheld.presetValuesMayBeLate());
-	LinkedSound held;
+	SoundDrum held;
 	held.clonePresetsFrom(timely);
 	CHECK_FALSE(held.presetValuesMayBeLate());
 }
@@ -1265,11 +1195,13 @@ TEST(TrackLinkTests, ACloneTakesWhetherItsBaselinesMayBeLate) {
 // A linked edit after a bind failed for memory binds the clips first, capturing the baseline it replaces from their
 // value, so undo restores that, not the zero an unbound baseline reads.
 TEST(TrackLinkTests, UndoingALinkedEditAfterAFailedBindRestoresTheClipValue) {
-	Song song;
-	LinkedSound owner;
-	LinkedOutput output{&owner};
+	FirmwareSong firmware;
+	Song& song = firmware.song;
+	SoundInstrument& owner = firmware.addSynth();
+	SoundInstrument& output = owner;
 	output.trackLink = true;
-	LinkedClip clip{&output};
+	auto& clip = firmware.addLooseClip();
+	clip.output = &output;
 	CHECK(clip.paramManager.setupWithPatching() == Error::NONE);
 	CHECK(song.sessionClips.insertClipAtIndex(&clip, 0) == Error::NONE);
 	currentSong = &song;
@@ -1295,9 +1227,10 @@ TEST(TrackLinkTests, UndoingALinkedEditAfterAFailedBindRestoresTheClipValue) {
 // A preset save sets every baseline to a value saved, so the baselines are no longer late and Reset works again.
 TEST(TrackLinkTests, APresetSaveAllowsResettingToBaselinesTakenLate) {
 	LinkedWorld world;
-	LinkedSound owner;
-	LinkedOutput output{&owner};
-	LinkedClip clip{&output};
+	SoundInstrument& owner = world.addSynth();
+	SoundInstrument& output = owner;
+	auto& clip = world.addLooseClip();
+	clip.output = &output;
 	CHECK(clip.paramManager.setupWithPatching() == Error::NONE);
 	CHECK(world.song.sessionClips.insertClipAtIndex(&clip, 0) == Error::NONE);
 	ClipParamValue* cutoff = clip.paramManager.getPatchedParamSet()->getClipValueStorage(params::LOCAL_LPF_FREQ);
@@ -1359,11 +1292,11 @@ TEST(TrackLinkTests, UndoingAResetWithoutMemoryRemovesTheRouteOrFails) {
 		actionLogger.closeAction(ActionType::MISC);
 		CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 
-		parameter_test::displayed_error = Error::NONE;
+		firmware_host::shownError() = Error::NONE;
 		parameter_test::failAllocationsAfter(attempts, 1);
 		bool reverted = actionLogger.revert(BEFORE, false, false);
 		parameter_test::resetAllocator();
-		bool undone = reverted && parameter_test::displayed_error == Error::NONE;
+		bool undone = reverted && firmware_host::shownError() == Error::NONE;
 		CHECK(!undone || !LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 	}
 }
@@ -1389,11 +1322,11 @@ TEST(TrackLinkTests, UndoingAResetWithoutMemoryRestoresADeletedRouteOrFails) {
 		actionLogger.closeAction(ActionType::MISC);
 		CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 
-		parameter_test::displayed_error = Error::NONE;
+		firmware_host::shownError() = Error::NONE;
 		parameter_test::failAllocationsAfter(attempts, 1);
 		bool reverted = actionLogger.revert(BEFORE, false, false);
 		parameter_test::resetAllocator();
-		bool undone = reverted && parameter_test::displayed_error == Error::NONE;
+		bool undone = reverted && firmware_host::shownError() == Error::NONE;
 		ClipParamValue* restored = LinkedWorld::cables(world.b.paramManager).getClipValueStorage(kRoute);
 		CHECK(!undone || restored != nullptr);
 		CHECK(!undone || (restored != nullptr && restored->getValue() == kStrength));
@@ -1434,15 +1367,15 @@ TEST(TrackLinkTests, UndoingAResetWithoutASlotForADeletedRouteIsRefused) {
 	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
 	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
 
-	parameter_test::displayed_error = Error::NONE;
+	firmware_host::shownError() = Error::NONE;
 	CHECK_FALSE(actionLogger.revert(BEFORE, false, false));
-	CHECK(parameter_test::displayed_error != Error::NONE);
+	CHECK(firmware_host::shownError() != Error::NONE);
 	CHECK(actionLogger.firstAction[BEFORE] == reset);
 	CHECK(actionLogger.firstAction[AFTER] == nullptr);
 }
 namespace {
 // Resets a clip's values, as Reset Param Values does, in an action of its own, which it returns.
-Action* resetClip(LinkedWorld& world, LinkedClip& clip) {
+Action* resetClip(LinkedWorld& world, InstrumentClip& clip) {
 	actionLogger.closeAction(ActionType::MISC);
 	Action* action =
 	    actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED, ActionOrigin::RESET_PARAM_VALUES);
@@ -1502,11 +1435,11 @@ TEST(TrackLinkTests, RedoingAResetWithoutMemoryDeletesTheRouteOrFails) {
 		LinkedWorld::undo();
 		CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 
-		parameter_test::displayed_error = Error::NONE;
+		firmware_host::shownError() = Error::NONE;
 		parameter_test::failAllocationsAfter(attempts, 1);
 		bool reverted = actionLogger.revert(AFTER, false, false);
 		parameter_test::resetAllocator();
-		bool redone = reverted && parameter_test::displayed_error == Error::NONE;
+		bool redone = reverted && firmware_host::shownError() == Error::NONE;
 		CHECK(!redone || !LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 		CHECK(redone || LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 	}
@@ -1539,9 +1472,9 @@ TEST(TrackLinkTests, RedoingAResetWithoutASlotForTheRouteIsRefused) {
 	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
 	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
 
-	parameter_test::displayed_error = Error::NONE;
+	firmware_host::shownError() = Error::NONE;
 	CHECK_FALSE(actionLogger.revert(AFTER, false, false));
-	CHECK(parameter_test::displayed_error != Error::NONE);
+	CHECK(firmware_host::shownError() != Error::NONE);
 	CHECK(actionLogger.firstAction[AFTER] == reset);
 	CHECK(actionLogger.firstAction[BEFORE] == earlier);
 }
@@ -1610,14 +1543,14 @@ TEST(TrackLinkTests, TemplateRoutesMustAllHaveSharedStrengthSlots) {
 
 namespace {
 // A route's lane, as the automation editor and live recording edit it.
-ModelStackWithAutoParam* routeLane(std::array<char, MODEL_STACK_MAX_SIZE>& memory, LinkedWorld& world, LinkedClip& clip,
-                                   int32_t id) {
+ModelStackWithAutoParam* routeLane(std::array<char, MODEL_STACK_MAX_SIZE>& memory, LinkedWorld& world,
+                                   InstrumentClip& clip, int32_t id) {
 	auto* stack = world.stack(memory, clip, id);
 	return stack->addAutoParam(LinkedWorld::cables(clip.paramManager).getParam(id));
 }
 // A fixed parameter's lane.
 ModelStackWithAutoParam* patchedLane(std::array<char, MODEL_STACK_MAX_SIZE>& memory, LinkedWorld& world,
-                                     LinkedClip& clip, int32_t p) {
+                                     InstrumentClip& clip, int32_t p) {
 	auto* patched = clip.paramManager.getPatchedParamSet();
 	return setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &clip,
 	                                                      &clip.paramManager)
@@ -1655,18 +1588,15 @@ void deliverPitchBend(MIDICable& cable, uint8_t lsb, uint8_t msb, uint8_t channe
 // parameter of the output's active clip, and a controller's CC is a position unless the knob is relative.
 class LearnedKnobs {
 public:
-	LearnedKnobs(Song& song, LinkedOutput& output, LinkedSound& sound, LinkedClip& clip)
-	    : song_(song), output_(output), sound_(sound) {
-		song.firstOutput = &output;
-		output.makeActive(&clip);
-		output.setLearnedKnobs(&sound);
+	// The synth offers a CC and pitch bend to its own sound's learned knobs (SoundInstrument).
+	LearnedKnobs(Song& song, SoundInstrument& synth, InstrumentClip& clip)
+	    : song_(song), output_(synth), sound_(synth) {
+		makeActive(song, synth, &clip);
 		midiEngine.midiTakeover = MIDITakeoverMode::JUMP;
 	}
-	explicit LearnedKnobs(LinkedWorld& world) : LearnedKnobs(world.song, world.output, world.sound, world.a) {}
+	explicit LearnedKnobs(LinkedWorld& world) : LearnedKnobs(world.song, world.output, world.a) {}
 	~LearnedKnobs() {
-		song_.firstOutput = nullptr;
-		output_.makeActive(nullptr);
-		output_.setLearnedKnobs(nullptr);
+		makeActive(song_, output_, nullptr);
 		sound_.midi_knobs.clear();
 	}
 	LearnedKnobs(const LearnedKnobs&) = delete;
@@ -1700,7 +1630,7 @@ public:
 	}
 	static constexpr uint8_t kBend = 128;
 	// The clip the knobs edit from here on, as launching another of the output's clips makes it.
-	void edits(LinkedClip& clip) { output_.makeActive(&clip); }
+	void edits(InstrumentClip& clip) { makeActive(song_, output_, &clip); }
 	// The CC value an absolute controller sends at a knob position.
 	static uint8_t at(int32_t position) { return static_cast<uint8_t>(position >= 64 ? 127 : position + 64); }
 	// The controller's cable, for a knob another synth learns to the same CC, or a command.
@@ -1714,25 +1644,20 @@ private:
 	}
 	SilentCable cable_;
 	Song& song_;
-	LinkedOutput& output_;
-	LinkedSound& sound_;
+	Output& output_;
+	Sound& sound_;
 };
 
 // The firmware records while playback runs with RECORD on, into an armed clip which is playing.
+std::optional<firmware_host::Playing> recording_playback;
 void startRecording() {
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	recording_playback.emplace(*currentSong);
 	playbackHandler.recording = RecordingMode::NORMAL;
 	playbackHandler.ticksLeftInCountIn = 0;
-	parameter_test::time_per_internal_tick = 2205;
-	parameter_test::elapsed_swung_ticks = 0;
-	parameter_test::clips_active = true;
 }
 void stopRecording() {
-	playbackHandler.playbackState = 0;
 	playbackHandler.recording = RecordingMode::OFF;
-	parameter_test::time_per_internal_tick = 0;
-	parameter_test::elapsed_swung_ticks = -1;
-	parameter_test::clips_active = false;
+	recording_playback.reset();
 }
 
 // The knob position of a strength on the fixture's route.
@@ -1777,17 +1702,14 @@ TEST(TrackLinkTests, RecordingIntoAShortLoopLeavesOtherRoutes) {
 	CHECK(automated->setNodeAtPos(0, kStrength, false) >= 0);
 	CHECK(automated->setNodeAtPos(1, kStrength * 2, false) >= 0);
 
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	std::optional<firmware_host::Playing> playing;
+	playing.emplace(world.song, 1000);
 	playbackHandler.recording = RecordingMode::NORMAL;
 	playbackHandler.ticksLeftInCountIn = 0;
-	parameter_test::time_per_internal_tick = 1000;
-	parameter_test::clips_active = true;
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	automated->setValueForLiveInput(kStrength / 2, routeLane(memory, world, world.a, kRoute), 0);
-	playbackHandler.playbackState = 0;
+	playing.reset();
 	playbackHandler.recording = RecordingMode::OFF;
-	parameter_test::time_per_internal_tick = 0;
-	parameter_test::clips_active = false;
 
 	ClipParamValue* recorded = LinkedWorld::cables(world.a.paramManager).getClipValueStorage(kRoute);
 	CHECK(recorded != nullptr);
@@ -1802,7 +1724,8 @@ TEST(TrackLinkTests, RecordingIntoAShortLoopLeavesOtherRoutes) {
 TEST(TrackLinkTests, PastingACurvePastTheRangeKeepsItsShape) {
 	LinkedWorld world;
 	world.output.trackLink = false;
-	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	// The synth's volume, which a new synth starts at zero (Sound::initParams()).
+	constexpr int32_t p = params::LOCAL_VOLUME;
 	constexpr int32_t high = INT32_MAX - (1 << 28);
 	std::array<char, MODEL_STACK_MAX_SIZE> source_memory{};
 	std::array<char, MODEL_STACK_MAX_SIZE> dest_memory{};
@@ -1898,7 +1821,7 @@ TEST(TrackLinkTests, LoadingSynthBaselinesWithoutMemoryFails) {
 	std::string json =
 	    std::string(R"({"presetPatchedParams":{")") + params::paramKeyForFile(Kind::PATCHED, p) + R"(":123}})";
 	for (bool memory : {false, true}) {
-		LinkedSound sound;
+		SoundDrum sound;
 		// The reader takes the bytes as unsigned.
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 		JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
@@ -1948,7 +1871,8 @@ TEST(TrackLinkTests, DeletingCablesWithReservedPatchingCantFail) {
 TEST(TrackLinkTests, HoldingARegionKeepsItsValuePastTheRange) {
 	LinkedWorld world;
 	world.output.trackLink = false;
-	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	// The synth's volume, which a new synth starts at zero (Sound::initParams()).
+	constexpr int32_t p = params::LOCAL_VOLUME;
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	auto* lane = patchedLane(memory, world, world.a, p);
 	ClipParamValue* clip = world.a.paramManager.getPatchedParamSet()->getClipValueStorage(p);
@@ -1970,7 +1894,8 @@ TEST(TrackLinkTests, HoldingARegionKeepsItsValuePastTheRange) {
 TEST(TrackLinkTests, HoldingARegionKeepsTheLiveValuePastTheRange) {
 	LinkedWorld world;
 	world.output.trackLink = false;
-	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	// The synth's volume, which a new synth starts at zero (Sound::initParams()).
+	constexpr int32_t p = params::LOCAL_VOLUME;
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	auto* lane = patchedLane(memory, world, world.a, p);
 	ClipParamValue* clip = world.a.paramManager.getPatchedParamSet()->getClipValueStorage(p);
@@ -2026,7 +1951,8 @@ TEST(TrackLinkTests, ARegionWriteRampsOnlyWhenAsked) {
 TEST(TrackLinkTests, TrimmingACurveToOneNodeKeepsItsValue) {
 	LinkedWorld world;
 	world.output.trackLink = false;
-	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	// The synth's volume, which a new synth starts at zero (Sound::initParams()).
+	constexpr int32_t p = params::LOCAL_VOLUME;
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	auto* lane = patchedLane(memory, world, world.a, p);
 	CHECK(lane->autoParam->setNodeAtPos(0, 1 << 29, false) >= 0);
@@ -2204,7 +2130,7 @@ TEST(TrackLinkTests, DoublingAClipRepeatsTheDepthCurveOfAClearedRoute) {
 // next tick: their next node can come before the event playback expected next.
 TEST(TrackLinkTests, RestoringARouteDuringPlaybackPlaysItsDepthAutomation) {
 	LinkedWorld world;
-	world.output.makeActive(&world.a);
+	world.makeActive(&world.a);
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 	ParamDescriptor depth_destination;
 	depth_destination.setToHaveParamAndSource(params::LOCAL_LPF_FREQ, PatchSource::LFO_GLOBAL_2);
@@ -2229,22 +2155,8 @@ TEST(TrackLinkTests, RestoringARouteDuringPlaybackPlaysItsDepthAutomation) {
 	world.a.paramManager.setPlayPos(0, stack, false);
 	world.a.paramManager.processCurrentPos(stack, 0, false);
 	CHECK_EQUAL(24, world.a.paramManager.ticksTilNextEvent);
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	parameter_test::clips_active = true;
+	firmware_host::Playing playback(world.song);
 	// Playback is at the last event the clip processed.
-	parameter_test::elapsed_swung_ticks = 0;
-	struct EndPlayback {
-		EndPlayback() = default;
-		EndPlayback(const EndPlayback&) = delete;
-		EndPlayback& operator=(const EndPlayback&) = delete;
-		EndPlayback(EndPlayback&&) = delete;
-		EndPlayback& operator=(EndPlayback&&) = delete;
-		~EndPlayback() {
-			playbackHandler.playbackState = 0;
-			parameter_test::clips_active = false;
-			parameter_test::elapsed_swung_ticks = -1;
-		}
-	} playback;
 	world.a.lastProcessedPos = 8;
 	world.a.paramManager.processCurrentPos(stack, 8, false);
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -2286,12 +2198,12 @@ TEST(TrackLinkTests, UndoingARecreatedRouteWithoutMemoryRemovesItOrFails) {
 		world.deleteRoute(world.b, kRoute);
 		LinkedWorld::forgetUndo();
 		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
-		parameter_test::displayed_error = Error::NONE;
+		firmware_host::shownError() = Error::NONE;
 		parameter_test::failAllocationsAfter(attempts, 1);
 		bool reverted = actionLogger.revert(BEFORE, false, false);
 		parameter_test::resetAllocator();
 		// A failed undo shows its error.
-		bool undone = reverted && parameter_test::displayed_error == Error::NONE;
+		bool undone = reverted && firmware_host::shownError() == Error::NONE;
 		CHECK(!undone || !LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 	}
 }
@@ -2306,16 +2218,16 @@ TEST(TrackLinkTests, UndoingTwoLinkedClearsWithoutMemoryRestoresBothOrNeither) {
 		LinkedWorld::forgetUndo();
 		CHECK(world.setLinked(kRoute, 0) == Error::NONE);
 		CHECK(world.setLinked(second, 0) == Error::NONE);
-		parameter_test::displayed_error = Error::NONE;
+		firmware_host::shownError() = Error::NONE;
 		parameter_test::failAllocationsAfter(attempts, 1);
 		bool reverted = actionLogger.revert(BEFORE, false, false);
 		parameter_test::resetAllocator();
 		int32_t restored = 0;
-		for (LinkedClip* clip : world.clips()) {
+		for (InstrumentClip* clip : world.clips()) {
 			restored += static_cast<int32_t>(LinkedWorld::hasRoute(clip->paramManager, kRoute));
 			restored += static_cast<int32_t>(LinkedWorld::hasRoute(clip->paramManager, second));
 		}
-		bool undone = reverted && parameter_test::displayed_error == Error::NONE;
+		bool undone = reverted && firmware_host::shownError() == Error::NONE;
 		CHECK_EQUAL(undone ? 6 : 0, restored);
 		CHECK_EQUAL(undone ? kStrength : 0, world.linkedValue(kRoute));
 		CHECK_EQUAL(undone ? kStrength : 0, world.linkedValue(second));
@@ -2334,21 +2246,21 @@ TEST(TrackLinkTests, AnUndoRefusedForMemoryKeepsTheHistory) {
 	Action* latest = actionLogger.firstAction[BEFORE];
 	CHECK(latest != earlier);
 
-	parameter_test::displayed_error = Error::NONE;
+	firmware_host::shownError() = Error::NONE;
 	parameter_test::failAllocationAfter(0);
 	CHECK_FALSE(actionLogger.revert(BEFORE, false, false));
 	parameter_test::resetAllocator();
-	CHECK(parameter_test::displayed_error == Error::INSUFFICIENT_RAM);
+	CHECK(firmware_host::shownError() == Error::INSUFFICIENT_RAM);
 	CHECK(actionLogger.firstAction[BEFORE] == latest);
 	CHECK(latest->nextAction == earlier);
 	CHECK(actionLogger.firstAction[AFTER] == nullptr);
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		CHECK(LinkedWorld::hasRoute(clip->paramManager, second));
 	}
 
 	LinkedWorld::undo();
 	LinkedWorld::undo();
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		CHECK_FALSE(LinkedWorld::hasRoute(clip->paramManager, second));
 		CHECK_FALSE(LinkedWorld::hasRoute(clip->paramManager, kRoute));
 	}
@@ -2357,7 +2269,7 @@ TEST(TrackLinkTests, AnUndoRefusedForMemoryKeepsTheHistory) {
 // a node it passed while the route was gone plays at once, not only from the next node.
 TEST(TrackLinkTests, RestoringARouteDuringPlaybackTakesItsDepthUpFromThePlayPosition) {
 	LinkedWorld world;
-	world.output.makeActive(&world.a);
+	world.makeActive(&world.a);
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 	ParamDescriptor depth_destination;
 	depth_destination.setToHaveParamAndSource(params::LOCAL_LPF_FREQ, PatchSource::LFO_GLOBAL_2);
@@ -2382,22 +2294,8 @@ TEST(TrackLinkTests, RestoringARouteDuringPlaybackTakesItsDepthUpFromThePlayPosi
 	world.a.paramManager.setPlayPos(0, stack, false);
 	world.a.paramManager.processCurrentPos(stack, 0, false);
 	CHECK_EQUAL(24, world.a.paramManager.ticksTilNextEvent);
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	parameter_test::clips_active = true;
+	firmware_host::Playing playback(world.song);
 	// Playback is at the last event the clip processed.
-	parameter_test::elapsed_swung_ticks = 0;
-	struct EndPlayback {
-		EndPlayback() = default;
-		EndPlayback(const EndPlayback&) = delete;
-		EndPlayback& operator=(const EndPlayback&) = delete;
-		EndPlayback(EndPlayback&&) = delete;
-		EndPlayback& operator=(EndPlayback&&) = delete;
-		~EndPlayback() {
-			playbackHandler.playbackState = 0;
-			parameter_test::clips_active = false;
-			parameter_test::elapsed_swung_ticks = -1;
-		}
-	} playback;
 	world.a.lastProcessedPos = 18;
 	world.a.paramManager.processCurrentPos(stack, 18, false);
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -2477,7 +2375,7 @@ TEST(TrackLinkTests, ARouteALinkedEditCreatesTakesTheMenusPolarityInEveryClip) {
 		CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 	}
 	CHECK(LinkedWorld::polarity(world.a.paramManager, kRoute) == Polarity::BIPOLAR);
-	for (LinkedClip* clip : {&world.b, &world.c}) {
+	for (InstrumentClip* clip : {&world.b, &world.c}) {
 		CHECK(LinkedWorld::polarity(clip->paramManager, kRoute) == Polarity::UNIPOLAR);
 	}
 	CHECK_FALSE(Output::CreatedRoutePolarity::current().has_value());
@@ -2497,7 +2395,7 @@ TEST(TrackLinkTests, ARouteALinkedEditCreatesTakesTheEditedRoutesPolarity) {
 		LinkedWorld::cables(world.a.paramManager).setValueFromControl(2 * kStrength, stack);
 	}
 	CHECK_EQUAL(2 * kStrength, world.linkedValue(kRoute));
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		CHECK(LinkedWorld::polarity(clip->paramManager, kRoute) == Polarity::UNIPOLAR);
 	}
 }
@@ -2523,10 +2421,10 @@ TEST(TrackLinkTests, UndoingALinkedClearWithoutASlotForTheRouteIsRefused) {
 	LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(writer, false);
 	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
 	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
-	parameter_test::displayed_error = Error::NONE;
+	firmware_host::shownError() = Error::NONE;
 	Action* clear = actionLogger.firstAction[BEFORE];
 	CHECK_FALSE(actionLogger.revert(BEFORE, false, false));
-	CHECK(parameter_test::displayed_error == Error::INSUFFICIENT_RAM);
+	CHECK(firmware_host::shownError() == Error::INSUFFICIENT_RAM);
 	CHECK(actionLogger.firstAction[BEFORE] == clear);
 	CHECK(clear->nextAction == earlier);
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
@@ -2574,7 +2472,7 @@ TEST(TrackLinkTests, ALinkedClearWithoutMemoryDeletesTheRouteEverywhereOrNowhere
 		Error cleared = world.setLinked(kRoute, 0);
 		parameter_test::resetAllocator();
 		const bool should_remain = cleared != Error::NONE;
-		for (LinkedClip* clip : world.clips()) {
+		for (InstrumentClip* clip : world.clips()) {
 			CHECK_EQUAL(should_remain, LinkedWorld::hasRoute(clip->paramManager, kRoute));
 		}
 		CHECK_EQUAL(should_remain ? kStrength : 0, world.linkedValue(kRoute));
@@ -2598,7 +2496,7 @@ TEST(TrackLinkTests, TheFirstLinkedEditMovesARouteAClipCreatedOnItsOwn) {
 // last event the clip processed, so a node passed since then plays at once.
 TEST(TrackLinkTests, RestoringARouteBetweenEventsTakesItsDepthUpFromTheLivePosition) {
 	LinkedWorld world;
-	world.output.makeActive(&world.a);
+	world.makeActive(&world.a);
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
 	ParamDescriptor depth_destination;
 	depth_destination.setToHaveParamAndSource(params::LOCAL_LPF_FREQ, PatchSource::LFO_GLOBAL_2);
@@ -2623,25 +2521,12 @@ TEST(TrackLinkTests, RestoringARouteBetweenEventsTakesItsDepthUpFromTheLivePosit
 	world.a.paramManager.setPlayPos(0, stack, false);
 	world.a.paramManager.processCurrentPos(stack, 0, false);
 	CHECK_EQUAL(24, world.a.paramManager.ticksTilNextEvent);
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	parameter_test::clips_active = true;
-	struct EndPlayback {
-		EndPlayback() = default;
-		EndPlayback(const EndPlayback&) = delete;
-		EndPlayback& operator=(const EndPlayback&) = delete;
-		EndPlayback(EndPlayback&&) = delete;
-		EndPlayback& operator=(EndPlayback&&) = delete;
-		~EndPlayback() {
-			playbackHandler.playbackState = 0;
-			parameter_test::clips_active = false;
-			parameter_test::elapsed_swung_ticks = -1;
-		}
-	} playback;
+	firmware_host::Playing playback(world.song);
 	// Tick 18 has elapsed, but there has been no scheduled event since tick zero.
-	parameter_test::elapsed_swung_ticks = 18;
+	firmware_host::Playing::ticksIn(18);
 	CHECK_EQUAL(18, world.a.getLivePos());
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
-	parameter_test::elapsed_swung_ticks = 0;
+	firmware_host::Playing::ticksIn(0);
 	world.a.lastProcessedPos = 19;
 	world.a.paramManager.processCurrentPos(stack, 19, false);
 	CHECK_EQUAL(1 << 29, cables.getParam(depth)->getValueAtPos(19, 32));
@@ -2678,12 +2563,12 @@ TEST(TrackLinkTests, UndoingALinkedClearWithoutARouteSnapshotOrASlotIsRefused) {
 	LinkedWorld::cables(world.a.paramManager).writePatchCablesToFile(writer, false);
 	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::NONE);
 	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
-	parameter_test::displayed_error = Error::NONE;
+	firmware_host::shownError() = Error::NONE;
 	Action* clear = actionLogger.firstAction[BEFORE];
 	const bool reverted = actionLogger.revert(BEFORE, false, false);
 	CHECK_TEXT(actionLogger.firstAction[BEFORE] != nullptr, "A refused undo must preserve earlier edits");
 	CHECK_FALSE(reverted);
-	CHECK(parameter_test::displayed_error == Error::INSUFFICIENT_RAM);
+	CHECK(firmware_host::shownError() == Error::INSUFFICIENT_RAM);
 	CHECK(actionLogger.firstAction[BEFORE] == clear);
 	CHECK(clear->nextAction == earlier);
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
@@ -2711,7 +2596,7 @@ TEST(TrackLinkTests, UndoingALinkedClearWithoutASharedStrengthSlotIsRefused) {
 	Action* earlier = actionLogger.firstAction[BEFORE];
 	CHECK(earlier != nullptr);
 	// A template can remove the route locally while the output still has its baseline.
-	for (LinkedClip* clip : world.clips()) {
+	for (InstrumentClip* clip : world.clips()) {
 		world.deleteRoute(*clip, kRoute);
 	}
 	for (int32_t i = 0; i < kMaxNumPatchCables; ++i) {
@@ -2729,9 +2614,9 @@ TEST(TrackLinkTests, UndoingALinkedClearWithoutASharedStrengthSlotIsRefused) {
 	for (int32_t i = 0; i < kMaxNumPatchCables; ++i) {
 		CHECK_EQUAL(kStrength, world.linkedValue(otherRoute(i)));
 	}
-	parameter_test::displayed_error = Error::NONE;
+	firmware_host::shownError() = Error::NONE;
 	const bool reverted = actionLogger.revert(BEFORE, false, false);
-	CHECK(parameter_test::displayed_error == Error::INSUFFICIENT_RAM);
+	CHECK(firmware_host::shownError() == Error::INSUFFICIENT_RAM);
 	CHECK(actionLogger.firstAction[BEFORE] == clear);
 	CHECK_FALSE(reverted);
 	CHECK(clear->nextAction == earlier);
@@ -2757,10 +2642,10 @@ TEST(TrackLinkTests, UndoingARouteSwapCountsTheSlotAnUnsnapshottedClearFrees) {
 	CHECK(action->firstConsequence != first);
 	CHECK_EQUAL(kMaxNumPatchCables, LinkedWorld::cables(world.b.paramManager).numPatchCables);
 	CHECK(action->firstConsequence->next == first);
-	parameter_test::displayed_error = Error::NONE;
+	firmware_host::shownError() = Error::NONE;
 	bool undone = actionLogger.revert(BEFORE, false, false);
 	CHECK_TEXT(undone, "Undo refused the swap even though removing the second route frees a slot");
-	CHECK(parameter_test::displayed_error == Error::NONE);
+	CHECK(firmware_host::shownError() == Error::NONE);
 	CHECK(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, added));
 }
@@ -2769,7 +2654,8 @@ TEST(TrackLinkTests, UndoingARouteSwapCountsTheSlotAnUnsnapshottedClearFrees) {
 // a linked edit pushed past its range is copied whole, so returning the shared value gives every repeat the same
 // gain.
 TEST(TrackLinkTests, RecordingIntoTheArrangementCopiesAClipValuePastItsRangeWhole) {
-	LinkedSound owner;
+	FirmwareSong firmware;
+	AudioOutput& owner = *firmware.song.createNewAudioOutput();
 	ParamManagerForTimeline source;
 	ParamManagerForTimeline next;
 	CHECK(source.setupUnpatched() == Error::NONE);
@@ -2803,7 +2689,8 @@ TEST(TrackLinkTests, RecordingIntoTheArrangementCopiesAClipValuePastItsRangeWhol
 // value past the range, so the repeat must copy it whole: clamped, lowering the shared value again would leave the
 // repeat quieter than its source until the next node.
 TEST(TrackLinkTests, ArrangementRepeatCopiesAnAutomatedValuePastItsRangeWhole) {
-	LinkedSound owner;
+	FirmwareSong firmware;
+	AudioOutput& owner = *firmware.song.createNewAudioOutput();
 	ParamManagerForTimeline source;
 	ParamManagerForTimeline next;
 	CHECK(source.setupUnpatched() == Error::NONE);
@@ -2829,8 +2716,8 @@ TEST(TrackLinkTests, ArrangementRepeatCopiesAnAutomatedValuePastItsRangeWhole) {
 	auto* dst = next.getUnpatchedParamSet();
 	dst->params[id].grabValueFromPos(0, 32);
 	dst->copyOverridingFrom(src);
-	LinkedOutput output(&owner);
-	LinkedClip timeline(&output);
+	auto& timeline = firmware.addLooseClip<AudioClip>();
+	timeline.output = &owner;
 	timeline.lastProcessedPos = 0;
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	auto* position = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), nullptr, &owner, &timeline, &next)
@@ -2921,10 +2808,10 @@ TEST(TrackLinkTests, ResetUndoRestoresADeletedRoutesPolarityAfterTheDefaultChang
 // filling the table with the clip's routes, so the check must capture them first, or the template deletes every
 // local route and then fails to add its own.
 TEST(TrackLinkTests, SampleTemplateFitCountsTheRoutesALateBindCaptures) {
-	LinkedSound owner;
-	LinkedOutput output{&owner};
-	output.trackLink = true;
 	LinkedWorld world;
+	SoundInstrument& owner = world.addSynth();
+	SoundInstrument& output = owner;
+	output.trackLink = true;
 	world.fill(world.a);
 	world.a.output = &output;
 	auto& manager = world.a.paramManager;
@@ -2969,7 +2856,8 @@ TEST(TrackLinkTests, ResetRedoRecreatesARouteWithThePolarityTheResetGaveIt) {
 // value. A linked edit can have pushed the clip value under the automation past its range, so the repeat must copy it
 // whole: clamped, lowering the shared value again would leave the repeat quieter than the one before it.
 TEST(TrackLinkTests, ArrangementRepeatWithoutTheAutomationCopiesTheWholeValueUnderIt) {
-	LinkedSound owner;
+	FirmwareSong firmware;
+	AudioOutput& owner = *firmware.song.createNewAudioOutput();
 	ParamManagerForTimeline session;
 	ParamManagerForTimeline first_repeat;
 	ParamManagerForTimeline next_repeat;
@@ -2978,12 +2866,15 @@ TEST(TrackLinkTests, ArrangementRepeatWithoutTheAutomationCopiesTheWholeValueUnd
 	original->kind = Kind::UNPATCHED_GLOBAL;
 	CHECK(owner.bindPresetValues(&session));
 	constexpr auto volume = params::UNPATCHED_VOLUME;
-	original->getClipValueStorage(volume)->setValue(INT32_MAX);
 	auto* shared = owner.getPresetValueStorage(Kind::UNPATCHED_GLOBAL, volume);
 	CHECK(shared != nullptr);
 	if (shared == nullptr) {
 		return;
 	}
+	// From a shared volume of zero, which an audio output doesn't start at.
+	*shared = 0;
+	parameterBaselinesChanged();
+	original->getClipValueStorage(volume)->setValue(INT32_MAX);
 	*shared = kStrength;
 	parameterBaselinesChanged();
 	CHECK(first_repeat.cloneParamCollectionsFrom(&session, true) == Error::NONE);
@@ -3008,7 +2899,8 @@ TEST(TrackLinkTests, ArrangementRepeatWithoutTheAutomationCopiesTheWholeValueUnd
 // the value that clip plays. Taking the part a linked edit pushed past the range into its curve would play it once the
 // shared value comes back into range.
 TEST(TrackLinkTests, AnAutomatedArrangementRepeatTakesTheValueAnUnautomatedSourcePlays) {
-	LinkedSound owner;
+	FirmwareSong firmware;
+	AudioOutput& owner = *firmware.song.createNewAudioOutput();
 	ParamManagerForTimeline session;
 	ParamManagerForTimeline first_repeat;
 	ParamManagerForTimeline next_repeat;
@@ -3017,12 +2909,15 @@ TEST(TrackLinkTests, AnAutomatedArrangementRepeatTakesTheValueAnUnautomatedSourc
 	original->kind = Kind::UNPATCHED_GLOBAL;
 	CHECK(owner.bindPresetValues(&session));
 	constexpr auto volume = params::UNPATCHED_VOLUME;
-	original->getClipValueStorage(volume)->setValue(INT32_MAX);
 	auto* shared = owner.getPresetValueStorage(Kind::UNPATCHED_GLOBAL, volume);
 	CHECK(shared != nullptr);
 	if (shared == nullptr) {
 		return;
 	}
+	// From a shared volume of zero, which an audio output doesn't start at.
+	*shared = 0;
+	parameterBaselinesChanged();
+	original->getClipValueStorage(volume)->setValue(INT32_MAX);
 	*shared = kStrength;
 	parameterBaselinesChanged();
 	CHECK(first_repeat.cloneParamCollectionsFrom(&session, true) == Error::NONE);
@@ -3073,10 +2968,10 @@ TEST(TrackLinkTests, ResetWithoutMemoryToRemoveARouteChangesNothing) {
 // baselines, which a bind that failed for memory left to capture, so without the memory the template is refused
 // before it changes anything, rather than switching envelope modes and then failing its parameter edits.
 TEST(TrackLinkTests, ATemplateAddingNoRoutesBindsTheBaselinesItsEditsNeed) {
-	LinkedSound owner;
-	LinkedOutput output{&owner};
-	output.trackLink = true;
 	LinkedWorld world;
+	SoundInstrument& owner = world.addSynth();
+	SoundInstrument& output = owner;
+	output.trackLink = true;
 	world.a.output = &output;
 	auto& manager = world.a.paramManager;
 	parameter_test::failAllocationAfter(0);
@@ -3398,7 +3293,8 @@ TEST(TrackLinkTests, UndoingAClipValueEditWhichDeletedARouteRecreatesIt) {
 // A clip value pushed past the range by a linked edit, with automation lowering it in the repeat recorded into, carries
 // into the next repeat as it plays: the whole value with the automation over it would play at the maximum.
 TEST(TrackLinkTests, AnArrangementRepeatStartsWhereTheLastOneEnded) {
-	LinkedSound owner;
+	FirmwareSong firmware;
+	AudioOutput& owner = *firmware.song.createNewAudioOutput();
 	ParamManagerForTimeline session;
 	ParamManagerForTimeline first_repeat;
 	ParamManagerForTimeline next_repeat;
@@ -3407,12 +3303,15 @@ TEST(TrackLinkTests, AnArrangementRepeatStartsWhereTheLastOneEnded) {
 	original->kind = Kind::UNPATCHED_GLOBAL;
 	CHECK(owner.bindPresetValues(&session));
 	constexpr auto volume = params::UNPATCHED_VOLUME;
-	original->getClipValueStorage(volume)->setValue(INT32_MAX);
 	auto* shared = owner.getPresetValueStorage(Kind::UNPATCHED_GLOBAL, volume);
 	CHECK(shared != nullptr);
 	if (shared == nullptr) {
 		return;
 	}
+	// From a shared volume of zero, which an audio output doesn't start at.
+	*shared = 0;
+	parameterBaselinesChanged();
+	original->getClipValueStorage(volume)->setValue(INT32_MAX);
 	*shared = kStrength;
 	parameterBaselinesChanged();
 	CHECK(first_repeat.cloneParamCollectionsFrom(&session, true) == Error::NONE);
@@ -3774,14 +3673,13 @@ TEST(TrackLinkTests, MidiFollowTracksTheValuePlayingDuringPlayback) {
 	auto* lane = automatedFilter(memory, world, 16);
 	auto* filter = lane->paramCollection;
 	CHECK_EQUAL(filter->getValueForControl(lane), filter->getValueForFollow(lane));
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	parameter_test::clips_active = true;
+	std::optional<firmware_host::Playing> playing;
+	playing.emplace(world.song);
 	CHECK(filter->controlFollowsPlayingValue(lane));
 	CHECK_EQUAL(3 * kStrength, filter->getValueForFollow(lane));
 	lane->autoParam->grabValueFromPos(0, 32);
 	CHECK_EQUAL(kStrength, filter->getValueForFollow(lane));
-	playbackHandler.playbackState = 0;
-	parameter_test::clips_active = false;
+	playing.reset();
 }
 
 // A controller following the value playing moves the clip value, and so the curve over it, by as much as it moved, so
@@ -3793,14 +3691,13 @@ TEST(TrackLinkTests, AFollowingControllerMovesTheCurveByItsOwnMovement) {
 	auto* lane = automatedFilter(memory, world, 16);
 	auto* filter = lane->paramCollection;
 	const int32_t clip_value = filter->getValueForControl(lane);
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	parameter_test::clips_active = true;
+	std::optional<firmware_host::Playing> playing;
+	playing.emplace(world.song);
 	filter->setValueFromFollow((3 * kStrength) + (kStrength / 2), lane);
 	CHECK_EQUAL((3 * kStrength) + (kStrength / 2), lane->autoParam->getCurrentValue());
 	lane->autoParam->grabValueFromPos(0, 32);
 	CHECK_EQUAL(kStrength + (kStrength / 2), lane->autoParam->getCurrentValue());
-	playbackHandler.playbackState = 0;
-	parameter_test::clips_active = false;
+	playing.reset();
 	CHECK_EQUAL(clip_value + (kStrength / 2), filter->getValueForControl(lane));
 	CHECK(lane->autoParam->isAutomated());
 }
@@ -3812,12 +3709,11 @@ TEST(TrackLinkTests, MidiFollowShowsTheSharedBaselineWithTrackLink) {
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	auto* lane = automatedFilter(memory, world, 16);
 	auto* filter = lane->paramCollection;
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	parameter_test::clips_active = true;
+	std::optional<firmware_host::Playing> playing;
+	playing.emplace(world.song);
 	CHECK_FALSE(filter->controlFollowsPlayingValue(lane));
 	CHECK_EQUAL(filter->getValueForControl(lane), filter->getValueForFollow(lane));
-	playbackHandler.playbackState = 0;
-	parameter_test::clips_active = false;
+	playing.reset();
 }
 
 // A template which changes none of the edited clip's cables, e.g. MPE on a sound without the cables it drops, only
@@ -3877,10 +3773,10 @@ TEST(TrackLinkTests, AFailedLinkedEditShowsTheStrengthTheRouteHas) {
 	auto* lane = cables.getAutoParamFromId(world.stack(memory, world.a, kRoute), false);
 	CHECK(lane->autoParam != nullptr);
 	const int32_t actual = cables.paramValueToKnobPos(kStrength, lane);
-	parameter_test::displayed_error = Error::NONE;
+	firmware_host::shownError() = Error::NONE;
 	cables.setValueFromControl(cables.knobPosToParamValue(actual + 1, lane), lane);
-	CHECK(parameter_test::displayed_error == Error::INSUFFICIENT_RAM);
-	parameter_test::displayed_error = Error::NONE;
+	CHECK(firmware_host::shownError() == Error::INSUFFICIENT_RAM);
+	firmware_host::shownError() = Error::NONE;
 	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
 	CHECK_EQUAL(actual, cables.knobPosForFollow(lane));
 }
@@ -3900,11 +3796,10 @@ TEST(TrackLinkTests, AnEditWhichDeletedARouteShowsZero) {
 	CHECK(lane->autoParam != nullptr);
 	cables.setValueFromControl(0, lane);
 	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	parameter_test::clips_active = true;
+	std::optional<firmware_host::Playing> playing;
+	playing.emplace(world.song);
 	const int32_t shown = cables.knobPosForFollow(lane);
-	playbackHandler.playbackState = 0;
-	parameter_test::clips_active = false;
+	playing.reset();
 	CHECK_EQUAL(cables.paramValueToKnobPos(0, lane), shown);
 }
 
@@ -3960,7 +3855,7 @@ TEST(TrackLinkTests, ALinkedEditDuringASongSaveKeepsClipsSavedTogether) {
 	}
 	LinkedWorld after;
 	readSongBaselines(after, baseline_xml);
-	auto read_clip = [&](LinkedClip& clip, std::string& xml) {
+	auto read_clip = [&](InstrumentClip& clip, std::string& xml) {
 		XMLDeserializer reader;
 		reader.fileClusterBuffer = xml.data();
 		reader.fileReadBufferCurrentPos = 0;
@@ -3977,10 +3872,11 @@ TEST(TrackLinkTests, ALinkedEditDuringASongSaveKeepsClipsSavedTogether) {
 
 // A MIDI CC string this firmware doesn't read leaves the CC as it was, including the value its automation plays.
 TEST(TrackLinkTests, AnUnreadableMidiValueLeavesItsCcAlone) {
-	LinkedMidiOwner owner;
-	LinkedOutput output(&owner);
-	LinkedClip clip(&output);
-	CHECK(clip.paramManager.setupMIDI() == Error::NONE);
+	FirmwareSong firmware;
+	Song& song = firmware.song;
+	MIDIInstrument& owner = firmware.addMidi();
+	MIDIInstrument& output = owner;
+	InstrumentClip& clip = firmware.addClip(output);
 	auto* ccs = clip.paramManager.getMIDIParamCollection();
 	auto* entry = ccs->params.getOrCreateParamFromCC(74);
 	CHECK(entry != nullptr);
@@ -4024,10 +3920,11 @@ TEST(TrackLinkTests, NudgingAStepOverTheLoopEndOntoTheOtherKeepsItsValue) {
 // A CC read from a song saved before layers is sent on the first playback after loading, as one read from the current
 // format is, even where its first value is unchanged: what an external synth last received is unknown.
 TEST(TrackLinkTests, AnOlderSongsCcIsSentOnTheFirstPlay) {
-	LinkedMidiOwner owner;
-	LinkedOutput output(&owner);
-	LinkedClip clip(&output);
-	CHECK(clip.paramManager.setupMIDI() == Error::NONE);
+	FirmwareSong firmware;
+	Song& song = firmware.song;
+	MIDIInstrument& owner = firmware.addMidi();
+	MIDIInstrument& output = owner;
+	InstrumentClip& clip = firmware.addClip(output);
 	auto* ccs = clip.paramManager.getMIDIParamCollection();
 	auto* entry = ccs->params.getOrCreateParamFromCC(74);
 	CHECK(entry != nullptr);
@@ -4072,7 +3969,7 @@ TEST(TrackLinkTests, ALinkedClearDuringASongSaveKeepsTheRouteInEveryClip) {
 	}
 	LinkedWorld after;
 	readSongBaselines(after, baseline_xml);
-	auto load = [&](LinkedClip& clip, std::string& xml) {
+	auto load = [&](InstrumentClip& clip, std::string& xml) {
 		if (!xml.empty()) {
 			XMLDeserializer reader;
 			reader.fileClusterBuffer = xml.data();
@@ -4135,8 +4032,8 @@ TEST(TrackLinkTests, AFollowingControllerSettingTheSameValueAgainChangesNothing)
 	lane->autoParam->grabValueFromPos(0, 32);
 	LONGS_EQUAL(INT32_MAX, lane->autoParam->getCurrentValue());
 	const int32_t target = set->knobPosToParamValue(62, lane);
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	parameter_test::clips_active = true;
+	std::optional<firmware_host::Playing> playing;
+	playing.emplace(world.song);
 	set->setValueFromFollow(target, lane);
 	int32_t reported = set->getValueForFollow(lane);
 	const int32_t first = clip->getValue();
@@ -4145,8 +4042,7 @@ TEST(TrackLinkTests, AFollowingControllerSettingTheSameValueAgainChangesNothing)
 		set->setValueFromFollow(target, lane);
 	}
 	const int32_t second = clip->getValue();
-	playbackHandler.playbackState = 0;
-	parameter_test::clips_active = false;
+	playing.reset();
 	LONGS_EQUAL(first, second);
 	LONGS_EQUAL(target, reported);
 }
@@ -4156,23 +4052,22 @@ TEST(TrackLinkTests, AFollowingControllerSettingTheSameValueAgainChangesNothing)
 TEST(TrackLinkTests, MidiFollowShowsAClipNotPlayingAtItsClipValue) {
 	LinkedWorld world;
 	world.output.trackLink = false;
-	world.output.makeActive(&world.b);
+	world.makeActive(&world.b);
 	world.a.activeIfNoSolo = false;
 	world.b.activeIfNoSolo = true;
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	auto* lane = automatedFilter(memory, world, 16);
 	const auto clip_value = lane->paramCollection->getValueForControl(lane);
 	CHECK_FALSE(world.a.isActiveOnOutput());
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	parameter_test::clips_active = true;
+	std::optional<firmware_host::Playing> playing;
+	playing.emplace(world.song);
 	auto* filter = lane->paramCollection;
 	auto shown = filter->getValueForFollow(lane);
 	const auto target = filter->knobPosToParamValue(25, lane);
 	filter->setValueFromFollow(target, lane);
 	auto stored = filter->getValueForControl(lane);
-	playbackHandler.playbackState = 0;
-	parameter_test::clips_active = false;
-	world.output.makeActive(nullptr);
+	playing.reset();
+	world.makeActive(nullptr);
 	LONGS_EQUAL(target, stored);
 	LONGS_EQUAL(clip_value, shown);
 }
@@ -4283,12 +4178,11 @@ TEST(TrackLinkTests, RecordingAutomationLeavesOtherCollectionsResolved) {
 	                                                                 p);
 	lane->autoParam->grabValueFromPos(0, 32);
 
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	std::optional<firmware_host::Playing> playing;
+	playing.emplace(world.song, 2205);
 	playbackHandler.recording = RecordingMode::NORMAL;
 	playbackHandler.ticksLeftInCountIn = 0;
 	// 8820 samples to clear after a recorded value / 2205 samples a tick: 4 ticks of a 32-tick loop.
-	parameter_test::time_per_internal_tick = 2205;
-	parameter_test::clips_active = true;
 
 	static_cast<void>(world.a.paramManager.patchedRenderValues());
 	static_cast<void>(world.b.paramManager.patchedRenderValues());
@@ -4303,10 +4197,8 @@ TEST(TrackLinkTests, RecordingAutomationLeavesOtherCollectionsResolved) {
 	}
 	LONGS_EQUAL(version, parameter_value_epoch);
 	CHECK(lane->autoParam->nodeCount() > nodes);
-	playbackHandler.playbackState = 0;
+	playing.reset();
 	playbackHandler.recording = RecordingMode::OFF;
-	parameter_test::time_per_internal_tick = 0;
-	parameter_test::clips_active = false;
 	LinkedWorld::forgetUndo();
 	world.a.paramManager.getPatchedParamSet()->params[p].deleteAutomationBasicForSetup();
 }
@@ -4318,7 +4210,8 @@ TEST(TrackLinkTests, RecordingAutomationLeavesOtherCollectionsResolved) {
 TEST(TrackLinkTests, AHeldRampFollowsTheCurveThroughEditsWithoutAllocating) {
 	LinkedWorld world;
 	world.output.trackLink = false;
-	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	// The synth's volume, which a new synth starts at zero (Sound::initParams()).
+	constexpr int32_t p = params::LOCAL_VOLUME;
 	auto* patched = world.a.paramManager.getPatchedParamSet();
 	// A ramp from 0 at tick 0 to kStrength at tick 16.
 	CHECK(patched->params[p].setNodeAtPos(0, 0, true) >= 0);
@@ -4341,7 +4234,8 @@ TEST(TrackLinkTests, AHeldRampFollowsTheCurveThroughEditsWithoutAllocating) {
 	// Half the distance over 16 ticks, a half tick.
 	const int64_t step = automationSampleIncrement(int64_t{1} << 23, kInverse, kSamples);
 	CHECK_EQUAL(1572864, step);
-	parameter_test::time_per_internal_tick_inverse = kInverse;
+	// The tempo's inverse, which rendering ticks interpolation by (Song::setTempoFromNumSamples()).
+	world.song.divideByTimePerTimerTick = static_cast<int32_t>(kInverse);
 	// The first read resolves the collection; later ones are one load.
 	CHECK_EQUAL(0, world.a.paramManager.patchedRenderValues().get(p));
 	const size_t allocations = parameter_test::allocationAttempts();
@@ -4400,7 +4294,6 @@ TEST(TrackLinkTests, AHeldRampFollowsTheCurveThroughEditsWithoutAllocating) {
 	// Reading through the layers stores the ramp back into the curve, which then agrees.
 	LONGS_EQUAL(expected, patched->params[p].getCurrentValue());
 	LONGS_EQUAL(expected, world.a.paramManager.patchedRenderValues().get(p));
-	parameter_test::time_per_internal_tick_inverse = 0;
 	LinkedWorld::forgetUndo();
 	patched->params[p].deleteAutomationBasicForSetup();
 }
@@ -4425,7 +4318,8 @@ TEST(TrackLinkTests, AVerifyBuildCatchesAHeldRampSteppingOffItsCurve) {
 	manager.setPlayPos(0, stack, false);
 	manager.processCurrentPos(stack, 0, false);
 	const auto* curve = static_cast<const ParamNodeVector*>(set->params[p].nodeStorageIdentity());
-	parameter_test::time_per_internal_tick_inverse = 1U << 20;
+	// The tempo's inverse, which rendering ticks interpolation by (Song::setTempoFromNumSamples()).
+	world.song.divideByTimePerTimerTick = static_cast<int32_t>(1U << 20);
 	LONGS_EQUAL(0, manager.patchedRenderValues().get(p));
 	manager.tickSamples(128, stack);
 	CHECK(set->params[p].holdsRampIn(set->resolvedValueSlot(p)));
@@ -4444,7 +4338,6 @@ TEST(TrackLinkTests, AVerifyBuildCatchesAHeldRampSteppingOffItsCurve) {
 	// The run fails on any mismatch left counted, so the one made here is taken back.
 	parameterVerifyMismatches = before;
 	parameterVerifyLastMismatch = last_before;
-	parameter_test::time_per_internal_tick_inverse = 0;
 	set->params[p].deleteAutomationBasicForSetup();
 	LONGS_EQUAL(1, detected);
 	LONGS_EQUAL(0xA2000000U, reported);
@@ -4474,7 +4367,8 @@ TEST(TrackLinkTests, ACloneOfAnAutomatedSetTicksWithoutAllocating) {
 		constexpr uint32_t kInverse = uint32_t{1} << 20;
 		constexpr int32_t kSamples = 128;
 		const int64_t step = automationSampleIncrement(int64_t{1} << 23, kInverse, kSamples);
-		parameter_test::time_per_internal_tick_inverse = kInverse;
+		// The tempo's inverse, which rendering ticks interpolation by (Song::setTempoFromNumSamples()).
+		world.song.divideByTimePerTimerTick = static_cast<int32_t>(kInverse);
 		CHECK_EQUAL(0, clone.patchedRenderValues().get(p));
 		const int32_t* slot = clone.getPatchedParamSet()->resolvedValueSlot(p);
 		const size_t allocations = parameter_test::allocationAttempts();
@@ -4482,7 +4376,6 @@ TEST(TrackLinkTests, ACloneOfAnAutomatedSetTicksWithoutAllocating) {
 		clone.tickSamples(kSamples, stack);
 		LONGS_EQUAL(allocations, parameter_test::allocationAttempts());
 		LONGS_EQUAL(2 * step, *slot);
-		parameter_test::time_per_internal_tick_inverse = 0;
 		clone.getPatchedParamSet()->params[p].deleteAutomationBasicForSetup();
 	}
 	patched->params[p].deleteAutomationBasicForSetup();
@@ -4494,7 +4387,8 @@ TEST(TrackLinkTests, ACloneOfAnAutomatedSetTicksWithoutAllocating) {
 TEST(TrackLinkTests, ANodeEventLeavesTheBaselineUnread) {
 	LinkedWorld world;
 	world.output.trackLink = false;
-	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	// The synth's volume, which a new synth starts at zero (Sound::initParams()).
+	constexpr int32_t p = params::LOCAL_VOLUME;
 	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 	auto* lane = patchedLane(memory, world, world.a, p);
 	CHECK(lane->autoParam->setNodeAtPos(0, kStrength, false) >= 0);
@@ -4547,18 +4441,21 @@ TEST(TrackLinkTests, ADeletedRoutesSlotLetsGoOfItsBaseline) {
 // own follows a zero baseline until its baseline slot exists.
 TEST(TrackLinkTests, ALinkedEditOfAFixedParameterBindsNoBoundClip) {
 	LinkedWorld world;
-	constexpr int32_t p = params::LOCAL_OSC_A_VOLUME;
+	constexpr int32_t p = params::LOCAL_OSC_B_VOLUME;
 	// The first edit binds the clips to the baselines it allocates.
 	CHECK(world.output.setPresetParameter(&world.song, &world.sound, Kind::PATCHED, p, kStrength) == Error::NONE);
 	LONGS_EQUAL(kStrength, world.a.paramManager.patchedRenderValues().get(p));
 	LONGS_EQUAL(kStrength, world.b.paramManager.patchedRenderValues().get(p));
-	world.sound.binds = 0;
+	// A manager tells it's bound by its first parameter (ModControllableAudio::isBoundToPresetValues()). Clip b's
+	// binding of p is cut, so binding clip b again would show.
+	const int32_t* baseline = world.sound.getPresetValueStorage(Kind::PATCHED, p);
+	ClipParamValue* cut = world.b.paramManager.getPatchedParamSet()->getClipValueStorage(p);
+	cut->bindPreset(nullptr);
 	CHECK(world.output.setPresetParameter(&world.song, &world.sound, Kind::PATCHED, p, 2 * kStrength) == Error::NONE);
-	LONGS_EQUAL(0, world.sound.binds);
 	LONGS_EQUAL(2 * kStrength, world.a.paramManager.patchedRenderValues().get(p));
-	LONGS_EQUAL(2 * kStrength, world.b.paramManager.patchedRenderValues().get(p));
+	CHECK_FALSE(cut->isBoundTo(baseline));
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
-	CHECK(world.sound.binds > 0);
+	CHECK(cut->isBoundTo(baseline));
 }
 
 // A ramp running into deleted arranger time, or across it, keeps playing the passage before the cut as it did, and
@@ -4615,23 +4512,18 @@ TEST(TrackLinkTests, DeletingArrangerTimeKeepsARampRunningIntoTheCut) {
 // which creates it in every clip once all of them have room. Refused for memory, the edit leaves it in none, rather
 // than in the edited clip only, which would then send and save it.
 TEST(TrackLinkTests, AMidiGoldKnobLeavesACcTheClipLacksToTheLinkedEdit) {
-	Song song;
-	LinkedMidiOwner owner;
-	LinkedOutput output(&owner);
+	FirmwareSong firmware;
+	Song& song = firmware.song;
+	MIDIInstrument& owner = firmware.addMidi();
+	MIDIInstrument& output = owner;
 	output.trackLink = true;
-	LinkedClip a(&output);
-	LinkedClip b(&output);
-	int32_t index = 0;
-	for (LinkedClip* clip : {&a, &b}) {
-		CHECK(clip->paramManager.setupMIDI() == Error::NONE);
-		CHECK(song.sessionClips.insertClipAtIndex(clip, index++) == Error::NONE);
-	}
+	InstrumentClip& a = firmware.addClip(output);
+	InstrumentClip& b = firmware.addClip(output);
 	// Clip b's CCs fill its memory, so another needs more.
 	for (int32_t cc : {1, 10, 11, 12, 13, 14, 15, 16}) {
 		CHECK(b.paramManager.getMIDIParamCollection()->params.getOrCreateParamFromCC(cc) != nullptr);
 	}
 	constexpr int32_t cc = 2;
-	currentSong = &song;
 	for (bool room : {false, true}) {
 		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
 		auto* three = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &song, &owner, &a, &a.paramManager);
@@ -4641,21 +4533,19 @@ TEST(TrackLinkTests, AMidiGoldKnobLeavesACcTheClipLacksToTheLinkedEdit) {
 		auto* lane = summary->paramCollection->getAutoParamFromId(id, false);
 		CHECK(lane->autoParam == nullptr);
 		CHECK(Output::linkedEditCreatesRoute(lane, false));
-		parameter_test::displayed_error = Error::NONE;
+		firmware_host::shownError() = Error::NONE;
 		if (!room) {
 			parameter_test::failAllocationsAfter(0, 2);
 		}
 		lane->paramCollection->setValueFromControl(kStrength, lane);
 		parameter_test::resetAllocator();
-		CHECK(parameter_test::displayed_error == (room ? Error::NONE : Error::INSUFFICIENT_RAM));
-		parameter_test::displayed_error = Error::NONE;
-		LONGS_EQUAL(room ? kStrength : 0, owner.baselines.at(cc));
-		for (LinkedClip* clip : {&a, &b}) {
+		CHECK(firmware_host::shownError() == (room ? Error::NONE : Error::INSUFFICIENT_RAM));
+		firmware_host::shownError() = Error::NONE;
+		LONGS_EQUAL(room ? kStrength : 0, owner.getPresetMidiValue(cc));
+		for (InstrumentClip* clip : {&a, &b}) {
 			CHECK_EQUAL(room, clip->paramManager.getMIDIParamCollection()->params.getParamFromCC(cc) != nullptr);
 		}
 	}
-	currentSong = nullptr;
-	actionLogger.deleteAllLogs();
 }
 
 namespace {
@@ -4898,13 +4788,13 @@ std::vector<int64_t> savedState(LinkedWorld& world) {
 		state.push_back(world.linkedValue(id));
 		std::optional<Polarity> baseline_polarity = baselines.polarity(id);
 		state.push_back(baseline_polarity.has_value() ? static_cast<int64_t>(*baseline_polarity) : -1);
-		for (LinkedClip* clip : world.clips()) {
+		for (InstrumentClip* clip : world.clips()) {
 			bool has = LinkedWorld::hasRoute(clip->paramManager, id);
 			state.push_back(has ? static_cast<int64_t>(LinkedWorld::polarity(clip->paramManager, id)) : -1);
 		}
 	}
 	state.push_back(*world.sound.getPresetValueStorage(Kind::PATCHED, params::LOCAL_LPF_FREQ));
-	state.push_back(static_cast<int64_t>(parameter_test::displayed_error));
+	state.push_back(static_cast<int64_t>(firmware_host::shownError()));
 	return state;
 }
 
@@ -5057,7 +4947,7 @@ TEST(TrackLinkTests, MidiInputDuringASongSaveEndsAsAfterIt) {
 	for (const SaveScenario& scenario : scenarios) {
 		std::vector<int64_t> outcome[2];
 		for (bool during_save : {false, true}) {
-			parameter_test::displayed_error = Error::NONE;
+			firmware_host::shownError() = Error::NONE;
 			LinkedWorld world;
 			LearnedKnobs midi(world);
 			scenario.setup(world, midi);
@@ -5080,7 +4970,7 @@ TEST(TrackLinkTests, MidiInputDuringASongSaveEndsAsAfterIt) {
 			CHECK_TEXT(outcome[static_cast<int32_t>(during_save)] != before, scenario.name);
 			LinkedWorld::forgetUndo();
 		}
-		parameter_test::displayed_error = Error::NONE;
+		firmware_host::shownError() = Error::NONE;
 		for (size_t i = 0; i < outcome[0].size(); ++i) {
 			if (outcome[0][i] != outcome[1][i]) {
 				const std::string what = std::string(scenario.name) + ", value " + std::to_string(i);
@@ -5095,10 +4985,11 @@ TEST(TrackLinkTests, MidiInputDuringASongSaveEndsAsAfterIt) {
 TEST(TrackLinkTests, AClearSentDuringASongSaveAfterAFailedBindRemovesTheRoute) {
 	for (bool during_save : {false, true}) {
 		LinkedWorld world;
-		LinkedSound owner;
-		LinkedOutput output{&owner};
+		SoundInstrument& owner = world.addSynth();
+		SoundInstrument& output = owner;
 		output.trackLink = true;
-		LinkedClip clip{&output};
+		auto& clip = world.addLooseClip();
+		clip.output = &output;
 		CHECK(clip.paramManager.setupWithPatching() == Error::NONE);
 		CHECK(world.song.sessionClips.insertClipAtIndex(&clip, 0) == Error::NONE);
 		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
@@ -5111,7 +5002,7 @@ TEST(TrackLinkTests, AClearSentDuringASongSaveAfterAFailedBindRemovesTheRoute) {
 		CHECK_FALSE(owner.bindPresetValues(&clip.paramManager));
 		parameter_test::resetAllocator();
 		{
-			LearnedKnobs midi(world.song, output, owner, clip);
+			LearnedKnobs midi(world.song, output, clip);
 			midi.learnRoute(1, kRoute);
 			// With no baseline captured the knob reads the route as cleared, and a controller already there sends
 			// nothing new. So it's turned up, then down to the clear.
@@ -5144,15 +5035,14 @@ TEST(TrackLinkTests, MidiInputHandledAfterASongSaveIsRecordedForUndo) {
 	const int32_t position = filter->paramValueToKnobPos(kStrength, lane);
 	const int32_t sent = filter->knobPosToParamValue(position, lane);
 	CHECK(sent != before);
-	parameter_test::song_save_ui_open = true;
 	{
+		firmware_host::SavingSong saving;
 		LearnedKnobs midi(world);
 		midi.learnParam(1, params::LOCAL_LPF_FREQ);
 		Output::SongWrite writing(&world.song);
 		midi.send(1, LearnedKnobs::at(position));
 		LONGS_EQUAL(before, filter->getValueForControl(lane));
 	}
-	parameter_test::song_save_ui_open = false;
 	LONGS_EQUAL(sent, filter->getValueForControl(lane));
 	CHECK(LinkedWorld::numUndoRecords() > 0);
 	LinkedWorld::undo();
@@ -5183,7 +5073,7 @@ TEST(TrackLinkTests, MidiInputPastWhatASongSaveKeepsIsDroppedAndReported) {
 		const int32_t before = filter->getValueForControl(lane);
 		LearnedKnobs midi(world);
 		midi.learnParam(1, params::LOCAL_LPF_FREQ, true);
-		parameter_test::displayed_error = Error::NONE;
+		firmware_host::shownError() = Error::NONE;
 		{
 			std::optional<Output::SongWrite> writing;
 			if (during_write) {
@@ -5196,8 +5086,8 @@ TEST(TrackLinkTests, MidiInputPastWhatASongSaveKeepsIsDroppedAndReported) {
 				LONGS_EQUAL(before, filter->getValueForControl(lane));
 			}
 		}
-		Outcome outcome{.value = filter->getValueForControl(lane), .shown = parameter_test::displayed_error};
-		parameter_test::displayed_error = Error::NONE;
+		Outcome outcome{.value = filter->getValueForControl(lane), .shown = firmware_host::shownError()};
+		firmware_host::shownError() = Error::NONE;
 		LinkedWorld::forgetUndo();
 		return outcome;
 	};
@@ -5242,8 +5132,8 @@ TEST(TrackLinkTests, EveryControlShowsWhatATurnEditsOrTheValuePlaying) {
 	auto* lane = automatedFilter(memory, world, 16);
 	auto* filter = lane->paramCollection;
 	const int32_t clip_value = filter->getValueForControl(lane);
-	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
-	parameter_test::clips_active = true;
+	std::optional<firmware_host::Playing> playback;
+	playback.emplace(world.song);
 	world.a.activeIfNoSolo = false;
 	world.b.activeIfNoSolo = true;
 	const int32_t selected_while_another_plays = filter->getValueToShow(lane, -1);
@@ -5251,8 +5141,7 @@ TEST(TrackLinkTests, EveryControlShowsWhatATurnEditsOrTheValuePlaying) {
 	world.a.activeIfNoSolo = true;
 	world.b.activeIfNoSolo = false;
 	const int32_t playing = filter->getValueToShow(lane, -1);
-	playbackHandler.playbackState = 0;
-	parameter_test::clips_active = false;
+	playback.reset();
 	LONGS_EQUAL(clip_value, selected_while_another_plays);
 	LONGS_EQUAL(filter->knobPosForFollow(lane), filter->paramValueToKnobPos(selected_while_another_plays, lane));
 	LONGS_EQUAL(kStrength, at_position);
@@ -5367,7 +5256,7 @@ TEST(TrackLinkTests, AControllerRecordedDuringASongSaveKeepsItsTicks) {
 }
 
 namespace {
-int32_t panOf(LinkedClip& clip) {
+int32_t panOf(InstrumentClip& clip) {
 	return clip.paramManager.getUnpatchedParamSet()->params[params::UNPATCHED_PAN].getCurrentValue();
 }
 } // namespace
@@ -5379,15 +5268,9 @@ TEST(TrackLinkTests, ARecordingClipsEditIsntMadeAgainOnceTheSongIsWritten) {
 	LinkedWorld world;
 	world.output.trackLink = false;
 	LearnedKnobs midi(world);
-	LinkedSound other_sound;
-	LinkedOutput other_output{&other_sound};
-	LinkedClip waiting{&other_output};
-	CHECK(waiting.paramManager.setupWithPatching() == Error::NONE);
-	other_sound.bindPresetValues(&waiting.paramManager);
-	CHECK(world.song.sessionClips.insertClipAtIndex(&waiting, 3) == Error::NONE);
-	world.output.next = &other_output;
-	other_output.makeActive(&waiting);
-	other_output.setLearnedKnobs(&other_sound);
+	SoundInstrument& other_output = world.addSynth();
+	InstrumentClip& waiting = world.addClip(other_output);
+	makeActive(world.song, other_output, &waiting);
 	world.a.armedForRecording = true;
 	world.a.lastProcessedPos = 4;
 	waiting.armedForRecording = false;
@@ -5395,7 +5278,7 @@ TEST(TrackLinkTests, ARecordingClipsEditIsntMadeAgainOnceTheSongIsWritten) {
 	midi.learnParam(41, params::UNPATCHED_START + params::UNPATCHED_PAN, true);
 	ParamDescriptor pan;
 	pan.setToHaveParamOnly(params::UNPATCHED_START + params::UNPATCHED_PAN);
-	CHECK(other_sound.learnKnob(&midi.cable(), pan, 41, 0, 0, &world.song));
+	CHECK(other_output.learnKnob(&midi.cable(), pan, 41, 0, 0, &world.song));
 
 	startRecording();
 	int32_t recorded_at_once = 0;
@@ -5415,8 +5298,6 @@ TEST(TrackLinkTests, ARecordingClipsEditIsntMadeAgainOnceTheSongIsWritten) {
 	LONGS_EQUAL(recorded_at_once, waiting_after);
 	LONGS_EQUAL(recorded_at_once, recording_after);
 
-	world.output.next = nullptr;
-	world.song.sessionClips.deleteAtIndex(3);
 	LinkedWorld::forgetUndo();
 }
 
@@ -5434,13 +5315,12 @@ TEST(TrackLinkTests, AnEditRecordedDuringASongSaveHasUndo) {
 
 		startRecording();
 		if (saving) {
-			parameter_test::song_save_ui_open = true;
 			{
+				firmware_host::SavingSong save_screen;
 				Output::SongWrite writing(&world.song);
 				midi.send(41, 1);
 				CHECK(actionLogger.getNewAction(ActionType::MISC, ActionAddition::NOT_ALLOWED) == nullptr);
 			}
-			parameter_test::song_save_ui_open = false;
 		}
 		else {
 			midi.send(41, 1);
@@ -5458,10 +5338,14 @@ TEST(TrackLinkTests, AnEditRecordedDuringASongSaveHasUndo) {
 // learned edit arrives, leaves the clips already there at the positions their instances were written with.
 TEST(TrackLinkTests, AClipAddedToTheArrangementDuringASongWriteGoesAfterTheOthers) {
 	LinkedWorld world;
-	LinkedClip first(&world.output);
-	LinkedClip second(&world.output);
-	LinkedClip during(&world.output);
-	LinkedClip after(&world.output);
+	auto& first = world.addLooseClip();
+	first.output = &world.output;
+	auto& second = world.addLooseClip();
+	second.output = &world.output;
+	auto& during = world.addLooseClip();
+	during.output = &world.output;
+	auto& after = world.addLooseClip();
+	after.output = &world.output;
 	ClipArray& clips = world.song.arrangementOnlyClips;
 	Output::SongWrite::addArrangementOnlyClip(&world.song, &first);
 	Output::SongWrite::addArrangementOnlyClip(&world.song, &second);
@@ -5518,7 +5402,7 @@ TEST(TrackLinkTests, ARecordedEditWithoutMemoryForItsAutomationSetsTheClipsValue
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
 
 namespace {
-int32_t patchedValue(LinkedClip& clip, int32_t param) {
+int32_t patchedValue(InstrumentClip& clip, int32_t param) {
 	return clip.paramManager.getPatchedParamSet()->params[param].getCurrentValue();
 }
 } // namespace
@@ -5614,15 +5498,9 @@ TEST(TrackLinkTests, APitchBendARecordingClipTookIsntMadeAgainOnceTheSongIsWritt
 	world.output.trackLink = false;
 	constexpr int32_t p = params::LOCAL_LPF_FREQ;
 	LearnedKnobs midi(world);
-	LinkedSound other_sound;
-	LinkedOutput other_output{&other_sound};
-	LinkedClip waiting{&other_output};
-	CHECK(waiting.paramManager.setupWithPatching() == Error::NONE);
-	other_sound.bindPresetValues(&waiting.paramManager);
-	CHECK(world.song.sessionClips.insertClipAtIndex(&waiting, 3) == Error::NONE);
-	world.output.next = &other_output;
-	other_output.makeActive(&waiting);
-	other_output.setLearnedKnobs(&other_sound);
+	SoundInstrument& other_output = world.addSynth();
+	InstrumentClip& waiting = world.addClip(other_output);
+	makeActive(world.song, other_output, &waiting);
 	world.a.armedForRecording = true;
 	world.a.lastProcessedPos = 4;
 	waiting.armedForRecording = false;
@@ -5631,7 +5509,7 @@ TEST(TrackLinkTests, APitchBendARecordingClipTookIsntMadeAgainOnceTheSongIsWritt
 	midi.learnParam(7, p);
 	ParamDescriptor descriptor;
 	descriptor.setToHaveParamOnly(p);
-	CHECK(other_sound.learnKnob(&midi.cable(), descriptor, LearnedKnobs::kBend, 0, 0, &world.song));
+	CHECK(other_output.learnKnob(&midi.cable(), descriptor, LearnedKnobs::kBend, 0, 0, &world.song));
 	const int32_t waiting_before = patchedValue(waiting, p);
 
 	startRecording();
@@ -5658,7 +5536,5 @@ TEST(TrackLinkTests, APitchBendARecordingClipTookIsntMadeAgainOnceTheSongIsWritt
 	LONGS_EQUAL(LearnedKnobs::bent(0, 96), waiting_after);
 	LONGS_EQUAL(turned_since, recording_after);
 
-	world.output.next = nullptr;
-	world.song.sessionClips.deleteAtIndex(3);
 	LinkedWorld::forgetUndo();
 }

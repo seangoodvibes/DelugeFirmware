@@ -3,6 +3,7 @@
 // instrument's way of passing the message on (SoundInstrument, Kit and its SoundDrums, AudioOutput), the
 // learned-knob handlers, MIDI Follow, and what holds an edit while a song is written (Output::SongWrite).
 #include "CppUTest/TestHarness.h"
+#include "firmware_host.h"
 #include "gui/menu_item/patch_cable_strength/regular.h"
 #include "gui/menu_item/source_selection/regular.h"
 #include "gui/ui/sound_editor.h"
@@ -40,21 +41,6 @@
 #include <utility>
 
 namespace params = deluge::modulation::params;
-
-// The UI's navigation (gui/ui/ui.cpp). The firmware never goes back to showing no UI, as the tests begin: closing
-// every UI keeps the last for getCurrentUI() to return (nullifyUIs()), for a song's load.
-namespace deluge::gui {
-// NOLINTBEGIN(readability-identifier-naming,cppcoreguidelines-avoid-non-const-global-variables)
-extern int32_t numUIsOpen;
-extern UI* lastUIBeforeNullifying;
-// NOLINTEND(readability-identifier-naming,cppcoreguidelines-avoid-non-const-global-variables)
-} // namespace deluge::gui
-namespace {
-void showNoUI() {
-	deluge::gui::numUIsOpen = 0;
-	deluge::gui::lastUIBeforeNullifying = nullptr;
-}
-} // namespace
 
 namespace {
 class SilentCable final : public MIDICable {
@@ -562,7 +548,7 @@ TEST(InstrumentInputTests, ALearnedKnobsRegionWriteStepsWhileTheAutomationEditor
 	view.modPos = 0xFFFFFFFF;
 	view.activeModControllableModelStack.setTimelineCounter(nullptr);
 	automationView.initInterpolation();
-	showNoUI();
+	firmware_host::showNoUI();
 
 	CHECK(region > 0);
 	CHECK_EQUAL(0, in);
@@ -603,7 +589,7 @@ TEST(InstrumentInputTests, APatchCableRecreatedFromItsMenuHasThePolarityItShows)
 	soundEditor.currentModControllable = nullptr;
 	soundEditor.currentParamManager = nullptr;
 	world.song->setCurrentClip(nullptr);
-	showNoUI();
+	firmware_host::showNoUI();
 }
 
 // A gold knob assigned to a route the synth lacks. Naming the knob's parameter, as holding it does, and drawing its

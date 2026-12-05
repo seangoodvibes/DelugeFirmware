@@ -159,7 +159,7 @@ void resetSectionColours(Song& song) {
 
 } // namespace
 
-PLACE_SDRAM_TEXT Song::Song() {
+PLACE_SDRAM_TEXT Song::Song() : backedUpParamManagers(sizeof(BackedUpParamManager)) {
 	resetSectionColours(*this);
 	outputClipInstanceListIsCurrentlyInvalid = false;
 	insideWorldTickMagnitude = FlashStorage::defaultMagnitude;

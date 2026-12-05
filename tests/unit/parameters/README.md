@@ -26,14 +26,10 @@ along with the bugs found while building them.
 
 ## How the tests guard against regressions
 
-- **Production code only.** `ParameterTests` compiles the production `ParamManager`, the concrete parameter
-  collections, `AutoParam`,
-  its value and storage sources (`auto_param_value.cpp`, `auto_param_storage.cpp`),
-  the parameter vectors,
-  the value and control-value classes, the deserializers,
-  the containers and the sorter, and runs them with the same CppUTest `TEST_GROUP` / `TEST` fixtures and assertions
-  as the existing unit tests. No parameter, manager or collection algorithm is copied into the tests, so a test
-  can't pass against a copy that has drifted from the firmware.
+- **The firmware itself.** `ParameterTests` is built on everything the firmware runs above its hardware
+  (`../firmware`), as `InstrumentTests` is: the parameter code, the instruments, clips, song, playback, action logger
+  and UI. Only what's below the hardware stands in (`../firmware/unbuilt.h`). No parameter, manager or collection
+  algorithm is copied into the tests, so a test can't pass against a copy that has drifted from the firmware.
 - **MIDI input through the firmware's dispatch.** A test's CC or pitch bend enters where the MIDI engine hands one
   over, `PlaybackHandler::midiCCReceived()` or `pitchBendReceived()`, and goes on through
   `playback/parameter_input.cpp` to MIDI Follow and to knobs the firmware learned
@@ -48,10 +44,9 @@ along with the bugs found while building them.
   allocation point check that an operation which runs out of memory either completes or changes nothing, and
   reports the failure.
 - **No leaks, no double frees.** The allocator tracks live blocks, and rejects interior and duplicate frees. The
-  target's runner installs a CppUTest plugin which checks for leaked firmware allocations after **every** test.
-- **No silent services.** The UI, playback, MIDI and file services the code reaches are fail-on-call stubs, so a
-  test which unexpectedly reaches one fails rather than passing on a default. The few which answer do so as with
-  no UI shown and no audio rendered, e.g. a playing clip's sound has no voices to move to a changed value.
+  runner checks after **every** test that it left no firmware allocation behind (`../firmware/leak_checks.h`).
+- **No silent services.** Below the hardware, a question is answered as with nothing connected, and anything else
+  fails the test which reaches it, naming the function (`../firmware/unbuilt.h`).
 - **Real undo.** Track Link tests record edits into the production action logger and undo and redo them through
   it, so a refused undo is checked to keep the action and the history.
 
@@ -733,83 +728,60 @@ bind failed; undo or redo of a reset which fails partway, or needs a cable slot 
 
 ## Test infrastructure
 
-### Host adapters
+### Built on the firmware
 
-- Host adapters replace memory allocation, file bytes, and external playback and UI services.
-- The allocator deliberately declines in-place growth and shrinking, so containers always take their copying paths.
-- The host defines `AudioEngine::bypassCulling` because the real `ResizeableArray` writes it under allocation
-  pressure. Its firmware definition is in `voice_culling.cpp`, beside the audio engine, which isn't linked into the
-  test target. This is storage for an external dependency, not a replacement for the container logic.
-- Unrelated firmware entry points are discarded by the linker, while virtual collection methods remain linked. The
-  mocks supply their external dependencies.
+- The tests link the firmware above its hardware and the stand-ins for what's below it (see
+  `../firmware/README.md`). The firmware's own allocator isn't built: `mocks/memory.cpp` stands in for it,
+  failing a chosen allocation on request, declining in-place growth and shrinking, so containers always take their
+  copying paths, and rejecting interior and duplicate frees.
+- What a test sets and reads of the firmware in place of its hardware and the user is in
+  `../firmware/firmware_host.h`: the error the display last showed, playback running on the internal clock
+  (`Playing`), and a UI open over the root one, as one is while a song is written (`SavingSong`).
 - AutoParam privately owns the AutoParamData implementation. Standalone data fixtures prepare interpolation and
   undo inputs without mutable access to a live AutoParam's storage. There's no test-only friend, alternate
   implementation or access-check script.
 - C++ compile-time assertions check that the internal value and curve helpers, mutable-base conversion and mutable
   node storage are inaccessible to ordinary callers.
-- The patch-cable writer gets parameter names from `param.cpp`. `mocks/firmware.cpp` names each patch source by its
-  number, which reads back as the same source, as the firmware's names are in `util/functions.cpp`, which needs the
-  file system and display.
 - The production JSON writer writes into memory instead of a file, and the production JSON reader reads it back.
 
 ### The Track Link fixture
 
-- `LinkedWorld` is a real `Song` with three clips of one synth output, plus the sound's backed-up managers. The
-  clips, output, actions and consequences are the production classes, as are the sound's shared values and the
-  reading of a song's baselines in `mod_controllable_audio_presets.cpp`.
+- `FirmwareSong` makes the song and what's in it with the calls the firmware makes: a synth or MIDI instrument
+  (`StorageManager::createNewInstrument()`), its clips (`InstrumentClip::setInstrument()`), and an audio output.
+  The song is destroyed as the firmware destroys one it replaces, with its clips and instruments.
+- `LinkedWorld` is a song with three 32-tick clips of one synth with Track Link on. The synth starts with no routes,
+  as a preset saved without any does, so a test adds the ones it needs. A new synth's other values are the
+  firmware's, e.g. its oscillators' volumes are at their maximum and its volume at zero.
 - Edits record into the production action logger, which undoes and redoes them as it does on the device, without
   redrawing or navigating.
-- The sound's audio processing uses NEON, which CI's x86 host lacks, and `song.cpp`, `instrument_clip.cpp`,
-  `note_row.cpp`, `kit.cpp` and `sound_drum.cpp` don't build for a 64-bit host, so `mocks/track_link_firmware.cpp`
-  gives the song and sound only their members' defaults.
-- `mocks/firmware_services.cpp` stands in for the UI, playback, MIDI and file services those classes reach. The few
-  the tests reach answer as with no UI shown and nothing playing; every other one fails if called.
-- A test recording automation live, or restoring a route during playback, sets the playback clock's tick, the
-  ticks since the last event, and has the song play its clips (`mocks/sound_services.h`) for its length.
-- The automation editor isn't built; its region writes go through `ParamCollection::setRegionValue()`, which the
-  tests call as the editor does. Neither is `sound.cpp`, so a sound template's check is tested through the
-  `Output::linkedRoutesFit()` it calls, and a MIDI clip's CC loading through `MIDIParamCollection::readLayeredParam()`.
-- The test clips have a loop length of 32 ticks, which `Clip` leaves to whatever creates it.
-- `mocks/ui_objects.cpp` gives the UI and session objects, which the logger compares by address, placeholders
-  nothing reads.
+- A test recording automation live, or restoring a route during playback, runs playback (`Playing`) and says how
+  many ticks it is past the last event.
+- The automation editor's region writes go through `ParamCollection::setRegionValue()`, which the tests call as the
+  editor does. A sound template's check is tested through the `Output::linkedRoutesFit()` it calls, and a MIDI
+  clip's CC loading through `MIDIParamCollection::readLayeredParam()`.
 - MIDI input is sent through the firmware (`LearnedKnobs`): `ModControllableAudio::learnKnob()` learns a CC or
-  pitch bend to a route or a parameter of the fixture's sound, and a test's message enters where the MIDI engine
-  hands it over, at `PlaybackHandler::midiCCReceived()` or `pitchBendReceived()`. From there everything is the
-  firmware's: the sound editor's, MIDI learn's and the learned commands' turns at the message
-  (`playback/learned_commands.cpp`), the dispatch and replay (`playback/parameter_input.cpp`), MIDI Follow, the
-  learned knobs' handlers and their parameter lookup (`mod_controllable_audio_midi.cpp`), MIDI takeover and the
-  knob's match against the cable. As in the firmware, a knob edits the output's active clip.
-- Two things there aren't the firmware's. The fixture's output passes a learned CC or pitch bend to its sound in
-  one line each, as `SoundInstrument` does, since `sound_instrument.cpp` isn't built here. And
-  `mocks/midi_input_services.cpp` holds what the input can reach and the tests don't: UI redraws, the sound editor
-  and MIDI learn, note locks, what a learned command does once it's found, and instruments' own use of a CC, each
-  failing if called. So a test of a learned command sends the CC's value zero, which the firmware uses up without
-  acting on.
-- The firmware's own instruments are tested in `../instruments` (`InstrumentTests`): a synth, a kit with a sound
-  drum and an audio output, each passing MIDI input on by its own code, and MIDI Follow reaching each through
-  `Output::getModelStackWithParam()`. Those sources need 32-bit pointers, so that binary is built only where the
-  tests build 32-bit, as in CI.
+  pitch bend to a route or a parameter of the synth's sound, and a test's message enters where the MIDI engine hands
+  it over, at `PlaybackHandler::midiCCReceived()` or `pitchBendReceived()`. From there everything is the firmware's,
+  the synth passing it to its sound's learned knobs included. As in the firmware, a knob edits the output's active
+  clip.
+- The firmware's instruments are tested passing MIDI input on in `../instruments` (`InstrumentTests`), on the same
+  build.
 
 ### What isn't covered
 
-- Firmware allocator size classes, voice stealing, and playback or UI behaviour.
+- Firmware allocator size classes, voice stealing, and rendering.
 - Physical encoder input, whole UI transactions and menu commands. Changing a `ClipParamValue` directly tests that
   value object, not its callers.
-- Whole-song loading and physical SD IO; the readers and writers are tested on their own.
+- Whole-song loading and physical SD IO: there's no card, so the readers and writers are tested on their own.
 - Whole-song save, reset and stop routing through the UIs, which is checked in the emulator (delugemu).
 - Song loading's JSON reading of `midiParams`, which doesn't enter the JSON objects, and predates this format.
-- Kit rows and note rows, which need files that don't build for a 64-bit host. `../instruments` builds them, 32-bit,
-  for MIDI input.
-- What a learned command, the sound editor or MIDI learn does with a message once it takes it, and an instrument's
-  own use of a CC: these fail if reached. Kits' and audio outputs' passing of input to their learned knobs, and MIDI
-  Follow reaching an instrument, are tested in `../instruments` only, so only where the tests build 32-bit.
-- The clip loader (`instrument_clip.cpp`), the sound editor and menus, and `MIDIInstrument`, whose fixes are
-  checked by the ARM build instead, e.g. old songs' arpeggiator rate conversion and Reset of MIDI CCs.
 - Hardware: the tests run on the host only.
 
 ## Running
 
-Use a compiler supporting C++23 and the repository's normal host test setup:
+`ParameterTests` is built on the firmware, whose sources need 32-bit pointers, so only where the tests build
+32-bit: on Linux, as in CI (`tests/CMakeLists.txt` adds `-m32` there). On macOS, build it in a Linux machine or
+container with the multilib toolchain.
 
 ```sh
 cmake -S tests -B build/tests -G Ninja
@@ -822,29 +794,26 @@ Run a specific group directly with the standard CppUTest arguments, for example
 `build/tests/unit/UnitTests -g ParameterValueTests -v`. Add `-n <name>` for one test. The x86 PR workflow builds
 and runs both binaries through CTest.
 
-For AddressSanitizer and UndefinedBehaviorSanitizer, use a separate build directory:
+Undefined behaviour stops the test which reaches it in a build with `-DTESTS_UBSAN=ON`, which the x86 PR workflow
+runs too:
 
 ```sh
-cmake -S tests -B build/parameter-sanitizers -G Ninja \
-  -DCMAKE_C_FLAGS='-fsanitize=address,undefined,vptr -fno-omit-frame-pointer' \
-  -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined,vptr -fno-omit-frame-pointer' \
-  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined,vptr' \
-  -DPARAMETER_TESTS_VPTR_TYPEINFO=ON
-cmake --build build/parameter-sanitizers --target ParameterTests
-ASAN_OPTIONS=detect_leaks=1 \
-  UBSAN_OPTIONS=halt_on_error=1:suppressions=$PWD/tests/unit/parameters/ubsan_suppressions.txt \
-  ctest --test-dir build/parameter-sanitizers -R '^ParameterTests$' --output-on-failure
+cmake -S tests -B build/tests-ubsan -G Ninja -DTESTS_UBSAN=ON
+cmake --build build/tests-ubsan --target ParameterTests
+build/tests-ubsan/unit/parameters/ParameterTests
 ```
 
-- `vptr` is named because gcc's `undefined` includes UBSan's vptr check and clang's on macOS doesn't. The check
-  describes each downcast and member call with the class's `typeinfo`, which the compiler emits with a class's first
-  virtual function that's defined out of the class. The tests don't build the sources of 31 such classes, so
-  `PARAMETER_TESTS_VPTR_TYPEINFO` adds `mocks/sanitizer_typeinfo.cpp`, which defines those functions for the
-  sanitizer build alone, and gives the UI placeholders in `mocks/ui_objects.cpp` a vptr naming their class. If a
-  class's first such function changes, the sanitizer build stops linking with a missing `typeinfo`: define the new
-  one in that file.
-- `ubsan_suppressions.txt` suppresses the one thing the check finds which is the fixture's doing: its sound is a
-  `ModControllableAudio`, which the firmware reaches through `Sound` at four places.
+For AddressSanitizer, use a separate build directory. The runner checks for leaks itself after every test, and the
+firmware's global objects are never destroyed, so LeakSanitizer is off:
+
+```sh
+cmake -S tests -B build/tests-asan -G Ninja \
+  -DCMAKE_C_FLAGS='-fsanitize=address -fno-omit-frame-pointer' \
+  -DCMAKE_CXX_FLAGS='-fsanitize=address -fno-omit-frame-pointer' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address'
+cmake --build build/tests-asan --target ParameterTests
+ASAN_OPTIONS=detect_leaks=0 build/tests-asan/unit/parameters/ParameterTests
+```
 
 To check every resolved render read against the parameters' layers, build with the firmware's verifier:
 
@@ -855,6 +824,3 @@ build/parameter-verify/unit/parameters/ParameterTests
 ```
 
 The run prints the verifier's counters and fails if any read mismatched. The x86 PR workflow runs it.
-
-The top-level test configuration selects 32-bit builds on Linux and native builds on macOS; Linux therefore also
-needs the usual multilib toolchain and sanitizer libraries.

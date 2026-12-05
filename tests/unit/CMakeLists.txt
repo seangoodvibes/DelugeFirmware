@@ -80,6 +80,8 @@ file(GLOB_RECURSE deluge_SOURCES
         # For MIDI message / queue tests
         ../../src/deluge/model/midi/message.cpp
         ../../src/deluge/io/midi/midi_queue.cpp
+        # For integer formatting tests
+        ../../src/deluge/util/format_integer.c
         # For FFT magnitude tests
         ../../src/deluge/util/fast_pythag.cpp
         # For note parameter lock tests
@@ -102,6 +104,7 @@ add_executable(UnitTests
         parameter_value_tests.cpp
         clip_iterator_tests.cpp
         function_tests.cpp
+        int_to_string_tests.cpp
         volume_param_gain_tests.cpp
         db_shift_tests.cpp
         sync_tests.cpp
@@ -155,5 +158,3 @@ target_compile_definitions(UnitTests PRIVATE MIC_VELOCITY_TEST_DATA="${CMAKE_CUR
 target_compile_options(UnitTests PUBLIC
         $<$<COMPILE_LANGUAGE:CXX>:-fpermissive>
 )
-
-add_subdirectory(parameters)

@@ -62,13 +62,20 @@ void populateCollections(ParamManager& manager) {
 // CppUTest macros generate owning factories, static registration, and assertion
 // branches. These diagnostics describe framework expansion rather than test logic.
 // NOLINTBEGIN(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
-TEST_GROUP(ParamManagerTests){};
+TEST_GROUP(ParamManagerTests) {
+	// The firmware's global objects keep allocations of their own, made as they're constructed. A test counts those it
+	// holds.
+	size_t live_at_start = liveAllocations();
+	[[nodiscard]] size_t held() const {
+		return liveAllocations() - live_at_start;
+	}
+};
 
 TEST(ParamManagerTests, PatchedSetupUsesOneAlignedAllocation) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
 	CHECK_EQUAL(1, allocationAttempts());
-	CHECK_EQUAL(1, liveAllocations());
+	CHECK_EQUAL(1, held());
 	checkPatchedLayout(manager);
 	setupValue(manager.getUnpatchedParamSet(), 123);
 	setupValue(manager.getPatchedParamSet(), 456);
@@ -89,9 +96,9 @@ TEST(ParamManagerTests, DestructionReleasesAllCollectionsAndSharedBlock) {
 			destination = static_cast<Destination*>(GeneralMemoryAllocator::get().allocMaxSpeed(sizeof(Destination)));
 			CHECK(destination != nullptr);
 		}
-		CHECK(liveAllocations() > 2);
+		CHECK(held() > 2);
 	}
-	CHECK_EQUAL(0, liveAllocations());
+	CHECK_EQUAL(0, held());
 	CHECK_EQUAL(allocationAttempts(), freeCount());
 }
 
@@ -105,11 +112,11 @@ TEST(ParamManagerTests, RepeatedSetupPreservesExpressionAndReleasesOldCollection
 	manager.getExpressionParamSetSummary()->whichParamsAreAutomated[0] = 1;
 	CHECK(manager.setupUnpatched() == Error::NONE);
 	// The unpatched set, its resolved values' block and the expression set.
-	CHECK_EQUAL(3, liveAllocations());
+	CHECK_EQUAL(3, held());
 	CHECK_EQUAL(1, manager.getExpressionParamSetOffset());
 	POINTERS_EQUAL(expression, manager.getExpressionParamSet());
 	CHECK(manager.setupWithPatching() == Error::NONE);
-	CHECK_EQUAL(2, liveAllocations());
+	CHECK_EQUAL(2, held());
 	POINTERS_EQUAL(expression, manager.getExpressionParamSet());
 	CHECK_EQUAL(77, expression->params[0].getCurrentValue());
 	CHECK_EQUAL(1, manager.getExpressionParamSetSummary()->whichParamsAreAutomated[0]);
@@ -128,7 +135,7 @@ TEST(ParamManagerTests, RemovingMainCollectionsRetainsExpression) {
 	POINTERS_EQUAL(expression, manager.getExpressionParamSet());
 	CHECK_EQUAL(44, firstNodeValue(expression->params[0]));
 	manager.destructAndForgetParamCollections();
-	CHECK_EQUAL(0, liveAllocations());
+	CHECK_EQUAL(0, held());
 	// Destruction after explicit cleanup must be harmless.
 }
 
@@ -138,7 +145,7 @@ TEST(ParamManagerTests, CloneOwnsIndependentCollectionsAndAutomation) {
 	populateCollections(source);
 	CHECK(source.ensureExpressionParamSetExists());
 	addNode(source.getExpressionParamSet()->params[0], 44);
-	size_t original_live = liveAllocations();
+	size_t original_live = held();
 	{
 		ParamManager clone;
 		CHECK(clone.cloneParamCollectionsFrom(&source, true, true) == Error::NONE);
@@ -152,7 +159,7 @@ TEST(ParamManagerTests, CloneOwnsIndependentCollectionsAndAutomation) {
 		addNode(clone.getPatchedParamSet()->params[0], 99);
 		CHECK_EQUAL(22, firstNodeValue(source.getPatchedParamSet()->params[0]));
 	}
-	CHECK_EQUAL(original_live, liveAllocations());
+	CHECK_EQUAL(original_live, held());
 	CHECK_EQUAL(11, firstNodeValue(source.getUnpatchedParamSet()->params[0]));
 }
 
@@ -182,7 +189,7 @@ TEST(ParamManagerTests, CloneReplacesDestinationMainCollectionsButRetainsExpress
 	POINTERS_EQUAL(expression, destination.getExpressionParamSet());
 	CHECK_EQUAL(55, destination.getUnpatchedParamSet()->params[0].getCurrentValue());
 	// Each manager's unpatched set, its resolved values' block and its expression set.
-	CHECK_EQUAL(6, liveAllocations());
+	CHECK_EQUAL(6, held());
 	CHECK_EQUAL(1, destination.getExpressionParamSetOffset());
 	for (int i = 2; i < PARAM_COLLECTIONS_STORAGE_NUM; ++i) {
 		POINTERS_EQUAL(nullptr, destination.summaries[i].paramCollection);
@@ -222,7 +229,7 @@ TEST(ParamManagerTests, StealTransfersExpressionWhenDestinationHasNone) {
 	destination.stealParamCollectionsFrom(&source, true);
 	POINTERS_EQUAL(expression, destination.getExpressionParamSet());
 	CHECK(!source.containsAnyParamCollectionsIncludingExpression());
-	CHECK_EQUAL(2, liveAllocations());
+	CHECK_EQUAL(2, held());
 }
 
 TEST(ParamManagerTests, StealDiscardsSourceExpressionWhenDestinationAlreadyHasOne) {
@@ -236,7 +243,7 @@ TEST(ParamManagerTests, StealDiscardsSourceExpressionWhenDestinationAlreadyHasOn
 	destination.stealParamCollectionsFrom(&source, true);
 	POINTERS_EQUAL(expression, destination.getExpressionParamSet());
 	CHECK(!source.containsAnyParamCollectionsIncludingExpression());
-	CHECK_EQUAL(2, liveAllocations());
+	CHECK_EQUAL(2, held());
 }
 
 TEST(ParamManagerTests, SelfStealDoesNothing) {
@@ -244,10 +251,10 @@ TEST(ParamManagerTests, SelfStealDoesNothing) {
 	CHECK(manager.setupWithPatching() == Error::NONE);
 	populateCollections(manager);
 	auto* main = manager.getUnpatchedParamSet();
-	size_t live = liveAllocations();
+	size_t live = held();
 	manager.stealParamCollectionsFrom(&manager, true);
 	POINTERS_EQUAL(main, manager.getUnpatchedParamSet());
-	CHECK_EQUAL(live, liveAllocations());
+	CHECK_EQUAL(live, held());
 	CHECK_EQUAL(0, freeCount());
 }
 
@@ -261,7 +268,7 @@ TEST(ParamManagerTests, SetupFailurePreservesExistingCollections) {
 	CHECK(manager.setupWithPatching() == Error::INSUFFICIENT_RAM);
 	POINTERS_EQUAL(main, manager.getUnpatchedParamSet());
 	POINTERS_EQUAL(expression, manager.getExpressionParamSet());
-	CHECK_EQUAL(3, liveAllocations());
+	CHECK_EQUAL(3, held());
 	CHECK_EQUAL(0, freeCount());
 }
 
@@ -277,13 +284,13 @@ TEST(ParamManagerTests, AStandaloneUnpatchedSetsCloneHasItsOwnResolvedValues) {
 	ParamManager clone;
 	CHECK(clone.cloneParamCollectionsFrom(&source, true, true) == Error::NONE);
 	CHECK_EQUAL(55, clone.getUnpatchedParamSet()->params[0].getCurrentValue());
-	CHECK_EQUAL(4, liveAllocations());
+	CHECK_EQUAL(4, held());
 	ParamManager failed;
 	size_t attempts = allocationAttempts();
 	failAllocationAfter(0);
 	CHECK(failed.cloneParamCollectionsFrom(&source, true, true) == Error::INSUFFICIENT_RAM);
 	CHECK_EQUAL(attempts + 1, allocationAttempts());
-	CHECK_EQUAL(4, liveAllocations());
+	CHECK_EQUAL(4, held());
 	resetAllocator();
 	CHECK_FALSE(failed.containsAnyMainParamCollections());
 }
@@ -293,10 +300,10 @@ TEST(ParamManagerTests, ASoundsUnpatchedSetKeepsItsResolvedValuesInTheSharedBloc
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
 	CHECK_EQUAL(0, manager.getUnpatchedParamSet()->separateStorageSize());
-	CHECK_EQUAL(1, liveAllocations());
+	CHECK_EQUAL(1, held());
 	ParamManager clone;
 	CHECK(clone.cloneParamCollectionsFrom(&manager, true, true) == Error::NONE);
-	CHECK_EQUAL(2, liveAllocations());
+	CHECK_EQUAL(2, held());
 }
 
 TEST(ParamManagerTests, ExpressionAllocationFailureLeavesMainCollectionsIntact) {
@@ -305,7 +312,7 @@ TEST(ParamManagerTests, ExpressionAllocationFailureLeavesMainCollectionsIntact) 
 	failAllocationAfter(0);
 	CHECK(!manager.ensureExpressionParamSetExists());
 	POINTERS_EQUAL(nullptr, manager.getExpressionParamSet());
-	CHECK_EQUAL(1, liveAllocations());
+	CHECK_EQUAL(1, held());
 	checkPatchedLayout(manager);
 }
 
@@ -318,11 +325,11 @@ TEST(ParamManagerTests, CloneAllocationFailuresPreserveSourceAndDestination) {
 		ParamManager destination;
 		CHECK(destination.setupUnpatched() == Error::NONE);
 		auto* old_main = destination.getUnpatchedParamSet();
-		size_t live = liveAllocations();
+		size_t live = held();
 		failAllocationAfter(successful);
 		CHECK(destination.cloneParamCollectionsFrom(&source, true, true) == Error::INSUFFICIENT_RAM);
 		POINTERS_EQUAL(old_main, destination.getUnpatchedParamSet());
-		CHECK_EQUAL(live, liveAllocations());
+		CHECK_EQUAL(live, held());
 		checkPatchedLayout(source);
 	}
 }
@@ -332,7 +339,7 @@ TEST(ParamManagerTests, BeenClonedRepairsShallowCopyWithoutFreeingOriginal) {
 	CHECK(source.setupWithPatching() == Error::NONE);
 	populateCollections(source);
 	CHECK(source.ensureExpressionParamSetExists());
-	size_t live = liveAllocations();
+	size_t live = held();
 	{
 		// Firmware uses this shallow-copy-then-beenCloned protocol for NoteRows.
 		ParamManager clone = source;
@@ -341,7 +348,7 @@ TEST(ParamManagerTests, BeenClonedRepairsShallowCopyWithoutFreeingOriginal) {
 		CHECK(clone.getExpressionParamSet() != source.getExpressionParamSet());
 		CHECK_EQUAL(22, firstNodeValue(clone.getPatchedParamSet()->params[0]));
 	}
-	CHECK_EQUAL(live, liveAllocations());
+	CHECK_EQUAL(live, held());
 	CHECK_EQUAL(22, firstNodeValue(source.getPatchedParamSet()->params[0]));
 }
 
@@ -350,7 +357,7 @@ TEST(ParamManagerTests, FailedBeenClonedClearsBorrowedPointers) {
 		ParamManager source;
 		CHECK(source.setupWithPatching() == Error::NONE);
 		CHECK(source.ensureExpressionParamSetExists());
-		size_t live = liveAllocations();
+		size_t live = held();
 		{
 			ParamManager clone = source;
 			failAllocationAfter(successful);
@@ -358,7 +365,7 @@ TEST(ParamManagerTests, FailedBeenClonedClearsBorrowedPointers) {
 			CHECK(!clone.containsAnyParamCollectionsIncludingExpression());
 			CHECK_EQUAL(0, clone.getExpressionParamSetOffset());
 		}
-		CHECK_EQUAL(live, liveAllocations());
+		CHECK_EQUAL(live, held());
 		checkPatchedLayout(source);
 	}
 }
@@ -371,11 +378,11 @@ TEST(ParamManagerTests, MIDISetupReplacesPatchedBlockAndPreservesExpression) {
 	auto* expression = manager.getExpressionParamSet();
 	CHECK(manager.setupMIDI() == Error::NONE);
 	CHECK_EQUAL(1, manager.getExpressionParamSetOffset());
-	CHECK_EQUAL(2, liveAllocations());
+	CHECK_EQUAL(2, held());
 	POINTERS_EQUAL(expression, manager.getExpressionParamSet());
 	ParamManager clone;
 	CHECK(clone.cloneParamCollectionsFrom(&manager, true, true) == Error::NONE);
-	CHECK_EQUAL(4, liveAllocations());
+	CHECK_EQUAL(4, held());
 	CHECK(clone.getMIDIParamCollection() != manager.getMIDIParamCollection());
 	CHECK(clone.getExpressionParamSet() != expression);
 }

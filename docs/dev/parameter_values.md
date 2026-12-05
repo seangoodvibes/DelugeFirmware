@@ -551,8 +551,8 @@ routine to end.
 - `midiCCReceived()`, `pitchBendReceived()` and the dispatch to the parameter handlers are in
   `playback/parameter_input.cpp`, the lookup of learned commands in `playback/learned_commands.cpp`, and the learned
   knobs' handlers in `mod_controllable_audio_midi.cpp`, apart from the playback handler and the sound's audio
-  processing, so that the host tests build them and send through them. The parameter tests send through a small
-  output; `tests/unit/instruments` sends through the firmware's synth, kit and audio output, built 32-bit.
+  processing. `tests/unit/parameters` and `tests/unit/instruments` send through them to the firmware's synth, kit and
+  audio output, built 32-bit (`tests/unit/firmware`).
 - What a message does as it arrives, apart from editing a parameter, isn't done again when it's handled for an edit
   which waited: an instrument's own use of a CC, MIDI Follow's pass of it to an instrument, and a Track channel's
   mute and solo each check `Output::SongWrite::replaying()`. `tests/unit/instruments` has a test for each of the
@@ -1454,9 +1454,9 @@ code, its tests and this document stay consistent.
 
 ### Triaging an issue
 
-1. **Reproduce it first.** Write a host test which fails on the current code, using the production classes (see
-   [Tests](#tests) below). Where the code isn't built for the host, e.g. the clip loader or the sound editor, trace it
-   through the source instead, and say that it was traced.
+1. **Reproduce it first.** Write a host test which fails on the current code, on the firmware the tests build (see
+   [Tests](#tests) below). Where the code is below the hardware, e.g. the audio engine or a driver, trace it through
+   the source instead, and say that it was traced.
 2. **Decide where it comes from.** Compare against the code the change was based on:
 
    | The issue is | Then |
@@ -1502,8 +1502,9 @@ code, its tests and this document stay consistent.
 
 ### Tests
 
-- **Production code only.** Tests compile the production sources; only external services, such as the UI, file IO,
-  MIDI and the allocator, are faked, and those fail if called unexpectedly. Never copy firmware code into a test.
+- **The firmware itself.** The parameter and instrument tests build everything the firmware runs above its hardware
+  (`tests/unit/firmware`). Only what's below it stands in, answering as with nothing connected; anything else fails
+  if called. Never copy firmware code into a test, or stand in for firmware the tests can build.
 - **Every fix gets a test which fails without it.** Check that by removing the fix, rebuilding and rerunning the test,
   then restoring the fix. A fix which can't be host-tested says so, and is checked by the ARM build.
 - **Run out of memory everywhere.** For an operation which allocates, loop over every allocation point with
@@ -1533,11 +1534,11 @@ code, its tests and this document stay consistent.
   | --- | --- |
   | `clang-format` | It changes nothing in the commit's changed files. |
   | ARM build (`deluge`, Release) | It builds with no new warnings. |
-  | Host tests (`UnitTests`, `ParameterTests`, and all of `ctest`) | They all pass. |
+  | Host tests (`UnitTests`, `InstrumentTests`, `ParameterTests`, and all of `ctest`), also under UBSan | They all pass. |
   | `clang-tidy` on the changed lines | It reports nothing new. |
 
-- Run the parameter tests on Linux too, where CI runs them, when a change touches the test fixtures: uninitialised
-  values can pass on macOS and fail on Linux.
+- The instrument and parameter tests build only 32-bit, on Linux, as CI builds them. On macOS, run them in a Linux
+  machine or container.
 
 ## Deferred issues
 
