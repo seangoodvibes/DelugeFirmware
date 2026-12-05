@@ -18,6 +18,7 @@
 #include "io/midi/midi_device_manager.h"
 #include "io/midi/midi_follow.h"
 #include "mocks/sound_services.h"
+#include "model/clip/audio_clip.h"
 #include "model/clip/instrument_clip.h"
 #include "model/clip/instrument_clip_minder.h"
 #include "model/fx/stutterer.h"
@@ -193,6 +194,10 @@ bool Session::willClipContinuePlayingAtEnd(ModelStackWithTimelineCounter const* 
 	unexpectedService();
 }
 void SampleRecorder::abort() {
+	unexpectedService();
+}
+// Undoing an audio clip's length change moves its sample markers. The tests' clips have no sample.
+void AudioClip::setSampleMarker(uint64_t& /*marker*/, uint64_t /*position*/) {
 	unexpectedService();
 }
 
