@@ -10,6 +10,7 @@
 #include "gui/ui/ui.h"
 #include "gui/views/automation_view.h"
 #include "gui/views/instrument_clip_view.h"
+#include "gui/views/performance_view.h"
 #include "gui/views/view.h"
 #include "hid/button.h"
 #include "io/midi/midi_device.h"
@@ -19,6 +20,7 @@
 #include "model/action/action_logger.h"
 #include "model/clip/audio_clip.h"
 #include "model/clip/instrument_clip.h"
+#include "model/global_effectable/global_effectable.h"
 #include "model/instrument/kit.h"
 #include "model/model_stack.h"
 #include "model/note/note_row.h"
@@ -592,6 +594,48 @@ TEST(InstrumentInputTests, APatchCableRecreatedFromItsMenuHasThePolarityItShows)
 	firmware_host::showNoUI();
 }
 
+// Arrangement recording records a session clip's automation into the take it makes of it in the arrangement
+// (Clip::possiblyCloneForArrangementRecording()). A CC MIDI Follow sends to the clip goes to the take too: the
+// session clip keeps the automation it had.
+TEST(InstrumentInputTests, MidiFollowRecordsArrangementAutomationIntoTheTake) {
+	Instruments world;
+	world.follow(kFollowA, 5);
+	FollowMapping pan(20, params::LOCAL_PAN);
+	world.song->setCurrentClip(world.synth_clip);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	// The take arrangement recording has made of the synth's clip, and is recording into.
+	auto* take = create<InstrumentClip>(world.song);
+	take->loopLength = 96;
+	CHECK(take->setInstrument(world.synth, world.song, nullptr) == Error::NONE);
+	CHECK(world.song->arrangementOnlyClips.insertClipAtIndex(take, 0) == Error::NONE);
+	take->section = 255;
+	take->beingRecordedFromClip = world.synth_clip;
+	world.synth->setActiveClip(world.stack(memory)->addTimelineCounter(take), PgmChangeSend::NEVER);
+	for (Clip* clip : {static_cast<Clip*>(world.synth_clip), static_cast<Clip*>(take)}) {
+		// Playback sets each clip's position as it starts (Clip::setPos()); a clip's constructor leaves it unset.
+		clip->lastProcessedPos = 0;
+		clip->activeIfNoSolo = true;
+		clip->armedForRecording = true;
+	}
+	currentPlaybackMode = &session;
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	playbackHandler.recording = RecordingMode::ARRANGEMENT;
+	playbackHandler.ticksLeftInCountIn = 0;
+
+	world.cc(20, 100, 5);
+	const bool session_automated =
+	    world.synth_clip->paramManager.getPatchedParamSet()->params[params::LOCAL_PAN].isAutomated();
+	const bool take_automated = take->paramManager.getPatchedParamSet()->params[params::LOCAL_PAN].isAutomated();
+	playbackHandler.playbackState = 0;
+	playbackHandler.recording = RecordingMode::OFF;
+	currentPlaybackMode = nullptr;
+	world.song->setCurrentClip(nullptr);
+	take->beingRecordedFromClip = nullptr;
+
+	CHECK_FALSE(session_automated);
+	CHECK(take_automated);
+}
+
 // A gold knob assigned to a route the synth lacks. Naming the knob's parameter, as holding it does, and drawing its
 // indicator create nothing, so they take none of the clip's cable slots; turning the knob creates the route
 // (View::getModelStackWithParam()).
@@ -645,6 +689,119 @@ TEST(InstrumentInputTests, TheAutomationEditorCreatesARouteOnlyForAnEdit) {
 	LONGS_EQUAL(before + 1, cables->numPatchCables);
 }
 
+// Performance view's Select encoder turns the value of the effect whose pad is held. It sets the value playing, as
+// live input does, and turns on from that value (PerformanceView::getParameterValue()): with playback stopped, the
+// song's automated pan moves a step for each detent, its automation left as it was.
+TEST(InstrumentInputTests, PerformanceViewsSelectEncoderStepsAnAutomatedEffectOnEachDetent) {
+	Instruments world;
+	ParamManager& manager = world.song->paramManager;
+	CHECK(manager.setupUnpatched() == Error::NONE);
+	GlobalEffectable::initParams(&manager);
+	CHECK(world.song->globalEffectable.bindPresetValues(&manager));
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	ModelStackWithAutoParam* lane = world.song->getModelStackWithParam(
+	    world.song->setupModelStackWithSongAsTimelineCounter(memory.data()), params::UNPATCHED_PAN);
+	CHECK(lane->autoParam->setNodeAtPos(0, 0, false) >= 0);
+	manager.getUnpatchedParamSet()->paramHasAutomationNow(manager.getUnpatchedParamSetSummary(), params::UNPATCHED_PAN);
+	view.activeModControllableModelStack.setTimelineCounter(world.song);
+	view.modPos = 0xFFFFFFFF;
+	view.modLength = 0;
+	performanceView.defaultEditingMode = true;
+	performanceView.editingParam = false;
+	performanceView.lastPadPress = {.isActive = true,
+	                                .xDisplay = 1,
+	                                .yDisplay = 2,
+	                                .paramKind = params::Kind::UNPATCHED_GLOBAL,
+	                                .paramID = params::UNPATCHED_PAN};
+	auto knobPos = [&] { return lane->paramCollection->paramValueToKnobPos(lane->autoParam->getCurrentValue(), lane); };
+
+	performanceView.selectEncoderAction(1);
+	const int32_t first = knobPos();
+	performanceView.selectEncoderAction(1);
+	const int32_t second = knobPos();
+	performanceView.defaultEditingMode = false;
+	performanceView.lastPadPress = {};
+	view.activeModControllableModelStack.setTimelineCounter(nullptr);
+
+	LONGS_EQUAL(1, first);
+	LONGS_EQUAL(2, second);
+	CHECK(lane->autoParam->isAutomated());
+}
+
+// The automation editor's encoder turns the step of a pad held or selected. A pad past the clip's end has no step,
+// so the turn there creates no route, as a press there doesn't; on a pad selected in the clip the turn creates the
+// route it writes (AutomationEditorLayoutModControllable::createParamForWrite()), which selecting the pad didn't.
+TEST(InstrumentInputTests, TheAutomationEditorsEncoderCreatesARouteOnlyWhereItWrites) {
+	Instruments world;
+	world.song->setCurrentClip(world.synth_clip);
+	// Two pads of the grid's sixteen span the clip.
+	world.synth_clip->loopLength = 24;
+	world.song->xZoom[NAVIGATION_CLIP] = 12;
+	world.song->xScroll[NAVIGATION_CLIP] = 0;
+	ParamDescriptor route;
+	route.setToHaveParamAndSource(params::LOCAL_PAN, PatchSource::LFO_GLOBAL_1);
+	world.synth_clip->lastSelectedParamID = static_cast<int32_t>(route.data);
+	world.synth_clip->lastSelectedParamKind = params::Kind::PATCH_CABLE;
+	automationView.onArrangerView = false;
+	automationView.navSysId = NAVIGATION_CLIP;
+	automationView.padSelectionOn = false;
+	deluge::gui::setRootUILowLevel(&automationView);
+	PatchCableSet* cables = world.synth_clip->paramManager.getPatchCableSet();
+	const int32_t before = cables->numPatchCables;
+	const uint32_t start = AudioEngine::audioSampleTimer;
+
+	// A pad past the clip's end, held.
+	automationView.padAction(5, 4, 127);
+	AudioEngine::audioSampleTimer += kEditPadHoldTime + 1;
+	automationView.modEncoderAction(0, 1);
+	automationView.padAction(5, 4, 0);
+	const int32_t past_the_end = cables->numPatchCables;
+
+	// A pad in the clip, selected.
+	automationView.padSelectionOn = true;
+	automationView.padAction(1, 4, 127);
+	automationView.padAction(1, 4, 0);
+	const int32_t selected = cables->numPatchCables;
+	automationView.modEncoderAction(0, 1);
+	const int32_t turned = cables->numPatchCables;
+	automationView.padSelectionOn = false;
+	AudioEngine::audioSampleTimer = start;
+	world.song->setCurrentClip(nullptr);
+	firmware_host::showNoUI();
+
+	LONGS_EQUAL(before, past_the_end);
+	LONGS_EQUAL(before, selected);
+	LONGS_EQUAL(before + 1, turned);
+}
+
+// MIDI takeover's pickup leaves a parameter where it is until the controller reaches its value. A learned knob for a
+// route the synth lacks is at none, the knob's bottom: a CC short of that creates no route, which would take one of
+// the clip's slots for nothing, and nor does the CC reaching it, which changes nothing. The CC after, which moves it,
+// creates it (ParamCollection::setValueFromControl()).
+TEST(InstrumentInputTests, ALearnedKnobCreatesARouteOnlyOnceItPicksItsValueUp) {
+	Instruments world;
+	ParamDescriptor route;
+	route.setToHaveParamAndSource(params::LOCAL_PAN, PatchSource::LFO_GLOBAL_1);
+	CHECK(world.synth->learnKnob(&world.cable, route, 41, 0, 0, world.song));
+	world.synth->midi_knobs.back().relative = false;
+	PatchCableSet* cables = world.synth_clip->paramManager.getPatchCableSet();
+	const int32_t before = cables->numPatchCables;
+	const MIDITakeoverMode takeover = midiEngine.midiTakeover;
+	midiEngine.midiTakeover = MIDITakeoverMode::PICKUP;
+
+	world.cc(41, 25);
+	const int32_t short_of_it = cables->numPatchCables;
+	world.cc(41, 0);
+	const int32_t reaching_it = cables->numPatchCables;
+	world.cc(41, 10);
+	const int32_t moved = cables->numPatchCables;
+	midiEngine.midiTakeover = takeover;
+
+	LONGS_EQUAL(before, short_of_it);
+	LONGS_EQUAL(before, reaching_it);
+	LONGS_EQUAL(before + 1, moved);
+}
+
 // One relative CC is learned to the synth and to the kit's drum. The synth's clip records, so its edit is made as
 // the CC arrives during a song's write; the drum's waits. Each is made once: handling the message again for the
 // drum, once the song is written, passes over the synth.
@@ -684,6 +841,146 @@ TEST(InstrumentInputTests, ARecordingSynthsEditIsntMadeAgainForAKitWhichWaited) 
 	LONGS_EQUAL(step, drum_during);
 	LONGS_EQUAL(2 * step, synth_after);
 	LONGS_EQUAL(2 * step, drum_after);
+}
+
+// What the dispatch decided as a message arrived is kept with it while a song is written, and holds when the message
+// is handled again once the song is written, whatever has changed since. Each test below changes something in between.
+
+// A relative knob turned on the last tick of a count-in waits, as nothing records yet. By the time it's handled the
+// count-in has ended and the synth's clip records: the knob's edit is made all the same, a step of its clip value as
+// it would have been as it arrived, rather than passed over as one recorded then.
+TEST(InstrumentInputTests, AKnobTurnedAsACountInEndsDuringASongWriteIsMadeOnce) {
+	Instruments world;
+	world.learn(*world.synth, 31, params::LOCAL_PAN, true);
+	world.cc(31, 1);
+	const int32_t step = world.ofSynth(params::LOCAL_PAN);
+	CHECK(step > 0);
+	currentPlaybackMode = &session;
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	world.synth_clip->lastProcessedPos = 0;
+	world.synth_clip->activeIfNoSolo = true;
+	world.synth_clip->armedForRecording = true;
+	playbackHandler.recording = RecordingMode::NORMAL;
+	playbackHandler.ticksLeftInCountIn = 1;
+	int32_t during = 0;
+	{
+		Output::SongWrite writing(world.song);
+		world.cc(31, 1);
+		during = world.ofSynth(params::LOCAL_PAN);
+		playbackHandler.ticksLeftInCountIn = 0;
+	}
+	const int32_t after = world.ofSynth(params::LOCAL_PAN);
+	const bool recorded = world.synth_clip->paramManager.getPatchedParamSet()->params[params::LOCAL_PAN].isAutomated();
+	playbackHandler.playbackState = 0;
+	playbackHandler.recording = RecordingMode::OFF;
+	currentPlaybackMode = nullptr;
+
+	LONGS_EQUAL(step, during);
+	LONGS_EQUAL(2 * step, after);
+	CHECK_FALSE(recorded);
+}
+
+// The song's tempo has absolute automation: a knob's edit of it is made as live input, which records once
+// arrangement recording does (hasAbsoluteAutomation()). A tempo knob turned on the last tick of a count-in waits for
+// a song's write, and is handled once the count-in has ended: it changes the tempo and records nothing, as it would
+// have as it arrived.
+TEST(InstrumentInputTests, ATempoKnobTurnedAsACountInEndsDuringASongWriteRecordsNothing) {
+	Instruments world;
+	ParamManager& manager = world.song->paramManager;
+	CHECK(manager.setupUnpatched() == Error::NONE);
+	GlobalEffectable::initParams(&manager);
+	CHECK(world.song->globalEffectable.bindPresetValues(&manager));
+	world.learn(world.song->globalEffectable, 33, params::UNPATCHED_START + params::UNPATCHED_TEMPO);
+	AutoParam& tempo = manager.getUnpatchedParamSet()->params[params::UNPATCHED_TEMPO];
+	const int32_t before = tempo.getCurrentValue();
+	currentPlaybackMode = &session;
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	playbackHandler.recording = RecordingMode::ARRANGEMENT;
+	playbackHandler.ticksLeftInCountIn = 1;
+	{
+		Output::SongWrite writing(world.song);
+		world.cc(33, 100);
+		playbackHandler.ticksLeftInCountIn = 0;
+	}
+	const int32_t after = tempo.getCurrentValue();
+	const bool recorded = tempo.isAutomated();
+	playbackHandler.playbackState = 0;
+	playbackHandler.recording = RecordingMode::OFF;
+	currentPlaybackMode = nullptr;
+
+	CHECK(after != before);
+	CHECK_FALSE(recorded);
+}
+
+// The synth's clip records a relative CC as it arrives, and the kit's drum, learned to the same CC, waits. The synth's
+// clip is disarmed before the write ends: handled again for the drum, the message still passes over the synth, which
+// made its edit as it arrived.
+TEST(InstrumentInputTests, AClipDisarmedDuringASongWriteIsntEditedAgain) {
+	Instruments world;
+	world.learn(*world.synth, 31, params::LOCAL_PAN, true);
+	world.learn(*world.drum, 31, params::LOCAL_PAN, true);
+	world.cc(31, 1);
+	const int32_t step = world.ofSynth(params::LOCAL_PAN);
+	currentPlaybackMode = &session;
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+	world.synth_clip->lastProcessedPos = 0;
+	world.kit_clip->lastProcessedPos = 0;
+	world.synth_clip->activeIfNoSolo = true;
+	world.synth_clip->armedForRecording = true;
+	world.kit_clip->armedForRecording = false;
+	playbackHandler.recording = RecordingMode::NORMAL;
+	playbackHandler.ticksLeftInCountIn = 0;
+	{
+		Output::SongWrite writing(world.song);
+		world.cc(31, 1);
+		world.synth_clip->armedForRecording = false;
+	}
+	const int32_t synth_after = world.ofSynth(params::LOCAL_PAN);
+	const int32_t drum_after = world.ofDrum(params::LOCAL_PAN);
+	playbackHandler.playbackState = 0;
+	playbackHandler.recording = RecordingMode::OFF;
+	currentPlaybackMode = nullptr;
+
+	LONGS_EQUAL(2 * step, synth_after);
+	LONGS_EQUAL(2 * step, drum_after);
+}
+
+// MIDI Follow's feedback filter takes a CC arriving within a second of the value it sent for that CC for the
+// controller's echo, and ignores it. The kit's drum, learned to the same CC, waits for a song's write, which ends
+// after the second has passed: handled again for the drum, the message is still the echo MIDI Follow ignored, so the
+// synth's pan isn't moved (MidiFollow::isFeedbackEcho()).
+TEST(InstrumentInputTests, AMidiFollowEchoIgnoredDuringASongWriteIsntTakenForAnEditLater) {
+	Instruments world;
+	constexpr uint8_t cc = 20;
+	FollowMapping pan(cc, params::LOCAL_PAN);
+	world.follow(kFollowA, 5);
+	world.song->setCurrentClip(world.synth_clip);
+	world.learn(*world.drum, cc, params::LOCAL_PAN, false, 5);
+	const MIDIFollowFeedbackChannelType feedback = midiEngine.midiFollowFeedbackChannelType;
+	const bool filter = midiEngine.midiFollowFeedbackFilter;
+	const uint32_t start = AudioEngine::audioSampleTimer;
+	midiEngine.midiFollowFeedbackChannelType = MIDIFollowFeedbackChannelType::A;
+	midiEngine.midiFollowFeedbackFilter = true;
+	// Feedback sent the CC's value just under a second before it arrives.
+	AudioEngine::audioSampleTimer = 2 * kSampleRate;
+	midiFollow.timeLastCCSent[cc] = AudioEngine::audioSampleTimer;
+	AudioEngine::audioSampleTimer += kSampleRate - 1;
+	const int32_t synth_before = world.ofSynth(params::LOCAL_PAN);
+	{
+		Output::SongWrite writing(world.song);
+		world.cc(cc, 100, 5);
+		AudioEngine::audioSampleTimer += 2;
+	}
+	const int32_t synth_after = world.ofSynth(params::LOCAL_PAN);
+	const int32_t drum_after = world.ofDrum(params::LOCAL_PAN);
+	midiEngine.midiFollowFeedbackChannelType = feedback;
+	midiEngine.midiFollowFeedbackFilter = filter;
+	midiFollow.timeLastCCSent[cc] = 0;
+	AudioEngine::audioSampleTimer = start;
+	world.song->setCurrentClip(nullptr);
+
+	LONGS_EQUAL(synth_before, synth_after);
+	CHECK(drum_after != 0);
 }
 
 // What a message does as it arrives, apart from editing a parameter, is done then, during a song's write or not.

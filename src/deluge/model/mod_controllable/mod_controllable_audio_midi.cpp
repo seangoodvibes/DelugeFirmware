@@ -72,13 +72,9 @@ ModelStackWithAutoParam* ModControllableAudio::getParamFromMIDIKnob(MIDIKnob& kn
 	ModelStackWithParamId* modelStackWithParamId =
 	    modelStack->addParamCollectionAndId(summary->paramCollection, summary, param_id);
 
-	// Step editing sets a region only in the clip the view edits.
-	bool region =
-	    view.modLength != 0 && modelStack->timelineCounterIsSet()
-	    && modelStack->getTimelineCounter() == view.activeModControllableModelStack.getTimelineCounterAllowNull();
-	// Allow patch cable creation. TODO: think this through better...
-	bool allow_creation = !Output::linkedEditCreatesRoute(modelStackWithParamId, region);
-	return summary->paramCollection->getAutoParamFromId(modelStackWithParamId, allow_creation);
+	// A route the clip lacks isn't created by looking it up: the edit which writes it creates it
+	// (ParamCollection::setValueFromControl()), so a CC short of MIDI takeover's pickup value creates nothing.
+	return summary->paramCollection->getAutoParamFromId(modelStackWithParamId);
 }
 
 ModelStackWithThreeMainThings* ModControllableAudio::addNoteRowIndexAndStuff(ModelStackWithTimelineCounter* modelStack,
@@ -164,11 +160,9 @@ bool ModControllableAudio::offerReceivedCCToLearnedParamsForClip(MIDICable& cabl
 
 			ModelStackWithAutoParam* modelStackWithParam = getParamFromMIDIKnob(knob, modelStackWithThreeMainThings);
 
-			// A linked edit of a route this clip lacks goes to the shared baseline, which creates the route where
-			// needed.
-			if (modelStackWithParam != nullptr
-			    && (modelStackWithParam->autoParam != nullptr
-			        || Output::linkedEditCreatesRoute(modelStackWithParam, isStepEditing))) {
+			// A route this clip lacks is created by the edit which writes it, or with Track Link by the shared
+			// baseline's.
+			if (modelStackWithParam != nullptr && modelStackWithParam->paramCollection != nullptr) {
 				int32_t newKnobPos;
 				int32_t currentValue;
 
@@ -184,7 +178,7 @@ bool ModControllableAudio::offerReceivedCCToLearnedParamsForClip(MIDICable& cabl
 				// get current value
 				if (noteLock) {}
 				else if (isStepEditing) {
-					currentValue = modelStackWithParam->autoParam->getValuePossiblyAtPos(modPos, modelStackWithParam);
+					currentValue = modelStackWithParam->paramCollection->getValueToShow(modelStackWithParam, modPos);
 				}
 				else {
 					currentValue = modelStackWithParam->paramCollection->getValueForControl(modelStackWithParam);
@@ -398,8 +392,9 @@ bool ModControllableAudio::offerReceivedPitchBendToLearnedParams(MIDICable& cabl
 
 			ModelStackWithAutoParam* modelStackWithParam = getParamFromMIDIKnob(knob, modelStackWithThreeMainThings);
 
-			if (modelStackWithParam->autoParam != nullptr
-			    || Output::linkedEditCreatesRoute(modelStackWithParam, modLength != 0)) {
+			// A route this clip lacks is created by the edit which writes it, or with Track Link by the shared
+			// baseline's.
+			if (modelStackWithParam->paramCollection != nullptr) {
 
 				uint32_t value14 = (uint32_t)data1 | ((uint32_t)data2 << 7);
 

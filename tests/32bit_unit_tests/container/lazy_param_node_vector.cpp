@@ -17,6 +17,9 @@ TEST(LazyParamNodeVectorTest, isJustAPointer) {
 	CHECK_EQUAL(sizeof(void*), sizeof(LazyParamNodeVector));
 }
 
+// While playback holds a curve's ramp in its collection's slots, node queries leave it held, but any other use of the
+// curve first stores the held value as its offset, relative to the base the ramp started from, and clears the step.
+// Otherwise the curve would be read without playback's progress and jump back.
 TEST(LazyParamNodeVectorTest, heldRampIsStoredBeforeTheCurveIsUsed) {
 	LazyParamNodeVector nodes;
 	addNode(nodes, 0, 10);
@@ -41,6 +44,9 @@ TEST(LazyParamNodeVectorTest, heldRampIsStoredBeforeTheCurveIsUsed) {
 	nodes.empty();
 }
 
+// A memcpy clone of a curve whose ramp is held gets its own curve at the held value while the original keeps holding,
+// and swapping the curve to another owner stores the ramp first and stops the old collection ramping it, so neither
+// loses playback's progress nor writes to slots it doesn't own.
 TEST(LazyParamNodeVectorTest, heldRampFollowsSwapsAndClones) {
 	LazyParamNodeVector nodes;
 	addNode(nodes, 0, 10);
@@ -69,6 +75,8 @@ TEST(LazyParamNodeVectorTest, heldRampFollowsSwapsAndClones) {
 	copy->empty();
 }
 
+// Destroying a curve while its ramp is held discards the ramp without writing to the held slots, which belong to a
+// collection being destroyed with it.
 TEST(LazyParamNodeVectorTest, destroyingTheOwnerDiscardsAHeldRamp) {
 	int32_t value_slot = 5;
 	int32_t step_slot = 0;
@@ -135,6 +143,8 @@ TEST(LazyParamNodeVectorTest, keepsVectorWhenNotAllowedToShorten) {
 	CHECK_EQUAL(0, nodes.getNumElements());
 }
 
+// Cloning a curve (LazyParamNodeVector::cloneFrom()) gives the clone its own nodes, so editing a copied clip's
+// automation leaves the original's alone; cloning an empty curve allocates nothing.
 TEST(LazyParamNodeVectorTest, cloneFromIsDeep) {
 	LazyParamNodeVector original;
 	addNode(original, 0, 7);
@@ -155,6 +165,8 @@ TEST(LazyParamNodeVectorTest, cloneFromIsDeep) {
 	POINTERS_EQUAL(nullptr, cloneOfEmpty.get());
 }
 
+// After a memcpy, LazyParamNodeVector::beenCloned() gives the copy its own allocation of the nodes; sharing the
+// original's would let freeing either leave the other pointing at freed memory.
 TEST(LazyParamNodeVectorTest, beenClonedAfterMemcpyMakesIndependentCopy) {
 	LazyParamNodeVector original;
 	addNode(original, 0, 7);
@@ -184,6 +196,9 @@ TEST(LazyParamNodeVectorTest, swapStateWithSwapsOwnership) {
 	POINTERS_EQUAL(aVector, b.get());
 }
 
+// The clip value binding, a tag bit beside the curve pointer, belongs to the parameter rather than its curve: swapping
+// curves moves their nodes and playback state but leaves each binding in place, and emptying the curve keeps it.
+// Otherwise a swap would move the clip value to the wrong parameter.
 TEST(LazyParamNodeVectorTest, CurveSwapsAndDeletionDoNotMoveScalarBinding) {
 	LazyParamNodeVector bound;
 	LazyParamNodeVector unbound;
@@ -204,6 +219,9 @@ TEST(LazyParamNodeVectorTest, CurveSwapsAndDeletionDoNotMoveScalarBinding) {
 	CHECK_EQUAL(0, bound.getNumElements());
 }
 
+// A cloned curve takes the source's playback state, including a full-width interpolation step and the overriding latch,
+// as well as its nodes, and owns its own copy, so a copied clip's playback neither starts afresh nor changes the
+// original's.
 TEST(LazyParamNodeVectorTest, CloneOwnsPlaybackStateAsWellAsNodes) {
 	LazyParamNodeVector source;
 	LazyParamNodeVector copy;

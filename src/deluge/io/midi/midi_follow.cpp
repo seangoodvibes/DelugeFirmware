@@ -924,15 +924,7 @@ Output* MidiFollow::midiCCReceivedForSelectedOrActiveClip(MIDICable& cable, uint
 		// midi/cv clip cc parameters are handled below in the offerReceivedCCToMelodicInstrument function
 		if (clip && !isMIDIClip && !isCVClip
 		    && (match == MIDIMatchType::MPE_MASTER || match == MIDIMatchType::CHANNEL)) {
-			// if midi follow feedback and feedback filter is enabled,
-			// check time elapsed since last midi cc was sent with midi feedback for this same ccNumber
-			// if it was greater or equal than 1 second ago, allow received midi cc to go through
-			// this helps avoid additional processing of midi cc's received
-			if (!isFeedbackEnabled()
-			    || (isFeedbackEnabled()
-			        && (!midiEngine.midiFollowFeedbackFilter
-			            || (midiEngine.midiFollowFeedbackFilter
-			                && ((AudioEngine::audioSampleTimer - timeLastCCSent[ccNumber]) >= kSampleRate))))) {
+			if (!isFeedbackEcho(ccNumber)) {
 				// setup model stack for the active context
 				if (modelStack) {
 					auto modelStackWithTimelineCounter = modelStack->addTimelineCounter(clip);
@@ -1006,15 +998,7 @@ void MidiFollow::midiCCReceivedForSpecificTrack(MIDICable& cable, uint8_t channe
 			// this is because this function is used to control internal deluge parameters only (patched, unpatched)
 			// midi/cv clip cc parameters are handled below in the offerReceivedCCToMelodicInstrument function
 			if (!isMIDIClip && !isCVClip && (match == MIDIMatchType::MPE_MASTER || match == MIDIMatchType::CHANNEL)) {
-				// if midi follow feedback and feedback filter is enabled,
-				// check time elapsed since last midi cc was sent with midi feedback for this same ccNumber
-				// if it was greater or equal than 1 second ago, allow received midi cc to go through
-				// this helps avoid additional processing of midi cc's received
-				if (!isFeedbackEnabled()
-				    || (isFeedbackEnabled()
-				        && (!midiEngine.midiFollowFeedbackFilter
-				            || (midiEngine.midiFollowFeedbackFilter
-				                && ((AudioEngine::audioSampleTimer - timeLastCCSent[ccNumber]) >= kSampleRate))))) {
+				if (!isFeedbackEcho(ccNumber)) {
 					// setup model stack for the active context
 					if (modelStack) {
 						auto modelStackWithTimelineCounter = modelStack->addTimelineCounter(clip);
@@ -1073,6 +1057,10 @@ void MidiFollow::handleReceivedCC(MIDICable& cable, ModelStackWithTimelineCounte
 		}
 
 		timelineCounter->possiblyCloneForArrangementRecording(&modelStackWithTimelineCounter);
+		// Arrangement recording records into the take it cloned from the clip, which the model stack now has.
+		if (clip != nullptr) {
+			clip = static_cast<Clip*>(modelStackWithTimelineCounter.getTimelineCounter());
+		}
 	}
 
 	// directly access the parameter from the CC number
@@ -1635,6 +1623,15 @@ MIDIMatchType MidiFollow::checkMidiFollowMatchForSpecificTrack(MIDICable& cable,
 bool MidiFollow::isFeedbackEnabled() {
 	FeedbackChannelTypes feedbackChannelTypes;
 	return getChannelTypesForFeedback(feedbackChannelTypes) != 0;
+}
+
+/// if midi follow feedback and feedback filter is enabled, a cc received less than 1 second after midi feedback
+/// sent this same ccNumber is taken for its echo and not used. this helps avoid additional processing of midi cc's
+/// received. one which waited for a song's write keeps the verdict it got as it arrived (Output::SongWrite).
+bool MidiFollow::isFeedbackEcho(int32_t ccNumber) {
+	bool echo = isFeedbackEnabled() && midiEngine.midiFollowFeedbackFilter
+	            && (AudioEngine::audioSampleTimer - timeLastCCSent[ccNumber]) < kSampleRate;
+	return Output::SongWrite::feedbackEchoAsReceived(echo);
 }
 
 /// create default XML file and write defaults

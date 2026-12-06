@@ -47,6 +47,8 @@ TEST_GROUP(ParamRenderValuesTests) {
 	}
 };
 
+// The first read of a collection resolves every parameter from its baseline and clip value and marks the cache current,
+// so rendering starts from the values the clip holds rather than from an empty array.
 TEST(ParamRenderValuesTests, FirstReadResolvesEveryValue) {
 	CHECK_EQUAL(100, read(0));
 	CHECK_EQUAL(250, read(1));
@@ -54,6 +56,9 @@ TEST(ParamRenderValuesTests, FirstReadResolvesEveryValue) {
 	CHECK_EQUAL(parameter_value_epoch, version);
 }
 
+// Reads take the resolved values as they stand until a change is announced (parameterValuesChanged()), which makes the
+// next read resolve them again: rendering doesn't resolve every parameter on every read, yet never keeps a value a
+// change made stale.
 TEST(ParamRenderValuesTests, ReadsReuseResolvedValuesUntilAValueChanges) {
 	CHECK_EQUAL(100, read(0));
 	// Nothing announced a change, so the resolved value is read as it stands.
@@ -63,6 +68,8 @@ TEST(ParamRenderValuesTests, ReadsReuseResolvedValuesUntilAValueChanges) {
 	CHECK_EQUAL(100, read(0));
 }
 
+// A clip value edited after the cache is populated is heard on the next read, while the other parameters keep theirs,
+// so a knob turn isn't lost to a stale resolved value.
 TEST(ParamRenderValuesTests, ClipValueEditAfterPopulationIsRead) {
 	CHECK_EQUAL(250, read(1));
 	clip[1].setValue(260);
@@ -70,6 +77,8 @@ TEST(ParamRenderValuesTests, ClipValueEditAfterPopulationIsRead) {
 	CHECK_EQUAL(100, read(0));
 }
 
+// A baseline changed after the cache is populated, as a Track Link or preset edit does (parameterBaselinesChanged()),
+// is read on the next read, and a clip value keeps its offset from it; otherwise clips would play the old preset value.
 TEST(ParamRenderValuesTests, BaselineEditAfterPopulationIsRead) {
 	CHECK_EQUAL(250, read(1));
 	preset[1] = 220;
@@ -81,6 +90,8 @@ TEST(ParamRenderValuesTests, BaselineEditAfterPopulationIsRead) {
 	CHECK_EQUAL(120, read(0));
 }
 
+// An automated parameter resolves to its curve's current value, as AutoParamData::getValueForRender() gives, rather
+// than its clip value, while unautomated parameters keep theirs.
 TEST(ParamRenderValuesTests, AutomatedParameterReadsItsCurve) {
 	automate(2);
 	CHECK_EQUAL(310, read(2));
@@ -88,6 +99,9 @@ TEST(ParamRenderValuesTests, AutomatedParameterReadsItsCurve) {
 	CHECK_EQUAL(100, read(0));
 }
 
+// Playback advancing a curve writes the parameter's resolved value directly (ParameterPlaybackScope) without announcing
+// a change, so every collection isn't resolved again on each automation step; a change of another parameter outside
+// playback still refreshes them all.
 TEST(ParamRenderValuesTests, PlaybackUpdatesTheResolvedValueWithoutARefresh) {
 	automate(2);
 	CHECK_EQUAL(310, read(2));
@@ -106,6 +120,8 @@ TEST(ParamRenderValuesTests, PlaybackUpdatesTheResolvedValueWithoutARefresh) {
 	CHECK_EQUAL(320, read(2));
 }
 
+// A cloned parameter set, copying its source's storage with a cleared version, resolves from its own clip values rather
+// than reusing the values it copied, and an edit of the clone leaves its source's values alone.
 TEST(ParamRenderValuesTests, CloneResolvesFromItsOwnLayers) {
 	CHECK_EQUAL(250, read(1));
 	// A cloned set copies its source's storage, then points at its own values with a cleared version.

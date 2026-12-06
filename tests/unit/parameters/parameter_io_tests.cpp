@@ -8,6 +8,8 @@
 
 TEST_GROUP(ParameterIOTests){};
 
+// A JSON parameter table reads every value across the full 32-bit range of IDs and values, and leaves the reader at the
+// field after it, so the rest of the song or preset still loads.
 TEST(ParameterIOTests, JsonParameterTablesReadValuesAndLeaveFollowingSibling) {
 	std::string json = R"({"presetMidiValues":{"p0":-2147483648,"p255":2147483647,"p4294967295":42},"next":17})";
 	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
@@ -32,6 +34,8 @@ TEST(ParameterIOTests, JsonParameterTablesReadValuesAndLeaveFollowingSibling) {
 	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
 }
 
+// An empty JSON parameter table stores nothing and doesn't consume the field after it, which would otherwise be lost or
+// misread.
 TEST(ParameterIOTests, EmptyJsonParameterTableDoesNotConsumeNextValue) {
 	std::string json = R"({"presetMidiValues":{},"next":17})";
 	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
@@ -42,6 +46,8 @@ TEST(ParameterIOTests, EmptyJsonParameterTableDoesNotConsumeNextValue) {
 	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
 }
 
+// Fields of a JSON parameter table which aren't valid IDs, e.g. a later format's nested object, a negative, malformed
+// or overflowing ID, are skipped whole, so the parameters and fields after them still load.
 TEST(ParameterIOTests, UnknownJsonFieldsAreSkippedWithoutLosingNextParameter) {
 	std::string json = R"({"values":{"future":{"nested":1},"p-1":2,"p1x":3,"p4294967296":9,"p2":4},"next":17})";
 	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
@@ -57,6 +63,8 @@ TEST(ParameterIOTests, UnknownJsonFieldsAreSkippedWithoutLosingNextParameter) {
 	STRCMP_EQUAL("next", reader.readNextTagOrAttributeName());
 }
 
+// Skipping an unknown field ignores braces and escaped quotes inside its strings; counting them would end the skip in
+// the wrong place, losing the parameters and fields after it.
 TEST(ParameterIOTests, UnknownJsonValuesIgnoreBracesAndQuotesInStrings) {
 	std::string json = R"({"values":{"future":{"nested":"}","escaped":"\"{"},"note":"a\"}b","p2":4},"next":17})";
 	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
@@ -73,6 +81,8 @@ TEST(ParameterIOTests, UnknownJsonValuesIgnoreBracesAndQuotesInStrings) {
 	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
 }
 
+// An unknown field whose value is true, false or null is skipped whole, without consuming the parameter or field after
+// it.
 TEST(ParameterIOTests, UnknownJsonLiteralsDoNotConsumeFollowingParameters) {
 	std::string json = R"({"values":{"enabled":true,"disabled":false,"optional":null,"p2":4},"next":17})";
 	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
@@ -106,6 +116,9 @@ TEST(ParameterIOTests, UnknownJsonNumbersDoNotConsumeFollowingParameters) {
 	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
 }
 
+// Only route IDs naming a real parameter and source, directly or as a route's depth, are valid
+// (PatchCableSet::isValidParamId()), so an ID read from a file with a reserved bit cleared, or naming no parameter or
+// source, or a parameter alone, isn't loaded as a route patching would misclassify.
 TEST(ParameterIOTests, OnlyCanonicalRouteIdsAreValid) {
 	ParamDescriptor direct;
 	direct.setToHaveParamAndSource(0, static_cast<PatchSource>(1));
@@ -172,6 +185,8 @@ TEST(ParameterIOTests, ANestedJsonNamedParameterValueIsSkippedWhole) {
 }
 // NOLINTEND(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
 
+// An XML parameter table is read by the same reader as JSON, getting the same values and leaving the following element
+// to be read, so both formats load a song's parameters alike.
 TEST(ParameterIOTests, XmlParameterTablesUseTheSameReaderAndPreserveSiblings) {
 	std::string xml = "<values p0=\"-100\" p255=\"200\"/><next>17</next>";
 	XMLDeserializer reader;

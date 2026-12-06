@@ -201,14 +201,19 @@ public:
 		// message. Live expression the message carries is handled as it arrives. An edit recording automation into
 		// timelineCounter doesn't wait, as it needs the position it's made at: it stays in that clip, which writes it
 		// from a copy taken before its first write, or goes to the clone arrangement recording makes of it
-		// (addArrangementOnlyClip()). When the message comes back for the handlers which waited, the one which
-		// records is passed over.
+		// (addArrangementOnlyClip()). The message keeps the clips which recorded it, and when it comes back for the
+		// handlers which waited, those are passed over, whether or not they record by then.
 		[[nodiscard]] static bool waitForParameterInput(TimelineCounter const* timelineCounter);
+		// Whether MIDI Follow's feedback filter takes the message being handled for an echo of the value it sent:
+		// echo_now, its verdict as the message arrives, which is kept with a message which waits and used when it
+		// comes back. By then the echo's time may have run out.
+		[[nodiscard]] static bool feedbackEchoAsReceived(bool echo_now);
 		// The MIDI dispatch brackets each message it hands the handlers, keeping it if one of them wanted it.
 		static void beginInput();
 		static void endInput(const WaitingInput& input);
 		// Handling the input which waited, once the song is written: only the parameter handlers run, as everything
-		// else was handled as it arrived. Undo records are taken under the save screen too.
+		// else was handled as it arrived, and none of them records automation, as an edit which recorded didn't wait.
+		// Undo records are taken under the save screen too.
 		[[nodiscard]] static bool replaying() { return replaying_; }
 		// Adds a clip which is only in the arrangement. While the song is written its clips have the indexes their
 		// instances are written with (Song::setupClipIndexesForSaving()), so one added then, e.g. cloned by

@@ -71,6 +71,9 @@ TEST_GROUP(ParamManagerTests) {
 	}
 };
 
+// A sound's unpatched, patched and patch cable collections are set up in one allocation
+// (ParamManager::setupWithPatching()), each aligned and in its own part of it, so they hold their values
+// independently. Overlapping or misaligned collections would corrupt each other's parameters or fault on access.
 TEST(ParamManagerTests, PatchedSetupUsesOneAlignedAllocation) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
@@ -84,6 +87,8 @@ TEST(ParamManagerTests, PatchedSetupUsesOneAlignedAllocation) {
 	CHECK_EQUAL(0, manager.getPatchCableSet()->numPatchCables);
 }
 
+// Destroying a manager frees its shared block, every collection's automation, the cable set's destination tables and
+// the expression set, each exactly once, so discarding a clip neither leaks memory nor frees anything twice.
 TEST(ParamManagerTests, DestructionReleasesAllCollectionsAndSharedBlock) {
 	{
 		ParamManager manager;
@@ -102,6 +107,9 @@ TEST(ParamManagerTests, DestructionReleasesAllCollectionsAndSharedBlock) {
 	CHECK_EQUAL(allocationAttempts(), freeCount());
 }
 
+// Setting a manager up again for another layout frees the previous main collections and moves the same expression set,
+// with its values and automated flags, to the new layout's expression slot. Otherwise each change of layout would leak
+// the old collections or lose the clip's expression parameters.
 TEST(ParamManagerTests, RepeatedSetupPreservesExpressionAndReleasesOldCollections) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
@@ -123,6 +131,8 @@ TEST(ParamManagerTests, RepeatedSetupPreservesExpressionAndReleasesOldCollection
 	checkPatchedLayout(manager);
 }
 
+// Removing only the main collections (ParamManager::destructAndForgetMainParamCollections()) keeps the expression set
+// and its automation; removing the rest frees it, and destroying the manager afterwards frees nothing twice.
 TEST(ParamManagerTests, RemovingMainCollectionsRetainsExpression) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
@@ -139,6 +149,8 @@ TEST(ParamManagerTests, RemovingMainCollectionsRetainsExpression) {
 	// Destruction after explicit cleanup must be harmless.
 }
 
+// A clone with automation, as of a duplicated clip, owns its own copy of every collection, cable and automation node.
+// Shared nodes would let editing the copy change the original, and destroying either would free the other's.
 TEST(ParamManagerTests, CloneOwnsIndependentCollectionsAndAutomation) {
 	ParamManager source;
 	CHECK(source.setupWithPatching() == Error::NONE);
@@ -175,6 +187,9 @@ TEST(ParamManagerTests, CloneAllocatesOneMainBlockAndSeparateExpressionBlock) {
 	checkPatchedLayout(clone);
 }
 
+// Cloning into a manager which already has collections frees its main ones, takes copies of the source's and keeps its
+// own expression set rather than the source's, clearing the slots left over from its longer layout. Otherwise the old
+// collections would leak, or the clip would lose its expression parameters or keep stale collection pointers.
 TEST(ParamManagerTests, CloneReplacesDestinationMainCollectionsButRetainsExpression) {
 	ParamManager source;
 	CHECK(source.setupUnpatched() == Error::NONE);
@@ -196,6 +211,9 @@ TEST(ParamManagerTests, CloneReplacesDestinationMainCollectionsButRetainsExpress
 	}
 }
 
+// Stealing (ParamManager::stealParamCollectionsFrom()) moves the source's main collections without allocating, frees
+// the destination's old ones and, by default, leaves each manager its own expression set. The destination's
+// collections, automation included, then survive the source's destruction.
 TEST(ParamManagerTests, StealReleasesDestinationAndKeepsBothExpressionsByDefault) {
 	ParamManager source;
 	CHECK(source.setupWithPatching() == Error::NONE);
@@ -220,6 +238,8 @@ TEST(ParamManagerTests, StealReleasesDestinationAndKeepsBothExpressionsByDefault
 	CHECK_EQUAL(11, firstNodeValue(destination.getUnpatchedParamSet()->params[0]));
 }
 
+// Stealing with expression parameters into a manager without any moves the source's expression set across with its
+// main collections, leaving the source empty, so the clip's expression parameters are neither lost nor leaked.
 TEST(ParamManagerTests, StealTransfersExpressionWhenDestinationHasNone) {
 	ParamManager source;
 	CHECK(source.setupWithPatching() == Error::NONE);
@@ -232,6 +252,8 @@ TEST(ParamManagerTests, StealTransfersExpressionWhenDestinationHasNone) {
 	CHECK_EQUAL(2, held());
 }
 
+// Stealing with expression parameters into a manager which already has them keeps the destination's and frees the
+// source's, leaving the source empty rather than leaking its expression set.
 TEST(ParamManagerTests, StealDiscardsSourceExpressionWhenDestinationAlreadyHasOne) {
 	ParamManager source;
 	CHECK(source.setupWithPatching() == Error::NONE);
@@ -246,6 +268,8 @@ TEST(ParamManagerTests, StealDiscardsSourceExpressionWhenDestinationAlreadyHasOn
 	CHECK_EQUAL(2, held());
 }
 
+// A manager stealing from itself keeps its collections and frees nothing: releasing its own collections first would
+// leave it pointing at freed memory.
 TEST(ParamManagerTests, SelfStealDoesNothing) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
@@ -258,6 +282,8 @@ TEST(ParamManagerTests, SelfStealDoesNothing) {
 	CHECK_EQUAL(0, freeCount());
 }
 
+// When there is no memory for a new layout, setting up fails without freeing anything, leaving the existing main and
+// expression collections in place, rather than a clip with none of its parameters.
 TEST(ParamManagerTests, SetupFailurePreservesExistingCollections) {
 	ParamManager manager;
 	CHECK(manager.setupUnpatched() == Error::NONE);
@@ -306,6 +332,8 @@ TEST(ParamManagerTests, ASoundsUnpatchedSetKeepsItsResolvedValuesInTheSharedBloc
 	CHECK_EQUAL(2, held());
 }
 
+// Failing to allocate an expression set reports the failure and leaves no expression set, with the main collections
+// and their layout untouched.
 TEST(ParamManagerTests, ExpressionAllocationFailureLeavesMainCollectionsIntact) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
@@ -316,6 +344,8 @@ TEST(ParamManagerTests, ExpressionAllocationFailureLeavesMainCollectionsIntact) 
 	checkPatchedLayout(manager);
 }
 
+// A clone failing for lack of memory, at either the main block or the expression set, frees what it had allocated and
+// leaves both the destination's existing collections and the source untouched, so neither leaks nor loses parameters.
 TEST(ParamManagerTests, CloneAllocationFailuresPreserveSourceAndDestination) {
 	// Fail either the main block or the subsequent expression allocation.
 	for (size_t successful = 0; successful < 2; ++successful) {
@@ -334,6 +364,9 @@ TEST(ParamManagerTests, CloneAllocationFailuresPreserveSourceAndDestination) {
 	}
 }
 
+// A byte-wise copy of a manager, as a cloned clip's note rows are, gets its own collections and expression set from
+// ParamManager::beenCloned(), with the automation copied. Destroying the copy then frees only its own collections, not
+// the original's.
 TEST(ParamManagerTests, BeenClonedRepairsShallowCopyWithoutFreeingOriginal) {
 	ParamManager source;
 	CHECK(source.setupWithPatching() == Error::NONE);
@@ -352,6 +385,9 @@ TEST(ParamManagerTests, BeenClonedRepairsShallowCopyWithoutFreeingOriginal) {
 	CHECK_EQUAL(22, firstNodeValue(source.getPatchedParamSet()->params[0]));
 }
 
+// When ParamManager::beenCloned() runs out of memory, the byte-wise copy forgets every collection pointer it borrowed
+// from the original, expression set included. Keeping any would free the original's collections when the copy is
+// destroyed, leaving the original clip with freed parameters.
 TEST(ParamManagerTests, FailedBeenClonedClearsBorrowedPointers) {
 	for (size_t successful = 0; successful < 2; ++successful) {
 		ParamManager source;
@@ -370,6 +406,9 @@ TEST(ParamManagerTests, FailedBeenClonedClearsBorrowedPointers) {
 	}
 }
 
+// Setting a sound's manager up for MIDI frees its patched block and keeps its expression set after the new MIDI
+// collection, and a clone of the result gets its own MIDI collection and expression set. Otherwise a clip changed to a
+// MIDI instrument would leak its old parameters or lose its expression parameters.
 TEST(ParamManagerTests, MIDISetupReplacesPatchedBlockAndPreservesExpression) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
@@ -387,6 +426,8 @@ TEST(ParamManagerTests, MIDISetupReplacesPatchedBlockAndPreservesExpression) {
 	CHECK(clone.getExpressionParamSet() != expression);
 }
 
+// Cloning a manager with no collections succeeds without allocating, and cloning one with only an expression set gives
+// an independent copy of that set and its automation, with no main collections.
 TEST(ParamManagerTests, EmptyAndExpressionOnlyManagersCanBeCloned) {
 	ParamManager source;
 	ParamManager destination;
@@ -400,6 +441,8 @@ TEST(ParamManagerTests, EmptyAndExpressionOnlyManagersCanBeCloned) {
 	CHECK_EQUAL(66, firstNodeValue(destination.getExpressionParamSet()->params[0]));
 }
 
+// A clone without automation, as a clip taking on another's parameters makes, keeps the clip values but none of the
+// automation, rather than sharing the source's nodes, which would be freed or edited through the clone.
 TEST(ParamManagerTests, CloneWithoutAutomationKeepsValuesButDoesNotShareNodes) {
 	ParamManager source;
 	CHECK(source.setupWithPatching() == Error::NONE);
@@ -415,6 +458,8 @@ TEST(ParamManagerTests, CloneWithoutAutomationKeepsValuesButDoesNotShareNodes) {
 	CHECK_EQUAL(22, firstNodeValue(source.getPatchedParamSet()->params[0]));
 }
 
+// A clone keeps an unautomated clip value's whole offset from its preset, even the part hidden while a raised preset
+// saturates it, so when the preset returns the clone reads the same value as the original rather than a clamped one.
 TEST(ParamManagerTests, CloneKeepsAnUnautomatedParameterSaturatedOffset) {
 	ParamManager source;
 	CHECK(source.setupWithPatching() == Error::NONE);
@@ -433,6 +478,8 @@ TEST(ParamManagerTests, CloneKeepsAnUnautomatedParameterSaturatedOffset) {
 	CHECK_EQUAL(INT32_MAX - 10, destination.getPatchedParamSet()->params[0].getCurrentValue());
 }
 
+// A JSON expression data object loads its pitch bend automation and leaves the reader at the field after it, so the
+// clip's following fields still load.
 TEST(ParamManagerTests, JsonExpressionDataLoadsAutomationAndTheFollowingField) {
 	std::string json = R"({"expressionData":{"pitchBend":"0x000000640000006400000000"},"next":17})";
 	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
@@ -447,6 +494,8 @@ TEST(ParamManagerTests, JsonExpressionDataLoadsAutomationAndTheFollowingField) {
 	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
 }
 
+// An empty JSON expression data object loads no automation and doesn't consume the field after it, here the bend
+// range, which would otherwise be lost.
 TEST(ParamManagerTests, EmptyJsonExpressionDataLeavesTheFollowingField) {
 	std::string json = R"({"expressionData":{},"bendRange":7})";
 	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
@@ -473,6 +522,8 @@ TEST(ParamManagerTests, ShiftingAnAutomatedValueShiftsWhatRemovingTheAutomationL
 	CHECK_EQUAL(150, patched->params[0].getCurrentValue());
 }
 
+// Shifting an automated volume by decibels (ParamSet::shiftParamVolumeByDB()), as an old song's resonance compensation
+// does, shifts its clip value as well as its nodes, so removing the automation leaves the compensated volume.
 TEST(ParamManagerTests, ShiftingAnAutomatedVolumeShiftsWhatRemovingTheAutomationLeaves) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);

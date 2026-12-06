@@ -197,6 +197,8 @@ TEST(ParameterSaveTests, ASongKeepsADepthRouteWhosePrimaryRouteIsMissing) {
 	}
 }
 
+// A MIDI CC's curve edited while it saves, as playback or MIDI input during the write may, is written as it was when
+// its write began, from one copy, so the file never holds a curve made of two versions.
 TEST(ParameterSaveTests, MidiCurveEditedDuringSaveIsWrittenFromOneCopy) {
 	ParamManager manager;
 	CHECK(manager.setupMIDI() == Error::NONE);
@@ -220,6 +222,8 @@ TEST(ParameterSaveTests, MidiCurveEditedDuringSaveIsWrittenFromOneCopy) {
 	CHECK(written.reported == Error::NONE);
 }
 
+// A CC added while the MIDI parameters save, even one inserted before the CC being written, is still created, and the
+// save writes no CC twice; a moved entry written again would duplicate it in the file.
 TEST(ParameterSaveTests, MidiCCAddedDuringSaveIsCreatedAndEachCCIsWrittenOnce) {
 	ParamManager manager;
 	CHECK(manager.setupMIDI() == Error::NONE);
@@ -242,6 +246,8 @@ TEST(ParameterSaveTests, MidiCCAddedDuringSaveIsCreatedAndEachCCIsWrittenOnce) {
 	CHECK_EQUAL(1, occurrences(written.bytes, "cc=75"));
 }
 
+// In JSON, each MIDI CC's layered value is written as a string which reads back as the same clip value and curve, so a
+// song's MIDI automation survives saving and loading.
 TEST(ParameterSaveTests, JsonMidiCCsAreWrittenAsReadableStrings) {
 	ParamManager manager;
 	CHECK(manager.setupMIDI() == Error::NONE);
@@ -281,6 +287,8 @@ TEST(ParameterSaveTests, JsonMidiCCsAreWrittenAsReadableStrings) {
 	CHECK(reader.match('}'));
 }
 
+// Expression automation started once its parameter has been chosen to write is left out of the save, which writes the
+// parameter as it was then, while the automation itself is kept.
 TEST(ParameterSaveTests, ExpressionAutomationStartedDuringSaveIsWrittenFromOneCopy) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
@@ -302,6 +310,8 @@ TEST(ParameterSaveTests, ExpressionAutomationStartedDuringSaveIsWrittenFromOneCo
 	CHECK(expression->params[0].isAutomated());
 }
 
+// A parameter's copy (AutoParamSnapshot) writes the clip value and curve as they were when copied, though each write
+// lets playback and MIDI input change the parameter, so the saved string is consistent.
 TEST(ParameterSaveTests, LayeredStringIsWrittenFromOneCopyWhileTheParameterChanges) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
@@ -396,6 +406,8 @@ TEST(ParameterSaveTests, CopyingAParameterToWriteItAnnouncesNothing) {
 	live.deleteAutomationBasicForSetup();
 }
 
+// Reading a layered string without memory for its nodes reports running out of memory and leaves the parameter
+// unautomated, rather than loading a partial curve silently.
 TEST(ParameterSaveTests, LayeredStringReportsNodesItCouldNotHold) {
 	ClipParamValue clip;
 	AutoParam saved;
@@ -480,6 +492,8 @@ constexpr char const* kUnreadableExpressionStrings[] = {
     "pitchBendLayered", "2:00000010", "yExpressionLayered", "1:0000000500000004w7FFFFFFFFFFFFFFF0000000800000001",
     "pressureLayered",  "1:0000004D"};
 
+// Unreadable layered strings in a JSON song's expression data are read past, loading no curve from them, so the
+// parameters and fields after them still load.
 TEST(ParameterSaveTests, UnreadableJsonStringsLeaveFollowingParametersReadable) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);
@@ -503,6 +517,8 @@ TEST(ParameterSaveTests, UnreadableJsonStringsLeaveFollowingParametersReadable) 
 	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
 }
 
+// Unreadable layered strings in an XML song's expression data are passed over as in JSON, so the parameters and
+// elements after them still load.
 TEST(ParameterSaveTests, UnreadableXmlStringsLeaveFollowingParametersReadable) {
 	ParamManager manager;
 	CHECK(manager.setupWithPatching() == Error::NONE);

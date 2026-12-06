@@ -307,6 +307,8 @@ public:
 // NOLINTBEGIN(cppcoreguidelines-owning-memory,bugprone-throwing-static-initialization,readability-function-cognitive-complexity)
 TEST_GROUP(TrackLinkTests){};
 
+// A Track Link edit of a route sets its shared strength and creates the route in every clip of the output, as one
+// undoable record, so all the clips play the route.
 TEST(TrackLinkTests, LinkedEditCreatesTheRouteInEveryClip) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -318,6 +320,9 @@ TEST(TrackLinkTests, LinkedEditCreatesTheRouteInEveryClip) {
 	CHECK_EQUAL(1, LinkedWorld::numUndoRecords());
 }
 
+// A control addressing a route its clip lacks leaves creating it to the linked edit (Output::linkedEditCreatesRoute()),
+// which creates it everywhere only once all clips have room; an edit of a region, or without Track Link, edits the
+// clip's own route.
 TEST(TrackLinkTests, AControlOfAMissingRouteLeavesItToTheLinkedEdit) {
 	LinkedWorld world;
 	world.addRoute(world.a, kRoute, kStrength);
@@ -343,6 +348,8 @@ TEST(TrackLinkTests, AnOwnerWithoutKnobParametersLeavesNoCollection) {
 	CHECK_EQUAL(0, lookup->paramId);
 }
 
+// A linked edit which would need a slot in a clip with every route slot used fails before changing anything, so no clip
+// gets the route alone and no undo is recorded; clearing the route needs no slot and succeeds.
 TEST(TrackLinkTests, ALinkedEditNeedingAFullClipsSlotChangesNothingButClearingNeedsNone) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -364,6 +371,8 @@ TEST(TrackLinkTests, ALinkedEditNeedingAFullClipsSlotChangesNothingButClearingNe
 	CHECK_FALSE(LinkedWorld::hasRoute(world.c.paramManager, kRoute));
 }
 
+// Setting a route's shared strength to the value it already has still creates the route in a clip which lacks it,
+// recording one undo, so the clips don't stay out of step.
 TEST(TrackLinkTests, AnUnchangedSharedValueRestoresARouteAClipLacks) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -375,6 +384,8 @@ TEST(TrackLinkTests, AnUnchangedSharedValueRestoresARouteAClipLacks) {
 	CHECK_EQUAL(1, LinkedWorld::numUndoRecords());
 }
 
+// Undo removes the routes a linked edit created from backed-up managers as well as clips, and clearing a route removes
+// it from them too; otherwise each edit and undo would leave a route behind until a backup filled.
 TEST(TrackLinkTests, UndoingLinkedEditsLeavesNoRoutesInBackups) {
 	LinkedWorld world;
 	ParamManager& backup = world.addBackup();
@@ -406,6 +417,8 @@ TEST(TrackLinkTests, UndoingLinkedEditsLeavesNoRoutesInBackups) {
 	CHECK_EQUAL(0, LinkedWorld::cables(backup).numPatchCables);
 }
 
+// Redo recreates the routes undo deleted with the polarities they had, in clips and backups, and each cycle restores
+// the polarities from its own deletion rather than an earlier one's.
 TEST(TrackLinkTests, EachUndoAndRedoRestoresThePolaritiesItsDeletionLeft) {
 	LinkedWorld world;
 	ParamManager& backup = world.addBackup();
@@ -440,6 +453,8 @@ TEST(TrackLinkTests, EachUndoAndRedoRestoresThePolaritiesItsDeletionLeft) {
 	CHECK(standard == LinkedWorld::polarity(backup, kRoute));
 }
 
+// Undoing a linked clear restores each clip's route with the polarity it had, so a clip whose route had a polarity
+// other than the default doesn't get the default back.
 TEST(TrackLinkTests, UndoingALinkedClearRestoresTheDeletedPolarities) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);

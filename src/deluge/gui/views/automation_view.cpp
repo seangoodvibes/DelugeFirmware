@@ -2602,6 +2602,10 @@ void AutomationView::modEncoderAction(int32_t whichModEncoder, int32_t offset) {
 	ModelStackWithThreeMainThings* modelStackWithThreeMainThings = nullptr;
 	ModelStackWithAutoParam* modelStackWithParam = nullptr;
 
+	// if user holding a node down, or we're in pad selection mode
+	// we'll adjust the value of the selected parameter being automated at the step selected
+	bool is_step_editing = isUIModeActive(UI_MODE_NOTES_PRESSED) || padSelectionOn;
+
 	if (onArrangerView) {
 		modelStackWithThreeMainThings = currentSong->setupModelStackWithSongAsTimelineCounter(modelStackMemory);
 		modelStackWithParam =
@@ -2612,11 +2616,12 @@ void AutomationView::modEncoderAction(int32_t whichModEncoder, int32_t offset) {
 		Clip* clip = getCurrentClip();
 		// As the gold knobs: a linked edit of a route or MIDI CC this clip lacks, with no pad selected, goes to the
 		// shared baseline, which creates it in every clip once all of them have room. Looking it up to edit doesn't
-		// create it here first, which a refused edit would leave in this clip only.
+		// create it here first, which a refused edit would leave in this clip only. A step edit creates it where it
+		// writes, once the pad is known to be in the clip
+		// (AutomationEditorLayoutModControllable::createParamForWrite()).
 		modelStackWithParam = getModelStackWithParamForClip(modelStackWithTimelineCounter, clip);
-		if (modelStackWithParam != nullptr && modelStackWithParam->autoParam == nullptr
-		    && !Output::linkedEditCreatesRoute(modelStackWithParam,
-		                                       isUIModeActive(UI_MODE_NOTES_PRESSED) || padSelectionOn)) {
+		if (modelStackWithParam != nullptr && modelStackWithParam->autoParam == nullptr && !is_step_editing
+		    && !Output::linkedEditCreatesRoute(modelStackWithParam, false)) {
 			modelStackWithParam = getModelStackWithParamForClip(modelStackWithTimelineCounter, clip, kNoParamID,
 			                                                    params::Kind::NONE, true);
 		}
@@ -2624,15 +2629,12 @@ void AutomationView::modEncoderAction(int32_t whichModEncoder, int32_t offset) {
 
 	// if we don't have a model stack or auto param, then no parameter to edit, so return early
 	if (!modelStackWithParam
-	    || (!modelStackWithParam->autoParam && !Output::linkedEditCreatesRoute(modelStackWithParam, false))) {
+	    || (!modelStackWithParam->autoParam && (!is_step_editing || modelStackWithParam->paramCollection == nullptr)
+	        && !Output::linkedEditCreatesRoute(modelStackWithParam, false))) {
 		return;
 	}
 
 	int32_t effectiveLength = getEffectiveLength(modelStackWithTimelineCounter);
-
-	// if user holding a node down, or we're in pad selection mode
-	// we'll adjust the value of the selected parameter being automated at the step selected
-	bool is_step_editing = isUIModeActive(UI_MODE_NOTES_PRESSED) || padSelectionOn;
 
 	if (is_step_editing) {
 		if ((instrumentClipView.numEditPadPresses > 0

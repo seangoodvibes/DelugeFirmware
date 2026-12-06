@@ -32,6 +32,9 @@ TEST_GROUP(AutoParamTests) {
 	}
 };
 
+// A curve copied for saving onto a clip value detached from its baseline (AutoParamSnapshot) writes the same layered
+// string the live parameter did when copied, even if the baseline changes or playback moves the live curve during the
+// write: a song file could otherwise pair a clip value and curve from different moments.
 TEST(AutoParamTests, CopiedCurveIsWrittenAgainstADetachedClipValue) {
 	int32_t baseline = 100;
 	ClipParamValue live_clip;
@@ -58,18 +61,24 @@ TEST(AutoParamTests, CopiedCurveIsWrittenAgainstADetachedClipValue) {
 	STRCMP_EQUAL(expected.bytes.c_str(), written.bytes.c_str());
 }
 
+// A parameter without automation takes its value from its clip value and follows each change to it; otherwise a clip's
+// edits to the parameter wouldn't reach the sound.
 TEST(AutoParamTests, UnautomatedValueFollowsClipScalar) {
 	CHECK_EQUAL(125, param.getCurrentValue());
 	clip.setValue(145);
 	CHECK_EQUAL(145, param.getCurrentValue());
 }
 
+// Automation nodes are stored as offsets from the clip value rather than as absolute values, so the curve can follow a
+// later change to the clip value or to the baseline beneath it.
 TEST(AutoParamTests, NodesStoreOffsetsFromClipScalar) {
 	addCurve();
 	CHECK_EQUAL(10, param.editNodes().getElement(0)->offset);
 	CHECK_EQUAL(30, param.editNodes().getElement(1)->offset);
 }
 
+// Interpolating between relative nodes gives the absolute value between them, and playback taking that value sets the
+// parameter's current value while leaving its clip value, which the nodes are relative to, unchanged.
 TEST(AutoParamTests, InterpolatesRelativeNodes) {
 	addCurve();
 	// The same core evaluator is called by the model-stack playback wrapper.
@@ -79,6 +88,8 @@ TEST(AutoParamTests, InterpolatesRelativeNodes) {
 	CHECK_EQUAL(125, param.getClipValue());
 }
 
+// Changing the clip value shifts the whole automated curve by the same amount without rewriting any node, so editing an
+// automated parameter moves its curve rather than flattening or distorting it.
 TEST(AutoParamTests, ClipScalarChangeShiftsCurveWithoutRewritingNodes) {
 	addCurve();
 	clip.setValue(145);
@@ -87,6 +98,8 @@ TEST(AutoParamTests, ClipScalarChangeShiftsCurveWithoutRewritingNodes) {
 	CHECK_EQUAL(30, param.editNodes().getElement(1)->offset);
 }
 
+// A change to the output's baseline moves the clip value and its automated curve with it, leaving the nodes' stored
+// offsets untouched, so a preset edit reaches every clip's automation.
 TEST(AutoParamTests, PresetChangeShiftsCurveWithoutRewritingNodes) {
 	addCurve();
 	preset = 110;
@@ -95,6 +108,8 @@ TEST(AutoParamTests, PresetChangeShiftsCurveWithoutRewritingNodes) {
 	CHECK_EQUAL(10, param.editNodes().getElement(0)->offset);
 }
 
+// Setting the clip value back to the baseline keeps the automation, now relative to the baseline: returning a clip to
+// its preset's value mustn't delete or flatten its curve.
 TEST(AutoParamTests, RestoringScalarToPresetRetainsRelativeCurve) {
 	addCurve();
 	clip.setValue(preset);
@@ -102,6 +117,8 @@ TEST(AutoParamTests, RestoringScalarToPresetRetainsRelativeCurve) {
 	CHECK_EQUAL(2, param.editNodes().getNumElements());
 }
 
+// Deleting automation returns the parameter to its clip value, discarding the value playback last took from the curve,
+// so clearing automation doesn't leave the parameter stuck where the curve happened to be.
 TEST(AutoParamTests, DeleteAutomationRestoresScalarFromBeforeAutomation) {
 	addCurve();
 	param.grabValueFromPos(8, 32);
@@ -111,6 +128,8 @@ TEST(AutoParamTests, DeleteAutomationRestoresScalarFromBeforeAutomation) {
 	CHECK_EQUAL(0, param.getAutomationOffset());
 }
 
+// The legacy parameter string holds the value playback last took from the curve, then each node as an absolute value
+// with its position and interpolation flag, the form existing files use, rather than the offsets held in memory.
 TEST(AutoParamTests, WritesEvaluatedValueAndAbsoluteNodes) {
 	addCurve();
 	param.grabValueFromPos(8, 32);
@@ -119,6 +138,9 @@ TEST(AutoParamTests, WritesEvaluatedValueAndAbsoluteNodes) {
 	STRCMP_EQUAL("0x0000009100000087000000000000009B80000010", writer.bytes.c_str());
 }
 
+// Reading the legacy string's absolute nodes, then restoring the clip value saved separately
+// (AutoParamData::setClipValueKeepingCurve()), gives back the relative nodes and values the parameter had when written,
+// so a song saved in that form loads with its automation unchanged.
 TEST(AutoParamTests, ReadingAbsoluteNodesAndRestoringScalarReconstructsOffsets) {
 	MemoryDeserializer reader;
 	reader.bytes = "0x0000009100000087000000000000009B80000010";
@@ -131,6 +153,8 @@ TEST(AutoParamTests, ReadingAbsoluteNodesAndRestoringScalarReconstructsOffsets) 
 	CHECK_EQUAL(145, param.getValueAtPos(8, 32));
 }
 
+// A value written in decimal, as older files have it, reads as the parameter's value and removes any automation already
+// there, e.g. on a cloned parameter manager being overwritten, which would otherwise keep a curve the file lacks.
 TEST(AutoParamTests, ReadsLegacyDecimalScalarAndRemovesExistingCurve) {
 	addCurve();
 	MemoryDeserializer reader;
@@ -162,6 +186,8 @@ TEST_GROUP(BoundParamDataTests) {
 	}
 };
 
+// A cloned parameter owns its own nodes and follows its own clip value: changing the copy's clip value or deleting its
+// curve leaves the original's untouched, as a clip copied from another must be independent of it.
 TEST(BoundParamDataTests, AutoParamCloneOwnsIndependentCurveAndScalar) {
 	CHECK(original.param.setNodeAtPos(0, 135, false) >= 0);
 	CHECK(original.param.setNodeAtPos(16, 155, true) >= 0);
@@ -175,6 +201,8 @@ TEST(BoundParamDataTests, AutoParamCloneOwnsIndependentCurveAndScalar) {
 	CHECK_TRUE(original.param.isAutomated());
 }
 
+// Interpolation from the last node to the first wraps across the loop end, so automation ramps smoothly from the end of
+// a clip back to its start rather than jumping.
 TEST(AutoParamTests, InterpolatesAcrossLoopBoundary) {
 	CHECK(param.setNodeAtPos(4, 135, true) >= 0);
 	CHECK(param.setNodeAtPos(20, 155, true) >= 0);
@@ -183,6 +211,8 @@ TEST(AutoParamTests, InterpolatesAcrossLoopBoundary) {
 	CHECK_EQUAL(135, param.getValueAtPos(4, 32));
 }
 
+// On a timeline without a loop (an infinite length), the value before the first node is the first node's and after the
+// last node the last node's, rather than interpolating towards a wrap which never comes.
 TEST(AutoParamTests, InfiniteTimelineHoldsEndpointsOutsideCurve) {
 	CHECK(param.setNodeAtPos(4, 135, true) >= 0);
 	CHECK(param.setNodeAtPos(20, 155, true) >= 0);
@@ -190,6 +220,8 @@ TEST(AutoParamTests, InfiniteTimelineHoldsEndpointsOutsideCurve) {
 	CHECK_EQUAL(155, param.getValueAtPos(28, INT32_MAX));
 }
 
+// Exactly at a stepped (non-interpolated) node, forward playback takes the node's new value and reverse playback the
+// value before it, so a clip played backwards steps at the same place as forwards.
 TEST(AutoParamTests, ReversePlaybackSelectsLeftValueAtSteppedNode) {
 	CHECK(param.setNodeAtPos(0, 135, false) >= 0);
 	CHECK(param.setNodeAtPos(16, 155, false) >= 0);
@@ -197,6 +229,9 @@ TEST(AutoParamTests, ReversePlaybackSelectsLeftValueAtSteppedNode) {
 	CHECK_EQUAL(135, param.getValueAtPos(16, 32, true));
 }
 
+// After its automation is deleted, the parameter stays bound to its clip value and follows baseline changes, and a
+// curve recorded afterwards is relative to that clip value again; otherwise a parameter whose automation was cleared
+// would stop following its preset.
 TEST(AutoParamTests, DeletingAndRecreatingCurveRetainsClipBinding) {
 	addCurve();
 	param.grabValueFromPos(8, 32);
@@ -212,6 +247,8 @@ TEST(AutoParamTests, DeletingAndRecreatingCurveRetainsClipBinding) {
 	CHECK_EQUAL(135, param.getCurrentValue());
 }
 
+// A parameter without a clip value, as MIDI and unbound patch cables use, holds any 32-bit value, including both
+// extremes, without allocating curve storage, so an unautomated parameter costs no memory for it.
 TEST(AutoParamTests, UnboundParametersKeepFullWidthValuesWithoutAllocating) {
 	AutoParamData standalone;
 	standalone.setCurrentValueBasicForSetup(INT32_MIN);
@@ -222,6 +259,9 @@ TEST(AutoParamTests, UnboundParametersKeepFullWidthValuesWithoutAllocating) {
 	POINTERS_EQUAL(nullptr, standalone.editNodes().get());
 }
 
+// Undo and redo swap the parameter's curve and clip value with the recorded ones, each restoring exactly what was
+// recorded, while the parameter stays bound to its clip value, so a value restored still follows a later baseline
+// change.
 TEST(AutoParamTests, UndoAndRedoSwapCurveOwnershipWithoutLosingScalarBinding) {
 	addCurve();
 	param.grabValueFromPos(8, 32);
@@ -246,6 +286,8 @@ TEST(AutoParamTests, UndoAndRedoSwapCurveOwnershipWithoutLosingScalarBinding) {
 	CHECK_EQUAL(109, param.getCurrentValue());
 }
 
+// A clone takes its source's current value from the curve, then follows its own clip value: a change to the copy's clip
+// value shifts only the copy, and deleting its automation returns it to its own clip value.
 TEST(BoundParamDataTests, ClonePreservesEvaluatedCurveAndIndependentScalar) {
 	CHECK(original.param.setNodeAtPos(0, 135, false) >= 0);
 	CHECK(original.param.setNodeAtPos(16, 155, true) >= 0);
@@ -259,6 +301,9 @@ TEST(BoundParamDataTests, ClonePreservesEvaluatedCurveAndIndependentScalar) {
 	CHECK_EQUAL(160, copy.param.getCurrentValue());
 }
 
+// Reading a parameter for its clip value (AutoParamData::getValueForClip()), as a collection does, gives the curve's
+// value shifted to the current clip value and baseline, even after a baseline change nobody announced, and the clip
+// value itself once automation is deleted, so no cache needs invalidating first.
 TEST(AutoParamTests, CollectionReadFollowsBaseChangesWithoutCacheInvalidation) {
 	CHECK_EQUAL(125, param.getValueForClip(clip.getValue()));
 	addCurve();
@@ -272,6 +317,9 @@ TEST(AutoParamTests, CollectionReadFollowsBaseChangesWithoutCacheInvalidation) {
 	CHECK_EQUAL(160, param.getValueForClip(clip.getValue()));
 }
 
+// A render read of an automated parameter (AutoParamData::getValueForRender()) follows an announced baseline change
+// (parameterBaselinesChanged()) and a clip value change, which announces itself, rather than reusing the curve's value
+// evaluated before; a stale evaluation would play the curve at the old preset or clip value.
 TEST(AutoParamTests, RenderReadReusesCurveValueUntilABaselineChanges) {
 	addCurve();
 	param.grabValueFromPos(8, 32);
@@ -288,6 +336,9 @@ TEST(AutoParamTests, RenderReadReusesCurveValueUntilABaselineChanges) {
 	CHECK_EQUAL(180, param.getCurrentValue());
 }
 
+// A control's edit of a clip value written without announcing it (ClipParamValue::setValueForOwner()) updates just its
+// parameter's render value and its collection's slot, with or without a curve, and leaves the global versions alone, so
+// other collections, e.g. other playing tracks', don't all resolve their values again.
 TEST(AutoParamTests, OwnerClipValueEditUpdatesOnlyItsParameter) {
 	addCurve();
 	param.grabValueFromPos(8, 32);
@@ -311,6 +362,9 @@ TEST(AutoParamTests, OwnerClipValueEditUpdatesOnlyItsParameter) {
 	CHECK_EQUAL(130, param.getCurrentValue());
 }
 
+// Outside a playback scope, playback taking a value from the curve, a clip value edit and an announced baseline change
+// each advance the value version, so collections know to refresh their resolved render values rather than render stale
+// ones.
 TEST(AutoParamTests, ValueChangesOutsidePlaybackAdvanceTheValueVersion) {
 	addCurve();
 	uint32_t version = parameter_value_epoch;
@@ -324,6 +378,10 @@ TEST(AutoParamTests, ValueChangesOutsidePlaybackAdvanceTheValueVersion) {
 	CHECK(parameter_value_epoch != version);
 }
 
+// Within a collection's playback scope (ParameterPlaybackScope), the parameter it advances writes its new value to the
+// collection's slot without advancing the value version, as does a node added without changing its value, while any
+// other parameter's change is still announced. Once the scope ends, the parameter's changes are announced again;
+// otherwise each tick would make every collection refresh, or a change would be missed.
 TEST(AutoParamTests, PlaybackScopeWritesItsParameterWithoutAdvancingTheVersion) {
 	addCurve();
 	param.grabValueFromPos(0, 32);
@@ -356,6 +414,9 @@ TEST(AutoParamTests, PlaybackScopeWritesItsParameterWithoutAdvancingTheVersion) 
 	other.deleteAutomationBasicForSetup();
 }
 
+// When a nested playback scope ends, the outer scope's parameter again writes its own slot without announcing a change;
+// otherwise its later values would be missing from its collection's render values. A scope without a slot exempts its
+// parameter's changes from announcement without writing any slot.
 TEST(AutoParamTests, NestedPlaybackScopesRestoreTheOuterParameter) {
 	addCurve();
 	// A standalone value, as MIDI and unbound cables use.
@@ -379,6 +440,8 @@ TEST(AutoParamTests, NestedPlaybackScopesRestoreTheOuterParameter) {
 	CHECK_EQUAL(40, inner_slot);
 }
 
+// A curve left allocated without nodes, as an edit may briefly leave one, renders the clip value rather than the value
+// last evaluated from its deleted nodes.
 TEST(AutoParamTests, RenderReadOfAnEmptiedCurveFollowsTheClipValue) {
 	addCurve();
 	param.grabValueFromPos(8, 32);
@@ -389,6 +452,8 @@ TEST(AutoParamTests, RenderReadOfAnEmptiedCurveFollowsTheClipValue) {
 	CHECK_EQUAL(125, param.getValueForRender());
 }
 
+// After a parameter is bound to a different clip value, its render read is evaluated against the new binding rather
+// than reusing the value evaluated against the old one.
 TEST(AutoParamTests, RenderReadFollowsANewBinding) {
 	addCurve();
 	param.grabValueFromPos(8, 32);
@@ -402,6 +467,8 @@ TEST(AutoParamTests, RenderReadFollowsANewBinding) {
 	param.bindClipValue(&clip);
 }
 
+// A cloned curve doesn't carry over its source's evaluated value: a copy bound to a different clip value renders its
+// own value and the source keeps its own, where a reused evaluation would render the copy at the source's value.
 TEST(AutoParamTests, CloneDoesNotReuseTheSourceEvaluation) {
 	addCurve();
 	param.grabValueFromPos(8, 32);
@@ -421,6 +488,8 @@ TEST(AutoParamTests, CloneDoesNotReuseTheSourceEvaluation) {
 	copy.deleteAutomationBasicForSetup();
 }
 
+// Undoing a curve change keeps the live interpolation increment, its remainder and the override time, which belong to
+// playback rather than to the curve, so an undo during playback doesn't make a ramp jump or cancel an override.
 TEST(AutoParamTests, UndoKeepsLiveInterpolationAndOverrideContext) {
 	AutoParamState state;
 	CHECK_EQUAL(0, param.setNodeAtPos(0, 100, false));
@@ -435,6 +504,8 @@ TEST(AutoParamTests, UndoKeepsLiveInterpolationAndOverrideContext) {
 	state.nodes.empty();
 }
 
+// Removing a parameter's clip value binding makes it standalone, starting at zero, and rebases its nodes so they keep
+// their absolute values; the standalone value then holds any 32-bit value.
 TEST(AutoParamTests, ClearingBindingActivatesStandaloneValueAndRebasesNodes) {
 	addCurve();
 	param.bindClipValue(nullptr);
@@ -444,6 +515,10 @@ TEST(AutoParamTests, ClearingBindingActivatesStandaloneValueAndRebasesNodes) {
 	CHECK_EQUAL(INT32_MIN, param.getCurrentValue());
 }
 
+// Trimming a curve to its first nodes (AutoParamData::copyNodesForTrim()) leaves the original intact for the undo
+// record and keeps the nodes' offsets and interpolation, the current value and the live playback state. Undo and redo
+// then swap between the full and trimmed curves, so shortening a clip during playback neither jumps its value nor loses
+// the nodes cut.
 TEST(AutoParamTests, UndoableTrimPreservesPlaybackStateAndSupportsUndoRedo) {
 	addCurve();
 	CHECK(param.setNodeAtPos(32, 175, true) >= 0);
@@ -485,6 +560,8 @@ TEST(AutoParamTests, UndoableTrimPreservesPlaybackStateAndSupportsUndoRedo) {
 	CHECK_EQUAL(456, param.editNodes().get()->renewedOverridingAtTime);
 }
 
+// A trimmed curve keeps the float interpolation increment and its remainder, the override time, and its offset from the
+// clip value, so it goes on interpolating smoothly and following a baseline change afterwards.
 TEST(AutoParamTests, UndoableTrimPreservesFloatInterpolationAndRelativeOffset) {
 	addCurve();
 	CHECK(param.setNodeAtPos(32, 175, true) >= 0);
@@ -504,6 +581,8 @@ TEST(AutoParamTests, UndoableTrimPreservesFloatInterpolationAndRelativeOffset) {
 	CHECK_EQUAL(20, param.getAutomationOffset());
 }
 
+// Undo restores a clip value's whole offset even when a linked baseline change has pushed the value past the 32-bit
+// range, in either direction, so when the baseline returns the clip value is where it was rather than clamped.
 TEST(AutoParamTests, UndoPreservesScalarOvershootAfterLinkedBaselineChange) {
 	for (int direction : {-1, 1}) {
 		preset = 0;
@@ -522,6 +601,9 @@ TEST(AutoParamTests, UndoPreservesScalarOvershootAfterLinkedBaselineChange) {
 	}
 }
 
+// When a full preset's zero-baseline patch cable slot is handed to another route, a clip detached from it first keeps
+// its clip value and automation, and other routes' baselines are untouched, however often the slot is reused and
+// without the table growing; otherwise the new route's baseline would move the old route's values.
 TEST(AutoParamTests, ReusingZeroPresetRouteDoesNotChangeDetachedAutomation) {
 	PatchCablePresetValues values;
 	values.count = kMaxNumPatchCables;
@@ -545,6 +627,9 @@ TEST(AutoParamTests, ReusingZeroPresetRouteDoesNotChangeDetachedAutomation) {
 	CHECK_EQUAL(kMaxNumPatchCables, values.count);
 }
 
+// Detaching from a zero-baseline slot about to be reused (ClipParamValue::detachFromPreset()) affects only values bound
+// to that slot: another route with a zero baseline stays bound to its own and follows it, e.g. when a later preset save
+// sets it.
 TEST(AutoParamTests, ReusingAZeroPresetSlotLeavesOtherZeroRoutesBound) {
 	PatchCablePresetValues values;
 	values.count = kMaxNumPatchCables;
@@ -570,6 +655,8 @@ TEST(AutoParamTests, ReusingAZeroPresetSlotLeavesOtherZeroRoutesBound) {
 	CHECK_EQUAL(40, unrelated.getValue());
 }
 
+// Undo restores an automated parameter's whole clip offset past a saturated baseline, along with its nodes' relative
+// offsets, so its curve returns to where it was when the baseline does.
 TEST(AutoParamTests, UndoPreservesAutomatedScalarOvershootAndRelativeNodes) {
 	preset = 0;
 	clip.setValue(100);
@@ -589,6 +676,9 @@ TEST(AutoParamTests, UndoPreservesAutomatedScalarOvershootAndRelativeNodes) {
 	CHECK_EQUAL(110, param.getCurrentValue());
 }
 
+// The layered parameter string keeps a clip value past the 32-bit range and each node's offset and interpolation
+// exactly, so a saved song reloads with its automation where it was once the baseline returns. Before playback, the
+// loaded value is the curve's at the loop start, not at the position playback had reached when saved.
 TEST(AutoParamTests, LayeredStringRoundTripsSaturatedCurveAndScalar) {
 	clip.setValue(INT32_MAX - 100);
 	CHECK(param.setNodeAtPos(0, INT32_MAX, false) >= 0);
@@ -616,6 +706,8 @@ TEST(AutoParamTests, LayeredStringRoundTripsSaturatedCurveAndScalar) {
 	CHECK_EQUAL(INT32_MAX - 50, param.getValueAtPos(16, 32));
 }
 
+// The layered string writes each value as 8 hex digits, using the wide form of 'w' and 16 digits only for one past the
+// 32-bit range, keeping song files compact while still holding such values.
 TEST(AutoParamTests, LayeredStringUsesNarrowValuesUnlessTheyOverflow) {
 	CHECK(param.setNodeAtPos(16, 135, true) >= 0);
 	MemorySerializer narrow;
@@ -687,6 +779,8 @@ TEST(AutoParamTests, LayeredStringCutShortKeepsOnlyTheNodesItRead) {
 	           StringFromFormat("One node keeps %u bytes", static_cast<unsigned>(bytes)).asCharString());
 }
 
+// Reading the layered string drops nodes at or past the read limit, e.g. beyond the clip's length, while the clip value
+// and the nodes before it keep their values, even near the bottom of the range.
 TEST(AutoParamTests, LayeredStringDropsNodesPastTheReadLimit) {
 	clip.setValue(INT32_MIN + 100);
 	CHECK(param.setNodeAtPos(0, INT32_MIN, false) >= 0);
@@ -704,6 +798,8 @@ TEST(AutoParamTests, LayeredStringDropsNodesPastTheReadLimit) {
 	CHECK_EQUAL(INT32_MIN, param.getValueAtPos(0, 8));
 }
 
+// Cloning a parameter keeps all of a clip value past the 32-bit range rather than its clamped value, so a copied clip
+// holds exactly its source's value, including the part hidden by saturation.
 TEST(AutoParamTests, CloningPreservesUnclampedScalar) {
 	clip.setUnclampedValue(int64_t{INT32_MAX} + 1000);
 	ClipParamValue destination;
@@ -714,6 +810,9 @@ TEST(AutoParamTests, CloningPreservesUnclampedScalar) {
 	cloned.deleteAutomationBasicForSetup();
 }
 
+// Tempo automation which goes to zero or below gives the clock a minimum tempo (deluge::tempo::clockValue()) rather
+// than stopping it, while the curve keeps its offsets, so raising the clip value again restores the tempo the curve
+// had.
 TEST(AutoParamTests, TempoClockClampsNegativeCurveWithoutDestroyingOffsets) {
 	clip.setValue(10000);
 	CHECK(param.setNodeAtPos(0, 10000, false) >= 0);
@@ -728,6 +827,9 @@ TEST(AutoParamTests, TempoClockClampsNegativeCurveWithoutDestroyingOffsets) {
 	CHECK_EQUAL(-2000, param.editNodes().getElement(1)->offset);
 }
 
+// Saving a preset makes the saved value the new baseline, and each clip bound to it is first rebased
+// (ClipParamValue::preserveBeforePresetChange()) so its clip value, curve and any value past the range stay as they
+// were, while values bound to other baselines are untouched. A clip then set to the baseline is at the saved value.
 TEST(AutoParamTests, SavingPresetRebasesClipsWithoutChangingScalarOrCurve) {
 	addCurve();
 	param.grabValueFromPos(8, 32);
@@ -754,6 +856,9 @@ TEST(AutoParamTests, SavingPresetRebasesClipsWithoutChangingScalarOrCurve) {
 	CHECK_EQUAL(165, param.getCurrentValue());
 }
 
+// A tempo undo record (deluge::tempo::Change) restores the clip value and timer period together, coalesced encoder
+// turns replacing only the state after, and undo and redo leave the tempo curve's offsets alone, so the automated tempo
+// follows the restored value.
 TEST(AutoParamTests, TempoUndoAndRedoRestoreCoalescedScalarAndClockWithoutChangingCurve) {
 	clip.setValue(12000);
 	CHECK(param.setNodeAtPos(0, 15000, false) >= 0);
@@ -772,6 +877,8 @@ TEST(AutoParamTests, TempoUndoAndRedoRestoreCoalescedScalarAndClockWithoutChangi
 	CHECK_EQUAL(3000, param.editNodes().getElement(0)->offset);
 }
 
+// With a read limit of zero, as when automation isn't to be read, the layered string gives only the clip value and the
+// parameter is left without automation.
 TEST(AutoParamTests, LayeredStringReadsNoNodesWhenAutomationIsNotRead) {
 	addCurve();
 	MemorySerializer written;
@@ -796,6 +903,8 @@ TEST(AutoParamTests, LayeredStringsReadHexDigitsInEitherCase) {
 	LONGS_EQUAL(15, param.getClipValue());
 }
 
+// A truncated, later-version, legacy-format or otherwise malformed layered string is rejected as unsupported and leaves
+// the parameter's clip value and curve as they were, rather than loading part of it.
 TEST(AutoParamTests, MalformedLayeredStringDoesNotChangeLoadedValue) {
 	addCurve();
 	for (char const* bytes : {"1:0000", "2:0000007D", "0x0000007D", "1:w00000000"}) {
@@ -807,6 +916,9 @@ TEST(AutoParamTests, MalformedLayeredStringDoesNotChangeLoadedValue) {
 	}
 }
 
+// While a preset saves, the value recorded for a parameter (PresetSaveValues) is the one written to the file, even if
+// automation advances before the save finishes, and writing leaves the baseline alone; otherwise the new baseline would
+// differ from the preset saved.
 TEST(AutoParamTests, PresetSaveRetainsSerializedValueWhileAutomationAdvances) {
 	addCurve();
 	param.grabValueFromPos(0, 32);
@@ -823,6 +935,8 @@ TEST(AutoParamTests, PresetSaveRetainsSerializedValueWhileAutomationAdvances) {
 	CHECK_EQUAL(100, preset);
 }
 
+// Writing a parameter with its automation, as a song save does, records nothing for a preset save and leaves the
+// baseline alone, so saving a song can't change a preset's value.
 TEST(AutoParamTests, SavingSongDoesNotCaptureOrChangePresetBaseline) {
 	addCurve();
 	PresetSaveValues saved;
@@ -833,6 +947,9 @@ TEST(AutoParamTests, SavingSongDoesNotCaptureOrChangePresetBaseline) {
 	CHECK_EQUAL(100, preset);
 }
 
+// A layered string read into a temporary parameter, as a patch cable is loaded, then cloned into the clip's own
+// parameter keeps its clip value past the 32-bit range and its node offsets, so the cable's automation follows the
+// baseline as it did when saved.
 TEST(BoundParamDataTests, LayeredStringSurvivesCableLoadAndClone) {
 	original.clipValue.setUnclampedValue(int64_t{INT32_MAX} + 1000);
 	CHECK(original.param.setNodeAtPos(0, INT32_MAX - 30, false) >= 0);
@@ -852,6 +969,8 @@ TEST(BoundParamDataTests, LayeredStringSurvivesCableLoadAndClone) {
 	CHECK_EQUAL(INT32_MAX - 1030, copy.param.getValueAtPos(0, 32));
 }
 
+// The preset save record keeps each parameter's value under its collection and ID, for many parameters of several
+// collections recorded in any order, and the last value written for a parameter is the one kept.
 TEST(AutoParamTests, PresetSaveSnapshotIndexesMultipleParametersAndKeepsLastWrittenValue) {
 	// Only the identity of a collection is used; it is never dereferenced.
 	std::array<int32_t, 2> owners{};
@@ -874,6 +993,8 @@ TEST(AutoParamTests, PresetSaveSnapshotIndexesMultipleParametersAndKeepsLastWrit
 	CHECK_FALSE(saved.find(first, 64).has_value());
 }
 
+// The layered string holds a clip value and node offset far beyond any difference of two 32-bit values, as rebased
+// curves can reach, so they reload exactly rather than clamped.
 TEST(AutoParamTests, LayeredStringRetainsValuesBeyondEndpointDifferences) {
 	constexpr int64_t wide = int64_t{1} << 40;
 	clip.setUnclampedValue(wide);
@@ -890,6 +1011,8 @@ TEST(AutoParamTests, LayeredStringRetainsValuesBeyondEndpointDifferences) {
 	CHECK_EQUAL(-wide, param.editNodes().getElement(0)->offset);
 }
 
+// A node's packed offset (ParamNodeOffset) stores every value in its range exactly, including 33-bit differences, and
+// saturates at its limits rather than wrapping, so an extreme offset can't become one of the opposite sign.
 TEST(AutoParamTests, PackedNodeOffsetsRoundTripAndSaturate) {
 	ParamNode node;
 	for (int64_t value : {int64_t{0}, int64_t{-1}, int64_t{INT32_MIN} - INT32_MAX, int64_t{UINT32_MAX} + 1,
@@ -906,6 +1029,8 @@ TEST(AutoParamTests, PackedNodeOffsetsRoundTripAndSaturate) {
 	CHECK_EQUAL(ParamNodeOffset::kMax, static_cast<int64_t>(node.offset));
 }
 
+// A node offset in the layered string beyond what node storage holds ends the read of the curve there, keeping the clip
+// value read before it, rather than storing a wrapped or saturated node.
 TEST(AutoParamTests, LayeredStringStopsAtOffsetsBeyondNodeStorage) {
 	CHECK(param.setNodeAtPos(0, 100, false) >= 0);
 	MemorySerializer written;
@@ -919,6 +1044,9 @@ TEST(AutoParamTests, LayeredStringStopsAtOffsetsBeyondNodeStorage) {
 	CHECK_FALSE(param.isAutomated());
 }
 
+// Setting a loaded song's effective tempo from its saved timer (Song::setBPM() without recording) moves only the
+// automation's current offset, leaving the baseline, clip value and nodes as saved; deleting the automation then
+// returns to the saved clip value.
 TEST(AutoParamTests, ReconcilingLoadedTempoDoesNotShiftSavedScalarOrNodes) {
 	preset = 12000;
 	clip.setValue(12000);
@@ -936,6 +1064,9 @@ TEST(AutoParamTests, ReconcilingLoadedTempoDoesNotShiftSavedScalarOrNodes) {
 	CHECK_EQUAL(12000, param.getCurrentValue());
 }
 
+// When a preset save rebases a baseline which a linked undo record would restore below the 32-bit range, the part the
+// baseline can't hold is kept as a shift of the bound clips' offsets, so undo and redo still return each clip to its
+// value. Values bound to other baselines aren't shifted.
 TEST(AutoParamTests, LinkedUndoKeepsWhatARebasedBaselineCannotHoldAsAnOffsetShift) {
 	// A linked edit moved the baseline from its minimum to its maximum; undo restores the minimum.
 	preset = INT32_MAX;

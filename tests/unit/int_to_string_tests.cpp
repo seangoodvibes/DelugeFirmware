@@ -5,6 +5,8 @@
 
 TEST_GROUP(IntToStringTests){};
 
+// A number is written with its sign and digits, padded with leading zeros to the minimum digit count as preset numbers
+// in file names are, up to the largest positive number.
 TEST(IntToStringTests, WritesANumbersDigitsAndSign) {
 	std::array<char, 16> buffer{};
 	intToString(0, buffer.data(), 1);

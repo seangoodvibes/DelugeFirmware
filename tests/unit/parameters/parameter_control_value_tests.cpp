@@ -77,6 +77,8 @@ TEST_GROUP(ParameterControlValueTests) {
 	}
 };
 
+// A control of an unautomated parameter of any kind reads the shared baseline under Track Link and the clip value
+// otherwise, without automation to read from, and the read allocates no curve storage.
 TEST(ParameterControlValueTests, ScalarReadsDoNotRequireAutomationOrAllocateCurveStorage) {
 	for (Kind kind : {Kind::PATCHED, Kind::UNPATCHED_SOUND, Kind::UNPATCHED_GLOBAL, Kind::MIDI, Kind::PATCH_CABLE}) {
 		CHECK_EQUAL(100, readControlValue(controlLayer(kind, true, true, true), &scalar, nullptr));
@@ -85,6 +87,9 @@ TEST(ParameterControlValueTests, ScalarReadsDoNotRequireAutomationOrAllocateCurv
 	POINTERS_EQUAL(nullptr, automation.editNodes().get());
 }
 
+// A control editing a layer reads that layer, baseline or clip value, even when the parameter is automated, and one
+// which doesn't edit a layer, or an expression parameter, reads the curve's live value; reading the wrong layer would
+// make a knob jump on its first turn.
 TEST(ParameterControlValueTests, AutomatedControlReadsChoosePresetClipOrLiveValue) {
 	addCurve();
 	for (Kind kind : {Kind::PATCHED, Kind::UNPATCHED_SOUND, Kind::UNPATCHED_GLOBAL, Kind::MIDI, Kind::PATCH_CABLE}) {
@@ -95,6 +100,9 @@ TEST(ParameterControlValueTests, AutomatedControlReadsChoosePresetClipOrLiveValu
 	CHECK_EQUAL(145, readControlValue(controlLayer(Kind::EXPRESSION, true, true, true), &scalar, &automation));
 }
 
+// A control's edit of an automated clip value (setClipValueFromControl()) leaves the baseline alone and moves the curve
+// with it, keeping its offsets, its storage and its interpolation and override state, so playback carries on smoothly
+// rather than restarting the ramp.
 TEST(ParameterControlValueTests, ClipEditPreservesCurveAndLiveInterpolationState) {
 	addCurve();
 	auto* curve = automation.editNodes().get();
@@ -115,6 +123,8 @@ TEST(ParameterControlValueTests, ClipEditPreservesCurveAndLiveInterpolationState
 	CHECK_EQUAL(150, automation.getCurrentValue());
 }
 
+// A clip value moved so far that its curve would exceed the parameter's range plays clamped but keeps the curve's
+// offsets, so moving the clip value back restores the curve unchanged rather than flattened.
 TEST(ParameterControlValueTests, ClipEditRetainsUnclampedCurveOvershoot) {
 	addCurve();
 	CHECK_EQUAL(145, setClipValueFromControl(scalar, automation, INT32_MAX));
@@ -127,6 +137,8 @@ TEST(ParameterControlValueTests, ClipEditRetainsUnclampedCurveOvershoot) {
 	CHECK_EQUAL(145, automation.getCurrentValue());
 }
 
+// A route's strength is edited by the same clip value operation as any parameter, so its automation moves with the
+// strength and the baseline is left alone, as for other parameters.
 TEST(ParameterControlValueTests, PatchCableEditUsesSameScalarOperation) {
 	PatchCable cable;
 	cable.clipValue.bindPreset(&preset);
@@ -139,6 +151,8 @@ TEST(ParameterControlValueTests, PatchCableEditUsesSameScalarOperation) {
 	CHECK_EQUAL(20, cable.param.nodeAt(0)->offset);
 }
 
+// Editing an AutoParam's nodes changes the live parameter, which its read-only view (AutoParam::data()) shows, with no
+// node storage until the first node, so inspecting a parameter needn't give mutable access to it.
 TEST(ParameterControlValueTests, EditingInterfaceUpdatesTheLiveParameterWithReadOnlyInspection) {
 	AutoParam live;
 	const auto& data = live.data();
@@ -151,6 +165,8 @@ TEST(ParameterControlValueTests, EditingInterfaceUpdatesTheLiveParameterWithRead
 	CHECK_EQUAL(150, live.getValueAtPos(8, 32));
 }
 
+// Writing a parameter returns the value it wrote, which preset saving records as the saved baseline, and leaves the
+// clip value unchanged.
 TEST(ParameterControlValueTests, LiveParameterSerializationReportsTheWrittenValue) {
 	PatchCable cable;
 	cable.clipValue.setValue(125);

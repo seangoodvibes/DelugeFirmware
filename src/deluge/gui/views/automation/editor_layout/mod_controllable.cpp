@@ -665,7 +665,8 @@ bool AutomationEditorLayoutModControllable::automationModEncoderActionForSelecte
     ModelStackWithAutoParam* modelStackWithParam, int32_t whichModEncoder, int32_t offset, int32_t effectiveLength) {
 	Clip* clip = getCurrentClip();
 
-	if (modelStackWithParam && modelStackWithParam->autoParam) {
+	// A route or MIDI CC the clip lacks is created where the edit writes (createParamForWrite()).
+	if (modelStackWithParam && modelStackWithParam->paramCollection) {
 
 		int32_t xDisplay = 0;
 
@@ -717,6 +718,10 @@ bool AutomationEditorLayoutModControllable::automationModEncoderActionForSelecte
 			int32_t newKnobPos = calculateAutomationKnobPosForModEncoderTurn(modelStackWithParam, knobPos, offset);
 			// As for an unselected pad: rewriting an unmoved step would lose any part of it past the range.
 			if (newKnobPos == knobPos) {
+				return false;
+			}
+
+			if (!createParamForWrite(modelStackWithParam)) {
 				return false;
 			}
 
