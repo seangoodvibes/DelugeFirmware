@@ -3775,6 +3775,46 @@ TEST(TrackLinkTests, ATemplateWhoseCablesAreAllThereNeedsNoPatchingMemory) {
 	CHECK(fits);
 }
 
+// The sample and DX7 templates change the sound's oscillators and filters, which every clip sharing it rebuilds its
+// patching for. Without memory for another clip's rebuild, the template refuses before changing anything, rather than
+// applying and leaving that clip without its patching, with Track Link off as on: each allocation fails in turn, and
+// the template either applies with every clip's patching built or doesn't apply.
+TEST(TrackLinkTests, ASampleTemplateReservesThePatchingOfEveryClip) {
+	for (bool linked : {false, true}) {
+		for (size_t successful = 0;; ++successful) {
+			LinkedWorld world;
+			world.output.trackLink = linked;
+			world.addRoute(world.b, routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_PAN), kStrength);
+			PatchCableSet& a = LinkedWorld::cables(world.a.paramManager);
+			PatchCableSet& b = LinkedWorld::cables(world.b.paramManager);
+			const int32_t a_before = a.numPatchCables;
+			const int32_t b_before = b.numPatchCables;
+			std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+			auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound,
+			                                                             &world.a, &world.a.paramManager);
+			const size_t before = parameter_test::allocationAttempts();
+			parameter_test::failAllocationAfter(successful);
+			const bool applied = world.sound.applyTemplate(deluge::SoundTemplate::SAMPLE, stack);
+			const bool failed_one = parameter_test::allocationAttempts() - before > successful;
+			parameter_test::resetAllocator();
+			firmware_host::shownError() = Error::NONE;
+			if (applied) {
+				CHECK(b.numPatchCables > 0);
+				CHECK(b.destinations[GLOBALITY_LOCAL] != nullptr);
+			}
+			else {
+				CHECK_EQUAL(a_before, a.numPatchCables);
+				CHECK_EQUAL(b_before, b.numPatchCables);
+				CHECK(b.destinations[GLOBALITY_LOCAL] != nullptr);
+			}
+			if (!failed_one) {
+				CHECK(applied);
+				break;
+			}
+		}
+	}
+}
+
 // A linked edit which fails, here without a cable slot in a clip lacking the route, leaves the strength as it was. The
 // automation editor and the gold knobs show, and send MIDI feedback for, the strength the route has, not the one asked
 // for.

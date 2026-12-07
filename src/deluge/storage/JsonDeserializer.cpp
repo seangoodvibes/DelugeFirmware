@@ -84,6 +84,16 @@ bool JsonDeserializer::valueIsNested() {
 	return skipWhiteSpace(false) && peekChar(&next) && (next == '{' || next == '[');
 }
 
+bool JsonDeserializer::valueIsInteger() {
+	char next = 0;
+	return skipWhiteSpace(false) && peekChar(&next) && ((next >= '0' && next <= '9') || next == '-');
+}
+
+bool JsonDeserializer::valueIsString() {
+	char next = 0;
+	return skipWhiteSpace(false) && peekChar(&next) && next == '"';
+}
+
 char JsonDeserializer::unescape(char inchar) {
 	char thisChar;
 	if (inchar != '\\')
@@ -392,6 +402,15 @@ int32_t JsonDeserializer::readInt() {
 		number += (thisChar - '0');
 	}
 getOut:
+	// A fraction or exponent, as another program might write, is passed over: the number reads as its integer digits,
+	// and the reader is left at the value's end rather than inside it.
+	if (peekChar(&thisChar) && (thisChar == '.' || thisChar == 'e' || thisChar == 'E')) {
+		while (peekChar(&thisChar)
+		       && ((thisChar >= '0' && thisChar <= '9') || thisChar == '.' || thisChar == 'e' || thisChar == 'E'
+		           || thisChar == '+' || thisChar == '-')) {
+			readChar(&thisChar);
+		}
+	}
 	readState = JsonState::ValueRead;
 	if (isNegative) {
 		if (number >= 2147483648) {

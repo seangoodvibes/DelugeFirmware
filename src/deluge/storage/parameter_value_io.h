@@ -25,13 +25,26 @@ void readParameterObject(Deserializer& reader, const char* tag, Store store) {
 	reader.exitTag(tag, true);
 }
 
-template <typename Store>
-void readParameterValueObject(Deserializer& reader, const char* tag, Store store) {
-	readParameterObject(reader, tag,
-	                    [&](uint32_t id, Deserializer& value) { store(id, value.readTagOrAttributeValueInt()); });
+// A table of integer values. accept says whether an ID is one to store, before its value is read: a value of an
+// unknown ID, or one which isn't an integer, e.g. a later format's string or a boolean, is left for exitTag() to skip
+// whole, so the parameters and fields after it are still read.
+template <typename Accept, typename Store>
+void readParameterValueObject(Deserializer& reader, const char* tag, Accept accept, Store store) {
+	readParameterObject(reader, tag, [&](uint32_t id, Deserializer& value) {
+		if (accept(id) && value.valueIsInteger()) {
+			store(id, value.readTagOrAttributeValueInt());
+		}
+	});
 }
 
-// A table of parameters keyed by name. The callback gets each name, which it must use before reading the value.
+template <typename Store>
+void readParameterValueObject(Deserializer& reader, const char* tag, Store store) {
+	readParameterValueObject(reader, tag, [](uint32_t /*id*/) { return true; }, store);
+}
+
+// A table of parameters keyed by name. The callback gets each name, which it must use before reading the value. It
+// reads the value only for a name it knows and a value of the type it reads (Deserializer::valueIsInteger(),
+// valueIsString()): one it leaves is skipped whole, as a nested one is.
 template <typename Store>
 void readNamedParameterObject(Deserializer& reader, const char* tag, Store store) {
 	reader.match('{');

@@ -19,6 +19,7 @@
 #include "definitions.h"
 #include "model/model_stack.h"
 #include "model/output.h"
+#include "model/output_parameter_visitors.h"
 #include "modulation/params/param.h"
 #include "modulation/params/param_manager.h"
 #include "modulation/patch/patch_cable_set.h"
@@ -97,6 +98,22 @@ PLACE_SDRAM_TEXT bool soundTemplateFits(SoundTemplate soundTemplate, SynthMode s
 	// without the cables it drops, only sets values, so needs no memory for that.
 	if ((empties || count != 0 || drops) && !reservation.add(cables)) {
 		return false;
+	}
+	// The DX7 and sample templates change the sound's oscillators and filters, which every clip sharing it rebuilds its
+	// patching for (setupPatchingForAllParamManagers()), with Track Link or without: each clip's is reserved, so the
+	// rebuild can't clear one clip's patching for memory after the template has changed the sound.
+	TimelineCounter* timeline = modelStack->getTimelineCounterAllowNull();
+	if (empties && timeline != nullptr && timeline != modelStack->song) {
+		Error error =
+		    visitOutputParameters(static_cast<Clip*>(timeline)->output, modelStack->song, modelStack->modControllable,
+		                          params::Kind::PATCH_CABLE, 0, [&](ModelStackWithParamId* stack, Clip* /*clip*/) {
+			                          return reservation.add(static_cast<PatchCableSet*>(stack->paramCollection))
+			                                     ? Error::NONE
+			                                     : Error::INSUFFICIENT_RAM;
+		                          });
+		if (error != Error::NONE) {
+			return false;
+		}
 	}
 	return Output::linkedRoutesFit(modelStack, std::span(ids).first(count), empties ? cables : nullptr, reservation);
 }

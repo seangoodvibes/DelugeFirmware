@@ -157,7 +157,8 @@ void readPresetParams(Deserializer& reader, const char* tag, params::Kind kind, 
 	readNamedParameterObject(reader, tag, [&](char const* name, Deserializer& value) {
 		params::ParamType id = params::fileKeyToParam(kind, name);
 		auto p = static_cast<size_t>(id - first);
-		if (known != nullptr && id != util::to_underlying(params::GLOBAL_NONE) && id >= first && p < N) {
+		if (known != nullptr && id != util::to_underlying(params::GLOBAL_NONE) && id >= first && p < N
+		    && value.valueIsInteger()) {
 			(*values)[p] = value.readTagOrAttributeValueInt();
 			known->set(p);
 		}
@@ -392,7 +393,8 @@ PLACE_SDRAM_TEXT void ModControllableAudio::readPresetPatchCables(Deserializer& 
 	// A route the preset doesn't have has no baseline, which reads as zero.
 	readNamedParameterObject(reader, "presetPatchCables", [&](char const* name, Deserializer& value) {
 		uint32_t id = patchRouteFromKey(name);
-		if (presets != nullptr && id != 0 && presets->patchCables.count < kMaxNumPatchCables) {
+		if (presets != nullptr && id != 0 && presets->patchCables.count < kMaxNumPatchCables
+		    && value.valueIsInteger()) {
 			presets->patchCables.entries.at(presets->patchCables.count++) = {
 			    .id = id, .value = value.readTagOrAttributeValueInt()};
 		}
@@ -464,10 +466,10 @@ PLACE_SDRAM_TEXT Error ModControllableAudio::readPresetValuesTag(Deserializer& r
 		// reading the strengths keeps the polarity of.
 		readNamedParameterObject(reader, "presetPatchCablePolarities", [&](char const* name, Deserializer& value) {
 			uint32_t id = patchRouteFromKey(name);
-			char const* polarity = value.readTagOrAttributeValue();
-			if (presets == nullptr || id == 0) {
+			if (presets == nullptr || id == 0 || !value.valueIsString()) {
 				return;
 			}
+			char const* polarity = value.readTagOrAttributeValue();
 			auto& table = presets->patchCables;
 			if (std::ranges::none_of(std::span(table.entries).first(table.count),
 			                         [id](const auto& entry) { return entry.id == id; })

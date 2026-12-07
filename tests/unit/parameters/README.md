@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-335 parameter tests, in the binaries described below. One of them is only in the build which verifies render
+341 parameter tests, in the binaries described below. One of them is only in the build which verifies render
 reads.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
@@ -67,6 +67,7 @@ fail with its fix removed.
 | A parameter changing while the file was written | A saved value mixing two states, a CC written twice, or a polarity paired with another cable's strength | `LayeredStringIsWrittenFromOneCopyWhileTheParameterChanges`<br>`MidiCurveEditedDuringSaveIsWrittenFromOneCopy`<br>`MidiCCAddedDuringSaveIsCreatedAndEachCCIsWrittenOnce`<br>`ExpressionAutomationStartedDuringSaveIsWrittenFromOneCopy`<br>`PresetSaveRetainsSerializedValueWhileAutomationAdvances`<br>`ASongSaveKeepsEachRoutesStrengthAndPolarityTogether` |
 | A load losing data without saying so | A curve shortened, or baselines missing, after loading without memory | `ACurveWithoutMemoryForItsNodesFailsTheLoad`<br>`LayeredStringReportsNodesItCouldNotHold`<br>`LoadingSynthBaselinesWithoutMemoryFails` |
 | The JSON reader losing the fields after one it didn't know | Parameters after an unknown field, string, literal, decimal number or object value didn't load | `UnknownJsonFieldsAreSkippedWithoutLosingNextParameter`<br>`UnknownJsonValuesIgnoreBracesAndQuotesInStrings`<br>`UnknownJsonLiteralsDoNotConsumeFollowingParameters`<br>`UnknownJsonNumbersDoNotConsumeFollowingParameters`<br>`EmptyJsonParameterTableDoesNotConsumeNextValue`<br>`ANestedJsonParameterValueIsSkippedWhole`<br>`ANestedJsonNamedParameterValueIsSkippedWhole` |
+| The JSON reader reading a value of another type | A known parameter's string, boolean or null value, or a number with a fraction or exponent, left the reader inside it, losing the parameters and fields after it | `AJsonParameterValueOfAnotherTypeIsSkippedWhole`<br>`ASongsJsonBaselineOfAnotherTypeIsSkippedWhole`<br>`ASongsJsonRouteBaselineOfAnotherTypeIsSkippedWhole`<br>`ALayeredJsonParameterOfAnotherTypeIsSkippedWhole` |
 | A song string or CC read wrongly | Lower-case hex loaded as another value, an unreadable CC string changed the CC, or an older song's CC wasn't sent on the first play | `LayeredStringsReadHexDigitsInEitherCase`<br>`AnUnreadableMidiValueLeavesItsCcAlone`<br>`AnOlderSongsCcIsSentOnTheFirstPlay` |
 | Baselines taken after a failed bind treated as real | Reset kept an edit as the baseline, or undo restored zero | `ResettingToBaselinesTakenLateIsRefused`<br>`ACloneTakesWhetherItsBaselinesMayBeLate`<br>`APresetSaveAllowsResettingToBaselinesTakenLate`<br>`UndoingALinkedEditAfterAFailedBindRestoresTheClipValue` |
 | A value past a parameter's range clamped by an edit | A hidden overshoot lost, so the value came back wrong after moving into range | `ClipEditRetainsUnclampedCurveOvershoot`<br>`PastingACurvePastTheRangeKeepsItsShape`<br>`HoldingARegionKeepsItsValuePastTheRange`<br>`UndoPreservesScalarOvershootAfterLinkedBaselineChange`<br>`RebindingSamePresetPreservesClippedOvershoot`<br>`RecordingIntoTheArrangementCopiesAClipValuePastItsRangeWhole`<br>`ArrangementRepeatCopiesAnAutomatedValuePastItsRangeWhole`<br>`ArrangementRepeatWithoutTheAutomationCopiesTheWholeValueUnderIt`<br>`AnAutomatedArrangementRepeatTakesTheValueAnUnautomatedSourcePlays`<br>`AnArrangementRepeatStartsWhereTheLastOneEnded` |
@@ -86,6 +87,7 @@ fail with its fix removed.
 | An action recording a change it never made | Redo, after a reset failed for memory, created a route the reset never had | `RedoLeavesARouteAFailedResetNeverCreated` |
 | A reset losing history or state it should keep | A reset which changed nothing cleared the redo history, one without memory left a route it zeroed in its slot, undo lost a zero-strength route, or a reset was refused memory for patching it didn't rebuild | `AResetWhichFailsBeforeChangingAnythingKeepsTheRedoHistory`<br>`ResetWithoutMemoryToRemoveARouteChangesNothing`<br>`ResetUndoRestoresAZeroStrengthRouteItDeleted`<br>`AResetChangingNoRouteNeedsNoPatchingMemory` |
 | A template refused for memory it didn't need | MPE on a sound without the cables it drops reported insufficient RAM | `ATemplateChangingNoCableNeedsNoPatchingMemory`<br>`ATemplateWhoseCablesAreAllThereNeedsNoPatchingMemory` |
+| A template clearing another clip's patching | The sample or DX7 template, without memory to rebuild another clip's patching, applied and left that clip without it | `ASampleTemplateReservesThePatchingOfEveryClip` |
 | A live input making every collection resolve its values again | Continuous pitch bend or a learned CC made every playing track resolve all its parameters on its next render | `ALiveInputUpdatesOnlyItsOwnResolvedValue`<br>`ALiveInputToARouteUpdatesOnlyItsOwnResolvedStrength` |
 | A linked edit binding clips which were bound | Each knob detent or incoming CC with Track Link on bound every clip of the track again, walking all its parameters and routes | `ALinkedEditOfAFixedParameterBindsNoBoundClip` |
 | A deleted route's slot reading a baseline it no longer has | The slot a deleted route left past the set's cables kept a pointer to its baseline, which resolving the set's strengths read, including after its output freed it | `ADeletedRoutesSlotLetsGoOfItsBaseline` |
@@ -390,6 +392,10 @@ or quotes, a literal or a number such as `1.5`; route IDs which aren't canonical
 | `OnlyCanonicalRouteIdsAreValid` | ParameterIOTests | Only canonical route IDs are valid. |
 | `ANestedJsonParameterValueIsSkippedWhole` | ParameterIOTests | A known parameter's value which is an object or array, as a later format might write, is skipped whole: read as a number, it would leave the reader inside it, losing the parameters and fields after it. |
 | `ANestedJsonNamedParameterValueIsSkippedWhole` | ParameterIOTests | A table keyed by name, as a song's baselines are, skips a nested value whole too, keeping the fields after it. |
+| `AJsonParameterValueOfAnotherTypeIsSkippedWhole` | ParameterIOTests | A value of another type than a table holds, e.g. a later format's string or a boolean, or one of an ID the table doesn't hold, is skipped whole, keeping the parameters and fields after it. A number with a fraction or exponent reads as its integer digits. |
+| `ASongsJsonBaselineOfAnotherTypeIsSkippedWhole` | ParameterIOTests | A song's baselines which aren't integers are skipped whole, keeping the baselines and fields after them. |
+| `ASongsJsonRouteBaselineOfAnotherTypeIsSkippedWhole` | ParameterIOTests | A song's route strengths and polarities which aren't of the type they're written as are skipped whole and give the route no baseline, keeping the routes and fields after them. |
+| `ALayeredJsonParameterOfAnotherTypeIsSkippedWhole` | ParameterIOTests | A song's layered parameter which isn't a string is skipped whole, rather than read on to the next quote, into the parameters after it. |
 | `XmlParameterTablesUseTheSameReaderAndPreserveSiblings` | ParameterIOTests | XML parameter tables use the same reader and preserve siblings. |
 
 ### Saving and loading
@@ -679,7 +685,8 @@ by a hold or paste; pasting over every node losing the current value; trimming t
 
 **Intent.** A sound template adds its routes to every linked clip, which all need room for them.
 
-**Detects.** A template applied half-way because one clip, or the table of shared strengths, is full.
+**Detects.** A template applied half-way because one clip, or the table of shared strengths, is full, or without
+memory to rebuild another clip's patching.
 
 | Test | Group | What it checks |
 | --- | --- | --- |
@@ -689,6 +696,7 @@ by a hold or paste; pasting over every node losing the current value; trimming t
 | `ATemplateAddingNoRoutesBindsTheBaselinesItsEditsNeed` | TrackLinkTests | A template adding no routes, as MPE, still sets parameters through Track Link. Its check binds every clip to the baselines, which a bind that failed for memory left to capture, so without the memory the template is refused before it changes anything, rather than switching envelope modes and then failing its parameter edits. |
 | `ATemplateChangingNoCableNeedsNoPatchingMemory` | TrackLinkTests | A template which changes none of the edited clip's cables, e.g. MPE on a sound without the cables it drops, only sets values, so needs no memory to rebuild its patching. One which drops a cable does. |
 | `ATemplateWhoseCablesAreAllThereNeedsNoPatchingMemory` | TrackLinkTests | The ADSR template adds the expression cables a sound lacks. On one with both, it changes no cable, so needs no memory to rebuild patching. |
+| `ASampleTemplateReservesThePatchingOfEveryClip` | TrackLinkTests | The sample and DX7 templates change the sound's oscillators and filters, so every clip sharing it rebuilds its patching. Without memory for another clip's rebuild, with Track Link off as on, the template is refused before changing anything, rather than applying and leaving that clip without its patching. |
 
 ### Reset Param Values
 

@@ -788,17 +788,18 @@ advances it.
 
 ## Performance compared with main
 
-The whole series, measured against `main` at `b6d9dafcdb`, both Release builds from the same toolchain and settings.
+The whole series against `main`, both Release builds from the same toolchain and settings.
 
-- Code size is this commit's. Measure it again, with `task-elfsize.py` against the same `main`, whenever the code
-  changes.
+- Code size is this commit's code, measured against `main` at `1eeacb4bf2`, the commit the series is based on.
+  Measure it again, with `task-elfsize.py` against the `main` it's based on, whenever the code or `main` changes.
+- Heap, CPU, render headroom and voices were measured against `main` at `b6d9dafcdb`, before the series was moved onto
+  a later `main`, and at an earlier head of the series, with the code of `8780f87f5c`. Most review fixes since then
+  don't change the render path: the edit, undo and save code they changed runs outside rendering. Three do run while a
+  song plays: where a collection's step array is allocated, what a node event reads, and how a patch cable set
+  refreshes the strengths it resolved. Fixes after the second review change no code that renders: they change edits,
+  live input as it arrives, saving, loading and the controls.
 - Commit ids below are on the review branch (`Refactor-params-for-outputs-v4-review`), which keeps each review's
   fixes as commits of their own.
-- Heap, CPU, render headroom and voices were measured at an earlier head of the series, with the code of
-  `8780f87f5c`, before review fixes most of which don't change the render path: the edit, undo and save code they
-  changed runs outside rendering. Three later ones do run while a song plays: where a collection's step array is
-  allocated, what a node event reads, and how a patch cable set refreshes the strengths it resolved. The third
-  review's fixes change no code that renders.
 - A reviewer ran the CPU tables again, with separate builds, card images and harness. No run on any firmware had
   an underrun.
   - At `8780f87f5c`: as saved −2.8% to +1.9% in cycles a frame over the same 19 files, −0.3% on average, with
@@ -823,8 +824,8 @@ culls. The other metrics help find the cause of one.
 | Worst-case render time (the costliest 100 ms) | −5.0% to +2.2%, −0.5% on average. The heaviest songs −0.2% to +0.2% |
 | Underruns | None on either firmware |
 | Voice culls | 2,575 on `main`, 2,584 on the branch, over every run. Per song they move with timing, e.g. Wake Up 2 172 → 180, SONG1I 9 → 2 |
-| Code and static data in internal RAM | +38,008 bytes, so the internal heap is 37,952 bytes (2.16%) smaller |
-| Code and static data in SDRAM | +71,424 bytes, and the SDRAM heap 73,880 bytes (0.11%) smaller |
+| Code and static data in internal RAM | +38,492 bytes, so the internal heap is 38,464 bytes (2.25%) smaller |
+| Code and static data in SDRAM | +72,976 bytes, and the SDRAM heap 75,448 bytes (0.11%) smaller |
 | Internal heap a song uses | −35.0 to +14.0 KB over the 18 problem songs and the synth preset shared with them |
 | SDRAM heap a song uses | +2.0 to +170.1 KB, mostly 1 KB of baselines per sound, kit row and audio output |
 
@@ -879,18 +880,18 @@ guest's clock from them, so the codec drains as fast as a heavier render lets it
 
 | Memory | Section | `main` | Branch | Change |
 | --- | --- | ---: | ---: | ---: |
-| Internal RAM | text | 617,992 | 654,336 | +36,344 |
-| | rodata | 333,268 | 334,836 | +1,568 |
+| Internal RAM | text | 662,900 | 699,568 | +36,668 |
+| | rodata | 334,388 | 335,988 | +1,600 |
 | | data | 10,528 | 10,528 | 0 |
-| | bss | 214,664 | 214,760 | +96 |
-| | **total** | 1,176,452 | 1,214,460 | **+38,008** |
-| SDRAM | text | 704,520 | 774,616 | +70,096 |
-| | rodata | 144,756 | 145,692 | +936 |
-| | data | 48,436 | 48,484 | +48 |
-| | bss | 164,908 | 165,252 | +344 |
-| | **total** | 1,062,620 | 1,134,044 | **+71,424** |
-| Heap | internal | 1,759,628 | 1,721,676 | −37,952 (−2.16%) |
-| | external | 65,994,260 | 65,920,380 | −73,880 (−0.11%) |
+| | bss | 216,712 | 216,936 | +224 |
+| | **total** | 1,224,528 | 1,263,020 | **+38,492** |
+| SDRAM | text | 713,344 | 784,952 | +71,608 |
+| | rodata | 145,204 | 146,148 | +944 |
+| | data | 48,684 | 48,732 | +48 |
+| | bss | 165,436 | 165,812 | +376 |
+| | **total** | 1,072,668 | 1,145,644 | **+72,976** |
+| Heap | internal | 1,711,564 | 1,673,100 | −38,464 (−2.25%) |
+| | external | 65,983,780 | 65,908,332 | −75,448 (−0.11%) |
 
 #### Reading the PR's size table
 
@@ -907,18 +908,18 @@ The PR's check prints the same table. Each row:
 
 - **Code is memory.** The firmware runs from RAM: the whole image is copied into internal RAM and SDRAM at boot. Every
   byte the image grows comes out of the heap in the same memory.
-- **Internal:** the image grows 38,008 bytes and the heap shrinks 37,952. The 56 bytes are alignment.
-- **External:** the image grows 71,424 bytes and the heap shrinks 73,880. The C++ unwind tables (`.exceptions`, in
-  SDRAM), which the table doesn't list, grow 2,472 bytes, and alignment gives back 16.
+- **Internal:** the image grows 38,492 bytes and the heap shrinks 38,464. The 28 bytes are alignment.
+- **External:** the image grows 72,976 bytes and the heap shrinks 75,448. The C++ unwind tables (`.exceptions`, in
+  SDRAM), which the table doesn't list, grow 2,488 bytes, and alignment gives back 16.
 - **What else moves SDRAM rodata.** The image holds its version string, which ends in `-dirty` when the tree has
   uncommitted changes, and one source file's path, from a log call in `time_stretcher.cpp`. So two builds of one
   commit differ by 8 bytes with the first, and by up to a few tens with the length of the folder they were built
   in. Both columns here are builds of committed trees, in folders whose paths are the same length.
-- **And internal text.** The branch column is a build of this commit's code, at the commit id it had before the
-  documents last changed. A commit with the same sources and another id built 16 bytes more internal code, with functions at other addresses: the build's layout depends on the
-  commit's id, which is in the version string. So a later commit which changes no code can still move this table
-  by a few bytes.
-- **Earlier heads.** The PR's table, from an earlier head (`c1099f3`), showed internal +46,630 and external +51,904.
+- **And internal text.** The branch column is a build of this commit's code, at a commit id it had before the
+  documents last changed. A commit with the same sources and another id built 16 bytes more internal code, with
+  functions at other addresses: the build's layout depends on the commit's id, which is in the version string. So a
+  later commit which changes no code can still move this table by a few bytes.
+- **Earlier heads.** The PR's size check on an early head of the series showed internal +46,630 and external +51,904.
   Moving edit and undo code to SDRAM since then (see [Recovered memory](#recovered-memory)) traded about 10 KB of
   internal RAM for SDRAM.
 
@@ -927,30 +928,34 @@ The PR's check prints the same table. Each row:
 Each symbol's size in both ELFs, grouped by what it belongs to. Totals are the symbols' sizes, which leave out
 padding between them.
 
-The table is this commit's code. Against the head before the review fixes (`8780f87f5c`: internal +37,173, SDRAM
-+68,196), the review fixes add 900 bytes of internal code and 2,898 of SDRAM code. Under "Automation curves and
-playback", 924 internal bytes: playback's node events writing a curve's value without reading its baseline, node storage
-reserved in one allocation while a file is read, and a clone allocating the ramp steps its automation needs. "Parameter
-collections and patching" keeps 800 internal bytes fewer, as the arranger's deletion of time now runs from SDRAM,
-inlined into the arranger view, as does undoing an insert of time. "Other" holds MIDI CC dispatch split so input
-arriving while a song is written can wait (`PlaybackHandler::offerReceivedCCToParams`), which since moving to
-`playback/parameter_input.cpp` for the host tests LTO inlines more into, 392 bytes: it runs as a message arrives, not in
-render. The SDRAM code is mostly the cut's rule, the controls' lookups which create nothing and the value they show, the
-polarity linked edits give the routes they create, and giving back node storage a file didn't need. Holding MIDI input
-while a song is written and replaying it after costs less SDRAM code than the queue of held edits it replaced.
+The table is this commit's code, against the same `main` as the sections above. Code the review fixes added:
+
+- Under "Automation curves and playback", in internal RAM: playback's node events writing a curve's value without
+  reading its baseline, node storage reserved in one allocation while a file is read, and a clone allocating the ramp
+  steps its automation needs.
+- "Parameter collections and patching" keeps about 800 internal bytes fewer than before the reviews, as the arranger's
+  deletion of time now runs from SDRAM, inlined into the arranger view, as does undoing an insert of time.
+- "Other" holds MIDI CC dispatch split so input arriving while a song is written can wait
+  (`PlaybackHandler::offerReceivedCCToParams`), which LTO inlines more into from its own file. It runs as a message
+  arrives, not in render. So does MIDI Follow's filter of the echoes of its own feedback, under "Controls, menus and
+  views", 602 internal bytes with its lookup of an arrangement take's parameter.
+- In SDRAM: the cut's rule, the controls' lookups which create nothing and the value they show, the polarity linked
+  edits give the routes they create, giving back node storage a file didn't need, MIDI input held while a song is
+  written and replayed after (`Output::SongWrite`, about 1.5 KB, less than the queue of held edits it replaced), and
+  a template reserving the patching of every clip it rebuilds (`deluge::soundTemplateFits()`, 1.4 KB).
 
 | Part of the change | Internal RAM | SDRAM | Where it grew |
 | --- | ---: | ---: | --- |
-| Automation curves and playback | +14,350 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
-| Parameter collections and patching | +12,521 | +2,082 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation. Deleting arranger time runs from SDRAM |
-| Sounds, clips and songs | +6,719 | +1,418 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode |
-| Preset baselines and file formats | +1,612 | +27,696 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
+| Automation curves and playback | +14,352 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
+| Parameter collections and patching | +12,543 | +2,144 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation. Deleting arranger time runs from SDRAM |
+| Sounds, clips and songs | +6,733 | +3,130 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode. In SDRAM, the sound templates' checks and MIDI input held while a song is written |
+| Preset baselines and file formats | +1,644 | +28,016 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
 | Undo records | −1,032 | +7,606 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
-| Track Link | +298 | +15,388 | Linked edits, their undo records and reservations, and MIDI input held while a song is written |
+| Track Link | +298 | +14,788 | Linked edits, their undo records and reservations |
 | Reset Param Values | +316 | +4,602 | The reset, its records and its menu |
-| Controls, menus and views | +258 | +4,598 | Menus and views reading and writing the layer a control edits, and showing the value it edits; the arranger's deletion of time, inlined into its encoder |
-| Other | +3,031 | +766 | Switch tables and static initialisers; MIDI CC dispatch to parameters, which LTO inlines more of from its own file |
-| **Total** | **+38,073** | **+71,094** | |
+| Controls, menus and views | +570 | +4,642 | Menus and views reading and writing the layer a control edits, and showing the value it edits; the arranger's deletion of time, inlined into its encoder. In internal RAM, MIDI Follow's echo filter and take lookup |
+| Other | +3,081 | +738 | Switch tables and static initialisers; MIDI CC dispatch to parameters, which LTO inlines more of from its own file |
+| **Total** | **+38,505** | **+72,604** | |
 
 ### Memory
 
@@ -1296,6 +1301,11 @@ its values move with the shared baseline.
 - It binds them even for a template adding no routes, e.g. MPE. Its parameter edits would otherwise bind them, and
   could fail for memory after the template had changed its envelope modes.
 - With Affect Entire, every drum of the kit with a row in the clip is checked before any changes.
+- The DX7 and sample templates change the sound's oscillators and filters, so every clip sharing the sound rebuilds its
+  patching (`setupPatchingForAllParamManagers()`), with Track Link on or off. They reserve every such clip's patching
+  first, and are refused without the memory, rather than applying and leaving a clip without its modulation. While
+  they run, each reserved set holds full-size tables, 792 bytes of internal RAM, e.g. about 40 KB for a sound with 50
+  clips, given back as the reservation ends.
 
 ### Clearing a route
 
@@ -1581,20 +1591,14 @@ The parameter layers don't make these worse.
 
 #### Rebuilding every clip's patching without memory
 
-The DX7 and sample templates, and changing a synth's mode, rebuild the patching of every clip sharing the sound
-(`setupPatchingForAllParamManagers()`), as their filter modes decide which cables are usable. Each rebuild frees the
+Changing a synth's mode in its menu rebuilds the patching of every clip sharing the sound
+(`setupPatchingForAllParamManagers()`), as the filter modes decide which cables are usable. Each rebuild frees the
 clip's old destination tables before allocating new ones, so a clip whose allocation fails is left without patching,
-playing without modulation, while the template reports success. Firmware before the parameter layers behaves the same.
+playing without modulation. Firmware before the parameter layers behaves the same.
 
-Here, a template reserves the patching of the clip being edited and, with Track Link, of every clip a linked route is
-added to (`Sound::templateFits()`), so those rebuild into memory set aside before anything changes. Only the other
-clips' rebuilds can still fail. While the template runs, each reserved set holds full-size tables (792 bytes) rather
-than shortened ones until the reservation ends, leaving slightly less fast memory for the unreserved rebuilds.
-
-A fix would reserve every set the rebuild touches, by sharing `Song::setupPatchingForAllParamManagersForInstrument()`
-and `ForDrum()`'s traversal with a reserving pass, before the template or mode change starts. It was deferred because
-it holds a full-size table pair for every clip of the sound at once, up to about 40 KB of fast memory with 50 clips,
-and refuses the template when that isn't available.
+The DX7 and sample templates, which rebuild the same way, reserve every clip's patching first (see
+[Sound templates](#sound-templates)). The mode change could do the same, reserving every set before it starts and
+refusing the change without the memory.
 
 #### Older songs losing automation without memory
 
@@ -1634,8 +1638,11 @@ Release firmware loads `.Json` song files but never writes them (`writeJsonFlag`
 development files:
 
 - A song reloaded from JSON drops its clips, for reasons unrelated to parameters.
-- MIDI CC parameters read from JSON don't open their object (`match('{')`). A fix is on the unpushed local branch
-  `json-midi-loader` (`d9ff04e9bc`).
+- MIDI CC parameters read from JSON don't open their object (`match('{')`). A fix was written but isn't part of this
+  series.
+- The parameter tables' readers check a value's type before reading it (`Deserializer::valueIsInteger()`,
+  `valueIsString()`), and skip one of another type whole, e.g. a string, boolean or null where a number is written, so
+  the parameters and fields after it still load. A number with a fraction or exponent reads as its integer digits.
 - `JsonDeserializer` ends a value at any quote and doesn't handle escapes, and a value which ends early consumes its
   closing quote without marking the value read, so a malformed value can skip the next parameter.
 - `JsonSerializer::writeAttributeHexBytes()` writes its key unquoted.

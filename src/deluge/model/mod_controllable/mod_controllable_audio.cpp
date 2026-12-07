@@ -668,8 +668,8 @@ bool ModControllableAudio::readLayeredParamTag(Deserializer& reader, char const*
 			                         }
 		                         }
 		                         int32_t p = patched ? id : id - params::UNPATCHED_START;
-		                         if (id != util::to_underlying(params::GLOBAL_NONE) && p >= 0
-		                             && p < set->getNumParams()) {
+		                         if (id != util::to_underlying(params::GLOBAL_NONE) && p >= 0 && p < set->getNumParams()
+		                             && value.valueIsString()) {
 			                         set->readLayeredParam(value, summary, p, readAutomationUpToPos);
 		                         }
 	                         });

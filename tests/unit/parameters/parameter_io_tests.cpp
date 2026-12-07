@@ -1,10 +1,20 @@
 #include "CppUTest/TestHarness.h"
+#include "model/mod_controllable/mod_controllable_audio.h"
+#include "modulation/params/param.h"
+#include "modulation/params/param_manager.h"
+#include "modulation/params/param_set.h"
+#include "modulation/params/patch_cable_preset_values.h"
+#include "modulation/patch/patch_cable.h"
 #include "modulation/patch/patch_cable_set.h"
+#include "processing/sound/sound_drum.h"
 #include "storage/parameter_value_io.h"
+#include "util/functions.h"
 #include <array>
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace params = deluge::modulation::params;
 
 TEST_GROUP(ParameterIOTests){};
 
@@ -161,6 +171,108 @@ TEST(ParameterIOTests, ANestedJsonParameterValueIsSkippedWhole) {
 	CHECK_FALSE(read.at(4));
 	CHECK_EQUAL(4, values.at(3));
 	CHECK_EQUAL(5, values.at(5));
+	STRCMP_EQUAL("next", reader.readNextTagOrAttributeName());
+	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
+}
+
+// A value of another type than a table holds, e.g. a later format's string or a boolean, or one of an ID the table
+// doesn't hold, is skipped whole: read as an integer it would leave the rest of the value for the next name, losing the
+// parameters and fields after it. A number with a fraction or exponent reads as its integer digits.
+TEST(ParameterIOTests, AJsonParameterValueOfAnotherTypeIsSkippedWhole) {
+	std::string json =
+	    R"({"presetMidiValues":{"p999":"future","p1":true,"p2":1.5,"p3":null,"p4":"x","p5":4,"p6":-2e3},"next":17})";
+	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+	CHECK(reader.match('{'));
+	STRCMP_EQUAL("presetMidiValues", reader.readNextTagOrAttributeName());
+	std::array<int32_t, 8> values{};
+	std::array<bool, 8> read{};
+	readParameterValueObject(
+	    reader, "presetMidiValues", [&](uint32_t id) { return id < values.size(); },
+	    [&](uint32_t id, int32_t value) {
+		    values.at(id) = value;
+		    read.at(id) = true;
+	    });
+	CHECK_FALSE(read.at(1));
+	CHECK(read.at(2));
+	CHECK_EQUAL(1, values.at(2));
+	CHECK_FALSE(read.at(3));
+	CHECK_FALSE(read.at(4));
+	CHECK_EQUAL(4, values.at(5));
+	CHECK_EQUAL(-2, values.at(6));
+	STRCMP_EQUAL("next", reader.readNextTagOrAttributeName());
+	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
+}
+
+// A song's baselines which aren't the integers they're written as, e.g. a later format's strings, are skipped whole,
+// keeping the baselines and fields after them (ModControllableAudio::readPresetValuesTag()).
+TEST(ParameterIOTests, ASongsJsonBaselineOfAnotherTypeIsSkippedWhole) {
+	auto key = [](int32_t p) { return std::string(params::paramKeyForFile(params::Kind::PATCHED, p)); };
+	std::string json = R"({"presetPatchedParams":{")" + key(params::LOCAL_VOLUME) + R"(":"loud",")"
+	                   + key(params::LOCAL_PAN) + R"(":true,")" + key(params::LOCAL_OSC_A_VOLUME)
+	                   + R"(":123},"next":17})";
+	SoundDrum sound;
+	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+	CHECK(reader.match('{'));
+	char const* tag = reader.readNextTagOrAttributeName();
+	CHECK(sound.readPresetValuesTag(reader, tag) == Error::NONE);
+	CHECK_EQUAL(123, sound.getPresetValue(params::Kind::PATCHED, params::LOCAL_OSC_A_VOLUME));
+	CHECK_EQUAL(0, sound.getPresetValue(params::Kind::PATCHED, params::LOCAL_PAN));
+	STRCMP_EQUAL("next", reader.readNextTagOrAttributeName());
+	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
+}
+
+// A song's route strengths and polarities which aren't of the type they're written as, e.g. a later format's string
+// strength or numeric polarity, are skipped whole and give the route no baseline, keeping the routes and fields after
+// them (ModControllableAudio::readPresetValuesTag()).
+TEST(ParameterIOTests, ASongsJsonRouteBaselineOfAnotherTypeIsSkippedWhole) {
+	auto key = [](PatchSource source, int32_t param) {
+		return std::string(params::paramNameForFile(params::Kind::UNPATCHED_SOUND, param)) + "."
+		       + sourceToString(source);
+	};
+	const std::string skipped = key(PatchSource::LFO_GLOBAL_1, params::LOCAL_PAN);
+	const std::string kept = key(PatchSource::LFO_GLOBAL_2, params::LOCAL_LPF_FREQ);
+	ParamDescriptor route;
+	route.setToHaveParamAndSource(params::LOCAL_LPF_FREQ, PatchSource::LFO_GLOBAL_2);
+	std::string json = R"({"presetPatchCables":{")" + skipped + R"(":"strong",")" + kept
+	                   + R"(":1000},"presetPatchCablePolarities":{")" + skipped + R"(":5,")" + kept + R"(":")"
+	                   + std::string(polarityToString(Polarity::UNIPOLAR)) + R"("},"next":17})";
+	SoundDrum sound;
+	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+	CHECK(reader.match('{'));
+	for (int32_t field = 0; field < 2; ++field) {
+		char const* tag = reader.readNextTagOrAttributeName();
+		CHECK(sound.readPresetValuesTag(reader, tag) == Error::NONE);
+	}
+	const PatchCablePresetValues& routes = sound.getPresetPatchCableValues();
+	CHECK_EQUAL(1, routes.count);
+	CHECK_EQUAL(route.data, routes.entries.at(0).id);
+	CHECK_EQUAL(1000, routes.entries.at(0).value);
+	CHECK(routes.polarity(route.data) == Polarity::UNIPOLAR);
+	STRCMP_EQUAL("next", reader.readNextTagOrAttributeName());
+	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
+}
+
+// A song's layered parameter which isn't the string it's written as, e.g. a number, is skipped whole: read as a string
+// it would run on to the next quote, into the parameters after it (ModControllableAudio::readParamTagFromFile()).
+TEST(ParameterIOTests, ALayeredJsonParameterOfAnotherTypeIsSkippedWhole) {
+	auto key = [](int32_t p) {
+		return std::string(params::paramKeyForFile(params::Kind::UNPATCHED_SOUND, params::UNPATCHED_START + p));
+	};
+	std::string json = R"({"layeredUnpatchedParams":{")" + key(params::UNPATCHED_BASS) + R"(":5,")"
+	                   + key(params::UNPATCHED_TREBLE) + R"(":"1:0000004D"},"next":17})";
+	ParamManagerForTimeline manager;
+	CHECK(manager.setupUnpatched() == Error::NONE);
+	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+	JsonDeserializer reader(reinterpret_cast<uint8_t*>(json.data()), json.size());
+	CHECK(reader.match('{'));
+	char const* tag = reader.readNextTagOrAttributeName();
+	CHECK(ModControllableAudio::readParamTagFromFile(reader, tag, &manager, 0));
+	UnpatchedParamSet* set = manager.getUnpatchedParamSet();
+	CHECK_EQUAL(0, set->params[params::UNPATCHED_BASS].getCurrentValue());
+	CHECK_EQUAL(77, set->params[params::UNPATCHED_TREBLE].getCurrentValue());
 	STRCMP_EQUAL("next", reader.readNextTagOrAttributeName());
 	CHECK_EQUAL(17, reader.readTagOrAttributeValueInt());
 }

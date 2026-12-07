@@ -217,6 +217,10 @@ public:
 	virtual void exitTag(char const* exitTagName = NULL, bool closeObject = false) = 0;
 	// Whether the value after a name just read is an object or array, which exitTag() then skips whole.
 	virtual bool valueIsNested() { return false; }
+	// Whether that value is an integer, or a string. A value of another type, e.g. a boolean, left unread is skipped
+	// whole by exitTag(). A format whose values have no type, as XML's attributes, has every value either.
+	virtual bool valueIsInteger() { return true; }
+	virtual bool valueIsString() { return true; }
 
 	virtual void reset() = 0;
 
@@ -364,6 +368,8 @@ public:
 	bool match(char const ch) override;
 	void exitTag(char const* exitTagName = NULL, bool closeObject = false) override;
 	bool valueIsNested() override;
+	bool valueIsInteger() override;
+	bool valueIsString() override;
 
 	Error openJsonFile(FilePointer* filePointer, char const* firstTagName, char const* altTagName = "",
 	                   bool ignoreIncorrectFirmware = false);

@@ -477,11 +477,9 @@ void MIDIInstrument::readPresetMidiValuesFromFile(Deserializer& reader) {
 	if (stored) {
 		std::fill_n(presetMidiValues_, kNumPresetMidiValues, 0);
 	}
-	readParameterValueObject(reader, "presetMidiValues", [&](uint32_t cc, int32_t value) {
-		if (stored && cc < kNumPresetMidiValues) {
-			presetMidiValues_[cc] = value;
-		}
-	});
+	readParameterValueObject(
+	    reader, "presetMidiValues", [&](uint32_t cc) { return stored && cc < kNumPresetMidiValues; },
+	    [&](uint32_t cc, int32_t value) { presetMidiValues_[cc] = value; });
 	hasPresetMidiValues_ = stored;
 	parameterBaselinesChanged();
 }
