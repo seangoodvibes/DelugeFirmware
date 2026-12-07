@@ -202,7 +202,9 @@ public:
 		// timelineCounter doesn't wait, as it needs the position it's made at: it stays in that clip, which writes it
 		// from a copy taken before its first write, or goes to the clone arrangement recording makes of it
 		// (addArrangementOnlyClip()). The message keeps the clips which recorded it, and when it comes back for the
-		// handlers which waited, those are passed over, whether or not they record by then.
+		// handlers which waited, those are passed over, whether or not they record by then. Before a clip records,
+		// the edits of earlier messages which waited for it are made, in order, as they would have been before it
+		// recorded: an edit made during a count-in comes before the automation recorded after it.
 		[[nodiscard]] static bool waitForParameterInput(TimelineCounter const* timelineCounter);
 		// Whether MIDI Follow's feedback filter takes the message being handled for an echo of the value it sent:
 		// echo_now, its verdict as the message arrives, which is kept with a message which waits and used when it
@@ -223,6 +225,10 @@ public:
 		[[nodiscard]] static bool recordingInput() { return writing() && handling_input_; }
 
 	private:
+		// Handles the held message at index again, for only that clip if it's given.
+		static void replay(int32_t index, TimelineCounter const* only);
+		// Makes the edits held messages waited for timelineCounter to make, before it records.
+		static void makeHeldEditsFor(TimelineCounter const* timelineCounter);
 		inline static Song* writing_song = nullptr;
 		inline static bool wanted_ = false;
 		inline static bool replaying_ = false;

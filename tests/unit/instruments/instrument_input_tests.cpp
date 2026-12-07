@@ -40,6 +40,7 @@
 #include "util/misc.h"
 #include <array>
 #include <new>
+#include <optional>
 #include <utility>
 
 namespace params = deluge::modulation::params;
@@ -636,6 +637,42 @@ TEST(InstrumentInputTests, MidiFollowRecordsArrangementAutomationIntoTheTake) {
 	CHECK(take_automated);
 }
 
+// The automation editor's right encoder turns the last step of two pads selected. Where both pads are past the clip's
+// end there's no step of theirs to turn: the clip's last step, which the selection's end is clamped to, isn't theirs,
+// so the turn leaves the clip's automation as it was.
+TEST(InstrumentInputTests, TheAutomationEditorsRightEncoderLeavesAClipAloneOnTwoPadsPastItsEnd) {
+	Instruments world;
+	world.song->setCurrentClip(world.synth_clip);
+	// Two pads of the grid's sixteen span the clip.
+	world.synth_clip->loopLength = 24;
+	world.song->xZoom[NAVIGATION_CLIP] = 12;
+	world.song->xScroll[NAVIGATION_CLIP] = 0;
+	world.synth_clip->lastSelectedParamID = params::LOCAL_PAN;
+	world.synth_clip->lastSelectedParamKind = params::Kind::PATCHED;
+	automationView.onArrangerView = false;
+	automationView.navSysId = NAVIGATION_CLIP;
+	automationView.initPadSelection();
+	automationView.padSelectionOn = true;
+	deluge::gui::setRootUILowLevel(&automationView);
+	AutoParam& pan = world.synth_clip->paramManager.getPatchedParamSet()->params[params::LOCAL_PAN];
+	const int32_t before = pan.getCurrentValue();
+
+	automationView.padAction(4, 4, 127);
+	automationView.padAction(5, 4, 127);
+	const bool both_selected = automationView.multiPadPressSelected;
+	automationView.modEncoderAction(1, 1);
+	automationView.padAction(5, 4, 0);
+	automationView.padAction(4, 4, 0);
+	automationView.initPadSelection();
+	automationView.padSelectionOn = false;
+	world.song->setCurrentClip(nullptr);
+	firmware_host::showNoUI();
+
+	CHECK(both_selected);
+	CHECK_FALSE(pan.isAutomated());
+	LONGS_EQUAL(before, pan.getCurrentValue());
+}
+
 // A gold knob assigned to a route the synth lacks. Naming the knob's parameter, as holding it does, and drawing its
 // indicator create nothing, so they take none of the clip's cable slots; turning the knob creates the route
 // (View::getModelStackWithParam()).
@@ -729,8 +766,9 @@ TEST(InstrumentInputTests, PerformanceViewsSelectEncoderStepsAnAutomatedEffectOn
 }
 
 // The automation editor's encoder turns the step of a pad held or selected. A pad past the clip's end has no step,
-// so the turn there creates no route, as a press there doesn't; on a pad selected in the clip the turn creates the
-// route it writes (AutomationEditorLayoutModControllable::createParamForWrite()), which selecting the pad didn't.
+// held or as the right one of two selected, so the turn there creates no route, as a press there doesn't; on a pad
+// selected in the clip the turn creates the route it writes
+// (AutomationEditorLayoutModControllable::createParamForWrite()), which selecting the pad didn't.
 TEST(InstrumentInputTests, TheAutomationEditorsEncoderCreatesARouteOnlyWhereItWrites) {
 	Instruments world;
 	world.song->setCurrentClip(world.synth_clip);
@@ -757,6 +795,16 @@ TEST(InstrumentInputTests, TheAutomationEditorsEncoderCreatesARouteOnlyWhereItWr
 	automationView.padAction(5, 4, 0);
 	const int32_t past_the_end = cables->numPatchCables;
 
+	// Two pads past the clip's end, selected, the right one turned.
+	automationView.padSelectionOn = true;
+	automationView.padAction(4, 4, 127);
+	automationView.padAction(5, 4, 127);
+	automationView.modEncoderAction(1, 1);
+	automationView.padAction(5, 4, 0);
+	automationView.padAction(4, 4, 0);
+	automationView.initPadSelection();
+	const int32_t two_past_the_end = cables->numPatchCables;
+
 	// A pad in the clip, selected.
 	automationView.padSelectionOn = true;
 	automationView.padAction(1, 4, 127);
@@ -770,6 +818,7 @@ TEST(InstrumentInputTests, TheAutomationEditorsEncoderCreatesARouteOnlyWhereItWr
 	firmware_host::showNoUI();
 
 	LONGS_EQUAL(before, past_the_end);
+	LONGS_EQUAL(before, two_past_the_end);
 	LONGS_EQUAL(before, selected);
 	LONGS_EQUAL(before + 1, turned);
 }
@@ -800,6 +849,93 @@ TEST(InstrumentInputTests, ALearnedKnobCreatesARouteOnlyOnceItPicksItsValueUp) {
 	LONGS_EQUAL(before, short_of_it);
 	LONGS_EQUAL(before, reaching_it);
 	LONGS_EQUAL(before + 1, moved);
+}
+
+// Selecting a pad with playback stopped auditions the clip at that step: every parameter of the clip takes its value
+// there (AutomationEditorLayoutModControllable::updateAutomationModPosition()). The route selected being one the clip
+// lacks, which selecting doesn't create, doesn't stop the clip's other automation being auditioned.
+TEST(InstrumentInputTests, SelectingAPadOfARouteTheClipLacksAuditionsTheClipsOtherAutomation) {
+	Instruments world;
+	world.song->setCurrentClip(world.synth_clip);
+	view.setActiveModControllableTimelineCounter(world.synth_clip);
+	world.song->xZoom[NAVIGATION_CLIP] = 12;
+	world.song->xScroll[NAVIGATION_CLIP] = 0;
+	ParamDescriptor route;
+	route.setToHaveParamAndSource(params::LOCAL_PAN, PatchSource::LFO_GLOBAL_1);
+	world.synth_clip->lastSelectedParamID = static_cast<int32_t>(route.data);
+	world.synth_clip->lastSelectedParamKind = params::Kind::PATCH_CABLE;
+	// The synth's pan steps up at the second pad.
+	ParamSet* patched = world.synth_clip->paramManager.getPatchedParamSet();
+	AutoParam& pan = patched->params[params::LOCAL_PAN];
+	CHECK(pan.setNodeAtPos(0, 0, false) >= 0);
+	CHECK(pan.setNodeAtPos(12, 33554432, false) >= 0);
+	patched->paramHasAutomationNow(world.synth_clip->paramManager.getPatchedParamSetSummary(), params::LOCAL_PAN);
+	automationView.onArrangerView = false;
+	automationView.navSysId = NAVIGATION_CLIP;
+	automationView.initPadSelection();
+	automationView.padSelectionOn = true;
+	deluge::gui::setRootUILowLevel(&automationView);
+
+	automationView.padAction(1, 4, 127);
+	automationView.padAction(1, 4, 0);
+	const int32_t auditioned = pan.getCurrentValue();
+	const bool route_created = world.synth_clip->paramManager.getPatchCableSet()->getParam(route.data) != nullptr;
+	automationView.initPadSelection();
+	automationView.padSelectionOn = false;
+	view.setActiveModControllableTimelineCounter(nullptr);
+	world.song->setCurrentClip(nullptr);
+	firmware_host::showNoUI();
+
+	LONGS_EQUAL(33554432, auditioned);
+	CHECK_FALSE(route_created);
+}
+
+// A learned knob's edit creates a route the synth lacks (ParamCollection::setValueFromControl()), and records its
+// creation for undo as a clip value change, which keeps the route's polarity. The polarity is then switched from the
+// route's menu: undoing the knob's edit removes the route, and redoing it recreates the route with the polarity it had,
+// as for a route a gold knob creates.
+TEST(InstrumentInputTests, RedoingALearnedKnobsNewRouteRestoresItsPolarity) {
+	Instruments world;
+	world.song->setCurrentClip(world.synth_clip);
+	deluge::gui::setRootUILowLevel(&instrumentClipView);
+	ParamDescriptor route;
+	route.setToHaveParamAndSource(params::LOCAL_PAN, PatchSource::LFO_GLOBAL_1);
+	ParamDescriptor pan;
+	pan.setToHaveParamOnly(params::LOCAL_PAN);
+	CHECK(world.synth->learnKnob(&world.cable, route, 41, 0, 0, world.song));
+	world.synth->midi_knobs.back().relative = true;
+	PatchCableSet* cables = world.synth_clip->paramManager.getPatchCableSet();
+	auto index = [&] { return cables->getPatchCableIndex(PatchSource::LFO_GLOBAL_1, pan); };
+	world.cc(41, 1);
+	CHECK(index() != kNoSelection);
+	const Polarity created = cables->patchCables[index()].polarity;
+	// The route's menu switches its polarity (deluge::gui::menu_item::PatchCableStrength::buttonAction()).
+	namespace menu_item = deluge::gui::menu_item;
+	soundEditor.currentSound = world.synth;
+	soundEditor.currentModControllable = world.synth;
+	soundEditor.currentParamManager = &world.synth_clip->paramManager;
+	soundEditor.patchingParamSelected = params::LOCAL_PAN;
+	menu_item::source_selection::regularMenu.s = PatchSource::LFO_GLOBAL_1;
+	auto& menu = menu_item::patch_cable_strength::regularMenu;
+	menu.beginSession(nullptr);
+	menu.buttonAction(created == Polarity::BIPOLAR ? deluge::hid::button::CV : deluge::hid::button::MIDI, true, false);
+	menu.endSession();
+	const Polarity chosen = cables->patchCables[index()].polarity;
+	soundEditor.currentSound = nullptr;
+	soundEditor.currentModControllable = nullptr;
+	soundEditor.currentParamManager = nullptr;
+
+	CHECK(actionLogger.revert(BEFORE, false, false));
+	const bool undone = index() == kNoSelection;
+	const bool redone = actionLogger.revert(AFTER, false, false);
+	world.song->setCurrentClip(nullptr);
+	firmware_host::showNoUI();
+
+	CHECK(chosen != created);
+	CHECK(undone);
+	CHECK(redone);
+	CHECK(index() != kNoSelection);
+	CHECK(cables->patchCables[index()].polarity == chosen);
 }
 
 // One relative CC is learned to the synth and to the kit's drum. The synth's clip records, so its edit is made as
@@ -981,6 +1117,92 @@ TEST(InstrumentInputTests, AMidiFollowEchoIgnoredDuringASongWriteIsntTakenForAnE
 
 	LONGS_EQUAL(synth_before, synth_after);
 	CHECK(drum_after != 0);
+}
+
+// A knob turned during a count-in waits for a song's write, while one turned once the clip records doesn't. Without a
+// save the first sets the clip value and the second records automation from it; with the write spanning both, the
+// first is made when the clip begins recording, before the second, so the clip plays back the same either way rather
+// than the recorded curve moved by the clip value set after it.
+TEST(InstrumentInputTests, AnEditWaitingForAClipIsMadeBeforeTheClipRecordsDuringASongWrite) {
+	auto run = [](bool save) {
+		Instruments world;
+		world.learn(*world.synth, 31, params::LOCAL_PAN);
+		currentPlaybackMode = &session;
+		playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE;
+		world.synth_clip->lastProcessedPos = 0;
+		world.synth_clip->activeIfNoSolo = true;
+		world.synth_clip->armedForRecording = true;
+		playbackHandler.recording = RecordingMode::NORMAL;
+		playbackHandler.ticksLeftInCountIn = 1;
+		std::optional<Output::SongWrite> writing;
+		if (save) {
+			writing.emplace(world.song);
+		}
+		world.cc(31, 80);
+		playbackHandler.ticksLeftInCountIn = 0;
+		world.cc(31, 100);
+		writing.reset();
+		AutoParam& pan = world.synth_clip->paramManager.getPatchedParamSet()->params[params::LOCAL_PAN];
+		const std::array<int32_t, 2> result{pan.getClipValue(), pan.getValueAtPos(0, 96)};
+		const bool recorded = pan.isAutomated();
+		playbackHandler.playbackState = 0;
+		playbackHandler.recording = RecordingMode::OFF;
+		currentPlaybackMode = nullptr;
+		CHECK(recorded);
+		return result;
+	};
+	const std::array<int32_t, 2> without_save = run(false);
+	const std::array<int32_t, 2> with_save = run(true);
+	LONGS_EQUAL(without_save[0], with_save[0]);
+	LONGS_EQUAL(without_save[1], with_save[1]);
+}
+
+// One relative CC is learned to the synth, whose clip arrangement recording records, and to the kit's drum, which
+// waits for a song's write. The CC's edit records into the take arrangement recording makes of the synth's clip as it
+// arrives. Handled again for the drum once the song is written, the message finds the take as the synth's active clip,
+// and passes over it as the clip it was recorded from, so the take moves one step, not two.
+TEST(InstrumentInputTests, AnArrangementTakesFirstEditIsntMadeAgainForAKitWhichWaited) {
+	Instruments world;
+	world.learn(*world.synth, 31, params::LOCAL_PAN, true);
+	world.learn(*world.drum, 31, params::LOCAL_PAN, true);
+	world.synth_clip->activeIfNoSolo = true;
+	world.synth_clip->armedForRecording = true;
+	world.synth_clip->lastProcessedPos = 0;
+	world.synth_clip->repeatCount = 0;
+	world.kit_clip->activeIfNoSolo = false;
+	world.kit_clip->armedForRecording = false;
+	world.kit_clip->lastProcessedPos = 0;
+	CHECK(world.song->placeFirstInstancesOfActiveClips(0) == Error::NONE);
+	// Playback running on the internal clock, at the start of the arrangement.
+	currentPlaybackMode = &session;
+	playbackHandler.playbackState = PLAYBACK_CLOCK_INTERNAL_ACTIVE | PLAYBACK_SWITCHED_ON;
+	playbackHandler.nextTimerTickScheduled = 1;
+	playbackHandler.lastTimerTickActioned = 0;
+	playbackHandler.lastSwungTickActioned = 0;
+	playbackHandler.timeLastTimerTickBig = static_cast<uint64_t>(AudioEngine::audioSampleTimer) << 32;
+	playbackHandler.swungTicksTilNextEvent = INT32_MAX;
+	playbackHandler.recording = RecordingMode::ARRANGEMENT;
+	playbackHandler.ticksLeftInCountIn = 0;
+	AutoParam* take_pan = nullptr;
+	int32_t recorded = 0;
+	{
+		Output::SongWrite writing(world.song);
+		world.cc(31, 1);
+		CHECK(world.song->arrangementOnlyClips.getNumElements() == 1);
+		Clip* take = world.song->arrangementOnlyClips.getClipAtIndex(0);
+		take_pan = &take->paramManager.getPatchedParamSet()->params[params::LOCAL_PAN];
+		recorded = take_pan->getCurrentValue();
+	}
+	const int32_t take_after = take_pan->getValueAtPos(0, 96);
+	const int32_t drum_after = world.ofDrum(params::LOCAL_PAN);
+	playbackHandler.playbackState = 0;
+	playbackHandler.nextTimerTickScheduled = 0;
+	playbackHandler.recording = RecordingMode::OFF;
+	currentPlaybackMode = nullptr;
+
+	CHECK(recorded > 0);
+	LONGS_EQUAL(recorded, take_after);
+	LONGS_EQUAL(recorded, drum_after);
 }
 
 // What a message does as it arrives, apart from editing a parameter, is done then, during a song's write or not.

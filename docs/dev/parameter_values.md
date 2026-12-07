@@ -557,9 +557,18 @@ routine to end.
   One which recorded made its edit as the message arrived, so it's passed over then
   (`Output::SongWrite::waitForParameterInput()`), rather than moved another step by a relative controller, whether
   or not its clip still records.
-- The messages kept take 12 bytes each and the clips which recorded them 4 bytes each, 1,024 of each at most, in one
-  block allocated for the first message kept and freed once they're handled. Past that, or past 16 clips recording
-  one message, later messages are dropped and reported.
+- Before a clip records an edit during the write, the edits earlier messages waited to make in it are made, in the
+  order received, and passed over when those messages come back (`Output::SongWrite::makeHeldEditsFor()`). An edit
+  made during a count-in comes before the automation recorded once it ends, as without a save: recorded after it, the
+  automation is stored from the clip value it set, so setting that later would move the curve. Tested by
+  `AnEditWaitingForAClipIsMadeBeforeTheClipRecordsDuringASongWrite`.
+- A clip which recorded a message stands for the take arrangement recording made of it in recording it: when the
+  message comes back, a learned knob finds the take as its output's active clip, and passes over it. Tested by
+  `AnArrangementTakesFirstEditIsntMadeAgainForAKitWhichWaited`.
+- The messages kept take 12 bytes each and the clips their handlers reached 4 bytes each, with a bit each for whether
+  the message's edit in it has been made, 1,024 of each at most: about 16 KB, in one block allocated for the first
+  message kept and freed once they're handled. Past that, or past 16 clips reached by one message, later messages
+  are dropped and reported.
 - Undo records are taken under the save screen for both: the input which waited (`Output::SongWrite::replaying()`)
   and the edits recorded as their input arrived (`recordingInput()`), which `ActionLogger` otherwise refuses there.
 - `midiCCReceived()`, `pitchBendReceived()` and the dispatch to the parameter handlers are in
@@ -616,25 +625,29 @@ play and save there alone.
   `Output::getModelStackWithParam()` and `AutomationView::getModelStackWithParamForClip()` create only with
   `allowCreation`, which defaults to false, and `MIDIInstrument::getParamForCC()` takes it. A new caller which doesn't
   ask creates nothing.
-- What creates: a press writing a pad's region in the automation editor, a turn of its encoder on a selected or
-  held pad, or a paste, each creating where it writes (`createParamForWrite()`), so not for a pad past the clip's end,
-  a turn which leaves the value where it was, or with nothing to paste; an edit without a pad where it isn't linked,
-  which looks up without creating first (`Output::linkedEditCreatesRoute()`): the gold knobs and the automation
-  editor's encoder; and a learned knob's edit, which writes through `ParamCollection::setValueFromControl()`, so not a
-  CC short of MIDI takeover's pickup value. Edits of the parameter's value, e.g. linked ones, live input, undo,
-  templates and moving a MIDI CC's automation, create through their own paths.
+- What creates: a press writing a pad's region in the automation editor, a turn of its encoder on a selected or held
+  pad, or a paste, each creating where it writes (`createParamForWrite()`), so not for a pad past the clip's end, held
+  or as the right one of two selected, a turn which leaves the value where it was, or with nothing to paste; an edit
+  without a pad where it isn't linked, which looks up without creating first (`Output::linkedEditCreatesRoute()`): the
+  gold knobs and the automation editor's encoder; and a learned knob's edit, which writes through
+  `ParamCollection::setValueFromControl()`, so not a CC short of MIDI takeover's pickup value; created so, the route's
+  undo record keeps its polarity. Edits of the parameter's value, e.g. linked ones, live input, undo, templates and
+  moving a MIDI CC's automation, create through their own paths.
 - What doesn't: drawing the automation editor's grid, overview and displays, selecting a pad, releasing one,
   shortcuts, copying, deleting and shifting automation, the knob indicators and the name of a knob's parameter, and
   the MIDI clip's CC searches (`getFirstUnusedCC()`, `doesAutomationExistOnMIDIParam()`, the CC a move takes
   automation from).
 - So display treats a parameter with a collection as there, lane or not: the overview shows a MIDI CC the clip hasn't
   used as available, as it does a route the clip lacks, and the grid and readouts draw it unautomated at the value a
-  turn edits. Two selected pads show that value at both ends.
+  turn edits. Two selected pads show that value at both ends. Selecting a pad of one still auditions the clip's other
+  parameters at its step.
 - Copying a parameter the clip lacks still empties the clipboard and says there's nothing to copy, and pasting
   with nothing copied says so, without creating it, from both of the editor's copy and paste shortcuts.
 - Tested by `ShowingARouteTheClipLacksLeavesItsSlotFree`, `AGoldKnobCreatesARouteTheSoundLacksOnlyWhenTurned`,
-  `TheAutomationEditorCreatesARouteOnlyForAnEdit`, `TheAutomationEditorsEncoderCreatesARouteOnlyWhereItWrites` and
-  `ALearnedKnobCreatesARouteOnlyOnceItPicksItsValueUp`; the linked gold knob's by
+  `TheAutomationEditorCreatesARouteOnlyForAnEdit`, `TheAutomationEditorsEncoderCreatesARouteOnlyWhereItWrites`,
+  `ALearnedKnobCreatesARouteOnlyOnceItPicksItsValueUp`,
+  `SelectingAPadOfARouteTheClipLacksAuditionsTheClipsOtherAutomation` and
+  `RedoingALearnedKnobsNewRouteRestoresItsPolarity`; the linked gold knob's by
   `AMidiGoldKnobLeavesACcTheClipLacksToTheLinkedEdit`.
 
 ## Validation and costs

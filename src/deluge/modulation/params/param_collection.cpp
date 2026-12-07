@@ -211,6 +211,9 @@ PLACE_SDRAM_TEXT void ParamCollection::setValueFromControl(int32_t value, ModelS
 		display->displayError(Error::INSUFFICIENT_RAM);
 		return;
 	}
+	// A route or MIDI CC the edit has just created has its clip value now, which its undo record keeps with the
+	// route's polarity.
+	clip = getClipValueStorage(modelStack->paramId);
 	if (layer == ControlLayer::REGION) {
 		param_stack->autoParam->setValueForRegion(pos, length, value, param_stack);
 		return;

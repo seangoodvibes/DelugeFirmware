@@ -701,6 +701,12 @@ bool AutomationEditorLayoutModControllable::automationModEncoderActionForSelecte
 		int32_t xScroll = currentSong->xScroll[getNavSysId()];
 		int32_t xZoom = currentSong->xZoom[getNavSysId()];
 
+		// A pad past the clip's end has no step to write, the right one of two selected too: the clip's last step
+		// isn't its.
+		if (getPosFromSquare(xDisplay, xScroll, xZoom) >= effectiveLength) {
+			return false;
+		}
+
 		// for the second pad pressed in a long press, the square start position is set to the very last
 		// nodes position
 		if (getMultiPadPressSelected() && (whichModEncoder == 1)) {
@@ -1092,7 +1098,8 @@ void AutomationEditorLayoutModControllable::updateAutomationModPosition(ModelSta
                                                                         bool updateIndicatorLevels) {
 
 	if (!playbackHandler.isEitherClockActive() || getPadSelectionOn()) {
-		if (modelStack && modelStack->autoParam) {
+		// A route or MIDI CC the clip lacks still has the clip's other parameters to audition at the step.
+		if (modelStack && modelStack->paramCollection) {
 			if (modelStack->getTimelineCounter()
 			    == view.activeModControllableModelStack.getTimelineCounterAllowNull()) {
 
