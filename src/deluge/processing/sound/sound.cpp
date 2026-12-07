@@ -320,6 +320,7 @@ void Sound::setupDefaultExpressionPatching(ParamManager* paramManager) {
 	PatchCableSet* patchCableSet = paramManager->getPatchCableSet();
 	for (auto [source, p, userAmount] : deluge::defaultExpressionCables(synthMode)) {
 		if (patchCableSet->numPatchCables >= kMaxNumPatchCables) {
+			display->displayError(Error::TOO_MANY_PATCH_CABLES);
 			return;
 		}
 		patchCableSet->patchCables[patchCableSet->numPatchCables++].setup(
@@ -2633,6 +2634,7 @@ void Sound::render(ModelStackWithThreeMainThings* modelStack, std::span<StereoSa
 		q31_t hpfFreq = getSmoothedPatchedParamValue(params::LOCAL_HPF_FREQ, *paramManager);
 		bool doLPF = thisHasFilters
 		             && (lpfMode == FilterMode::TRANSISTOR_24DB_DRIVE
+		                 || lpfMode == FilterMode::LPG // the voice's VCA, and its cell is lit by the envelope
 		                 || paramManager->getPatchCableSet()->doesParamHaveSomethingPatchedToIt(params::LOCAL_LPF_FREQ)
 		                 || (lpfFreq < 0x7FFFFFD2) || (lpfMorph > std::numeric_limits<q31_t>::min()));
 		bool doHPF =
@@ -3160,9 +3162,9 @@ void Sound::calculateEffectiveVolume() {
 
 // With Track Link, the routes a template adds where the edited clip lacks them are linked edits, which create them in
 // every clip sharing the sound (see deluge::soundTemplateFits()).
-PLACE_SDRAM_TEXT bool Sound::templateFits(deluge::SoundTemplate soundTemplate,
-                                          ModelStackWithThreeMainThings const* modelStack,
-                                          PatchingReservation& reservation) const {
+PLACE_SDRAM_TEXT Error Sound::templateFits(deluge::SoundTemplate soundTemplate,
+                                           ModelStackWithThreeMainThings const* modelStack,
+                                           PatchingReservation& reservation) const {
 	return deluge::soundTemplateFits(soundTemplate, synthMode, modelStack, reservation);
 }
 
@@ -3176,8 +3178,9 @@ bool Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThr
 	// Deleting and adding cables rebuilds the patching. Memory for that, and with Track Link room in every clip for
 	// the routes added, first, so the template applies whole or not at all.
 	PatchingReservation reservation;
-	if (!templateFits(soundTemplate, modelStack, reservation)) {
-		display->displayError(Error::INSUFFICIENT_RAM);
+	Error error = templateFits(soundTemplate, modelStack, reservation);
+	if (error != Error::NONE) {
+		display->displayError(error);
 		return false;
 	}
 
@@ -3398,13 +3401,15 @@ void Sound::setSynthMode(SynthMode value, Song* song) {
 			hpfMode = FilterMode::OFF;
 			break;
 		case SynthMode::VIRTUAL_ANALOG:
-			// saw oscillators, each FM'd by its warper at ratio 1.00, through SVF band filters
+			// saw oscillators, each FM'd by its warper at ratio 1.00, through a lowpass gate: a complex oscillator's
+			// classic partner. The HPF slot stays an SVF band, which costs nothing until its knob comes up from the
+			// bottom (Sound::render skips it there)
 			for (Source& source : sources) {
 				source.setOscType(OscType::SAW);
 			}
 			analogWarpTypes.fill(AnalogWarpType::FM);
 			analogWarpRatios.fill(100); // 1.00
-			lpfMode = FilterMode::SVF_BAND;
+			lpfMode = FilterMode::LPG;
 			hpfMode = FilterMode::SVF_BAND;
 			break;
 		case SynthMode::SUBTRACTIVE:

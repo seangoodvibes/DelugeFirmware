@@ -51,18 +51,18 @@ bool ConsequenceParamChange::isBackedUp(Song* song, ParamCollection const* colle
 	return false;
 }
 
-bool ConsequenceParamChange::reservePatching(TimeType /*time*/, ModelStack* modelStackWithSong,
-                                             PatchingReservation& reservation) {
+Error ConsequenceParamChange::reservePatching(TimeType /*time*/, ModelStack* modelStackWithSong,
+                                              PatchingReservation& reservation) {
 	// The stack is the union's active member.
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
 	ModelStackWithParamId& stack = modelStack;
 	if (paramsBelongToNoteRow && !refreshNoteRowPointers(stack)
 	    && !isBackedUp(modelStackWithSong->song, stack.paramCollection)) {
-		return true; // The NoteRow is gone, and these params with it
+		return Error::NONE; // The NoteRow is gone, and these params with it
 	}
 	ParamCollection* collection = stack.paramCollection;
 	if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE) {
-		return true;
+		return Error::NONE;
 	}
 	auto* cables = static_cast<PatchCableSet*>(collection);
 	ClipParamValue* scalar = cables->getClipValueStorage(stack.paramId);
@@ -72,7 +72,7 @@ bool ConsequenceParamChange::reservePatching(TimeType /*time*/, ModelStack* mode
 	}
 	// Restoring a route to no automation, offset or baseline deletes it, freeing its slot for routes created after.
 	bool deletes = state.nodes.getNumElements() == 0 && state.clipValue == 0 && scalar->getPresetValue() == 0;
-	return !deletes || reservation.removeRoute(cables);
+	return !deletes || reservation.removeRoute(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
 }
 
 Error ConsequenceParamChange::revert(TimeType time, ModelStack* modelStackWithSong) {
@@ -194,16 +194,16 @@ PLACE_SDRAM_TEXT Error ConsequenceClipValueChange::revert(TimeType /*time*/, Mod
 
 // Recreating a route needs a free cable slot and patching. Restoring one to no automation, offset or baseline deletes
 // it, freeing its slot for routes created after.
-PLACE_SDRAM_TEXT bool ConsequenceClipValueChange::reservePatching(TimeType /*time*/, ModelStack* model_stack,
-                                                                  PatchingReservation& reservation) {
+PLACE_SDRAM_TEXT Error ConsequenceClipValueChange::reservePatching(TimeType /*time*/, ModelStack* model_stack,
+                                                                   PatchingReservation& reservation) {
 	ModelStackWithParamId& stack = recorded();
 	if (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(stack)
 	    && !ConsequenceParamChange::isBackedUp(model_stack->song, stack.paramCollection)) {
-		return true; // The NoteRow is gone, and these params with it
+		return Error::NONE; // The NoteRow is gone, and these params with it
 	}
 	ParamCollection* collection = stack.paramCollection;
 	if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE) {
-		return true;
+		return Error::NONE;
 	}
 	auto* cables = static_cast<PatchCableSet*>(collection);
 	ClipParamValue* clip = cables->getClipValueStorage(stack.paramId);
@@ -212,5 +212,5 @@ PLACE_SDRAM_TEXT bool ConsequenceClipValueChange::reservePatching(TimeType /*tim
 	}
 	AutoParam* param = cables->getParam(stack.paramId);
 	bool deletes = (param == nullptr || !param->isAutomated()) && clip_value_ == 0 && clip->getPresetValue() == 0;
-	return !deletes || reservation.removeRoute(cables);
+	return !deletes || reservation.removeRoute(cables) ? Error::NONE : Error::INSUFFICIENT_RAM;
 }

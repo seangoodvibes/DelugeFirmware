@@ -6,7 +6,8 @@ kit, kit row, audio clip or MIDI clip. Off by default.
   automation keeps its shape, moving with the shared value.
 - Turning Track Link on or off doesn't change any values.
 - Recording automation, and editing automation steps, still changes only the clip being edited.
-- A patch cable added with Track Link on is added to every clip of the track.
+- A patch cable added with Track Link on is added to every clip of the track. If a clip of the track has no free
+  patch cable slot, it's added to none, showing Too many patch cables.
 - A learned MIDI controller or MIDI Follow moved while the song file is being written, after any audio files are
   collected, changes its parameter once it's written, as if moved then, so the file keeps the track's shared values
   as they were when writing began. The knobs and buttons already wait for a save to finish. Recording automation

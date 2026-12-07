@@ -257,6 +257,10 @@ void PatchCableStrength::writeCurrentValue() {
 	else {
 		model_stack_with_param = getModelStack(model_stack_memory.data(), true);
 		if (model_stack_with_param->autoParam == nullptr) {
+			readCurrentValue();
+			if (model_stack_with_param->paramManager->getPatchCableSet()->numPatchCables >= kMaxNumPatchCables) {
+				display->displayError(Error::TOO_MANY_PATCH_CABLES);
+			}
 			return;
 		}
 	}

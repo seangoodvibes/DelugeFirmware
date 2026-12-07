@@ -206,6 +206,7 @@ public:
 
 	ModFXType getModFXType() override;
 	bool setModFXType(ModFXType newType) final;
+	[[nodiscard]] bool offersLowpassGate() const final { return true; } // its voices run it
 
 	void patchedParamPresetValueChanged(uint8_t p, ModelStackWithSoundFlags* modelStack, int32_t oldValue,
 	                                    int32_t newValue);
@@ -273,9 +274,10 @@ public:
 	// Returns whether it applied: without memory, or with Track Link room in every clip, for the cables it changes, it
 	// changes nothing.
 	bool applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings* modelStack);
-	// Whether the template fits, reserving the patching it rebuilds, e.g. for every drum of a kit before any changes.
-	bool templateFits(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
-	                  PatchingReservation& reservation) const;
+	// Whether the template fits, reserving the patching it rebuilds, e.g. for every drum of a kit before any changes:
+	// TOO_MANY_PATCH_CABLES without the cable slots its routes need, and INSUFFICIENT_RAM without the memory.
+	Error templateFits(deluge::SoundTemplate soundTemplate, ModelStackWithThreeMainThings const* modelStack,
+	                   PatchingReservation& reservation) const;
 
 	virtual bool isDrum() { return false; }
 	void setupAsSample(ParamManagerForTimeline* paramManager);

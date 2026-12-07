@@ -30,7 +30,7 @@ public:
 	ConsequenceParamChange(ModelStackWithAutoParam const* modelStack, bool stealData);
 	Error revert(TimeType time, ModelStack* modelStackWithSong) override;
 	// Restoring a patch route which has gone, e.g. one a reset deleted, creates it, rebuilding its set's patching.
-	bool reservePatching(TimeType time, ModelStack* modelStackWithSong, PatchingReservation& reservation) override;
+	Error reservePatching(TimeType time, ModelStack* modelStackWithSong, PatchingReservation& reservation) override;
 
 	union {
 		char modelStackMemory[MODEL_STACK_MAX_SIZE];
@@ -57,7 +57,7 @@ class ConsequenceClipValueChange final : public Consequence {
 public:
 	ConsequenceClipValueChange(ModelStackWithAutoParam const* model_stack, bool silent_for_inactive_midi_clips);
 	Error revert(TimeType time, ModelStack* model_stack) override;
-	bool reservePatching(TimeType time, ModelStack* model_stack, PatchingReservation& reservation) override;
+	Error reservePatching(TimeType time, ModelStack* model_stack, PatchingReservation& reservation) override;
 	[[nodiscard]] bool records(ParamCollection const* collection, int32_t param_id) const;
 	// A preset save moved the baseline under a clip which keeps its offset, so the recorded value moves with it.
 	void shift(int64_t difference) { clip_value_ += difference; }

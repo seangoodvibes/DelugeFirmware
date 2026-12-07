@@ -409,7 +409,7 @@ PLACE_SDRAM_TEXT Error checkRouteCapacity(Output* output, Song* song, ModControl
 			    }
 		    }
 		    if (set->numPatchCables + missing - freed > kMaxNumPatchCables) {
-			    return Error::INSUFFICIENT_RAM;
+			    return Error::TOO_MANY_PATCH_CABLES;
 		    }
 		    bool clears = std::ranges::any_of(freed_routes, [&](int32_t id) { return set->getParam(id) != nullptr; });
 		    bool reserved = (missing == 0 && !clears) || reservation.add(set);

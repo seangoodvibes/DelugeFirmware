@@ -54,7 +54,8 @@ bool mpeTemplateDropsCable(const PatchCable& cable, PatchCableSet& cables);
 
 /// Whether applying the template to a sound in synthMode fits, reserving the patching it rebuilds: the edited clip's,
 /// only where the template changes its cables, and with Track Link every clip's it adds routes to.
-bool soundTemplateFits(SoundTemplate soundTemplate, SynthMode synthMode,
-                       ModelStackWithThreeMainThings const* modelStack, PatchingReservation& reservation);
+/// TOO_MANY_PATCH_CABLES without the cable slots its routes need, and INSUFFICIENT_RAM without the memory.
+Error soundTemplateFits(SoundTemplate soundTemplate, SynthMode synthMode,
+                        ModelStackWithThreeMainThings const* modelStack, PatchingReservation& reservation);
 
 } // namespace deluge

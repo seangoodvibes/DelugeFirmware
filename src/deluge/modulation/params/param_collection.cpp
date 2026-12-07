@@ -208,7 +208,10 @@ PLACE_SDRAM_TEXT void ParamCollection::setValueFromControl(int32_t value, ModelS
 	}
 	auto* param_stack = getAutoParamFromId(modelStack->addAutoParam(nullptr), true);
 	if (param_stack->autoParam == nullptr) {
-		display->displayError(Error::INSUFFICIENT_RAM);
+		// A route the edit would create needs a free cable slot, and anything it creates memory.
+		bool full = getParamKind() == Kind::PATCH_CABLE
+		            && static_cast<PatchCableSet*>(this)->numPatchCables >= kMaxNumPatchCables;
+		display->displayError(full ? Error::TOO_MANY_PATCH_CABLES : Error::INSUFFICIENT_RAM);
 		return;
 	}
 	// A route or MIDI CC the edit has just created has its clip value now, which its undo record keeps with the

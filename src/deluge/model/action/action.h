@@ -85,9 +85,9 @@ public:
 	Action(ActionType newActionType);
 	void addConsequence(Consequence* consequence);
 	Error revert(TimeType time, ModelStack* modelStack);
-	// Reserves what every consequence's revert needs (Consequence::reservePatching()), before any reverts. False
-	// without the memory.
-	bool reservePatching(TimeType time, ModelStack* modelStack, PatchingReservation& reservation) const;
+	// Reserves what every consequence's revert needs (Consequence::reservePatching()), before any reverts, returning
+	// the first one's error.
+	Error reservePatching(TimeType time, ModelStack* modelStack, PatchingReservation& reservation) const;
 	bool containsConsequenceParamChange(ParamCollection* paramCollection, int32_t paramId);
 	void recordParamChangeIfNotAlreadySnapshotted(ModelStackWithAutoParam const* modelStack, bool stealData = false);
 	void recordParamChangeDefinitely(ModelStackWithAutoParam const* modelStack, bool stealData);

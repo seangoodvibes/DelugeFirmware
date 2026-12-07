@@ -57,9 +57,9 @@ public:
 	PatchingReservation& operator=(PatchingReservation&&) = delete;
 	// False without memory for the set's tables. A set an enclosing reservation holds needs nothing more.
 	bool add(PatchCableSet* set);
-	// As add(), for an operation which will create a route in the set: also false if, with the routes reserved
-	// already, it has no free cable slot.
-	bool addRoute(PatchCableSet* set);
+	// As add(), for an operation which will create a route in the set: TOO_MANY_PATCH_CABLES if, with the routes
+	// reserved already, it has no free cable slot, and INSUFFICIENT_RAM without the memory.
+	Error addRoute(PatchCableSet* set);
 	// As add(), for an operation which will delete a route from the set before those after it create theirs, giving
 	// them its slot.
 	bool removeRoute(PatchCableSet* set);

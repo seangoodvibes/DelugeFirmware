@@ -696,7 +696,7 @@ bool AutomationEditorLayoutModControllable::automationModEncoderActionForSelecte
 			}
 		}
 
-		uint32_t squareStart = 0;
+		int32_t square_start = 0;
 
 		int32_t xScroll = currentSong->xScroll[getNavSysId()];
 		int32_t xZoom = currentSong->xZoom[getNavSysId()];
@@ -711,19 +711,19 @@ bool AutomationEditorLayoutModControllable::automationModEncoderActionForSelecte
 		// nodes position
 		if (getMultiPadPressSelected() && (whichModEncoder == 1)) {
 			int32_t squareRightEdge = getPosFromSquare(xDisplay + 1, xScroll, xZoom);
-			squareStart = std::min(effectiveLength, squareRightEdge) - kParamNodeWidth;
+			square_start = std::min(effectiveLength, squareRightEdge) - kParamNodeWidth;
 		}
 		else {
-			squareStart = getPosFromSquare(xDisplay, xScroll, xZoom);
+			square_start = getPosFromSquare(xDisplay, xScroll, xZoom);
 		}
 
-		if (squareStart < effectiveLength) {
+		if (square_start >= 0 && square_start < effectiveLength) {
 
-			int32_t knobPos = getAutomationParameterKnobPos(modelStackWithParam, squareStart);
+			int32_t knob_pos = getAutomationParameterKnobPos(modelStackWithParam, static_cast<uint32_t>(square_start));
 
-			int32_t newKnobPos = calculateAutomationKnobPosForModEncoderTurn(modelStackWithParam, knobPos, offset);
+			int32_t new_knob_pos = view.calculateKnobPosForModEncoderTurn(modelStackWithParam, knob_pos, offset);
 			// As for an unselected pad: rewriting an unmoved step would lose any part of it past the range.
-			if (newKnobPos == knobPos) {
+			if (new_knob_pos == knob_pos) {
 				return false;
 			}
 
@@ -734,10 +734,10 @@ bool AutomationEditorLayoutModControllable::automationModEncoderActionForSelecte
 			// use default interpolation settings
 			initInterpolation();
 
-			setAutomationParameterValue(modelStackWithParam, newKnobPos, squareStart, xDisplay, effectiveLength,
+			setAutomationParameterValue(modelStackWithParam, new_knob_pos, square_start, xDisplay, effectiveLength,
 			                            xScroll, xZoom, true);
 
-			view.potentiallyMakeItHarderToTurnKnob(whichModEncoder, modelStackWithParam, newKnobPos);
+			view.potentiallyMakeItHarderToTurnKnob(whichModEncoder, modelStackWithParam, new_knob_pos);
 
 			// once first or last pad in a multi pad press is adjusted, re-render calculate multi pad
 			// press based on revised start/ending values. Not if the edit deleted the route.
@@ -772,7 +772,7 @@ void AutomationEditorLayoutModControllable::automationModEncoderActionForUnselec
 			int32_t value = modelStackWithParam->paramCollection->getValueForControl(modelStackWithParam);
 			int32_t knob_pos = modelStackWithParam->paramCollection->paramValueToKnobPos(value, modelStackWithParam);
 
-			int32_t new_knob_pos = calculateAutomationKnobPosForModEncoderTurn(modelStackWithParam, knob_pos, offset);
+			int32_t new_knob_pos = view.calculateKnobPosForModEncoderTurn(modelStackWithParam, knob_pos, offset);
 			// A turn past the end of the range moves nothing. Writing the displayed value back would lose any part of
 			// the value hidden past the range, e.g. a clip strength saturated by a raised shared baseline.
 			if (new_knob_pos == knob_pos) {
@@ -1453,17 +1453,6 @@ void AutomationEditorLayoutModControllable::renderAutomationDisplayForMultiPadPr
 		// update position of mod controllable stack
 		updateAutomationModPosition(modelStackWithParam, squareStart, false, false);
 	}
-}
-
-// used to calculate new knobPos when you turn the mod encoders (gold knobs)
-int32_t AutomationEditorLayoutModControllable::calculateAutomationKnobPosForModEncoderTurn(
-    ModelStackWithAutoParam* modelStackWithParam, int32_t knobPos, int32_t offset) {
-
-	params::Kind kind = modelStackWithParam->paramCollection->getParamKind();
-
-	int32_t newKnobPos = view.calculateKnobPosForModEncoderTurn(kind, knobPos, offset);
-
-	return newKnobPos;
 }
 
 } // namespace deluge::gui

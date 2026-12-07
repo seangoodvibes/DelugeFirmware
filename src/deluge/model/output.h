@@ -248,9 +248,10 @@ public:
 	// sharing the edited clip's output which lacks it, reserving the patching of each. The routes of emptied, the
 	// edited clip's cables, are deleted first, so it needs room for all of them. Each route also needs a slot in the
 	// owner's table of shared strengths. Every clip and backup is bound to the baselines first, even for no routes,
-	// so the template's linked edits can't then fail for memory. True without Track Link.
-	static bool linkedRoutesFit(ModelStackWithThreeMainThings const* modelStack, std::span<const int32_t> ids,
-	                            PatchCableSet const* emptied, PatchingReservation& reservation);
+	// so the template's linked edits can't then fail for memory. TOO_MANY_PATCH_CABLES without a cable or shared
+	// strength slot, INSUFFICIENT_RAM without memory, and NONE without Track Link.
+	static Error linkedRoutesFit(ModelStackWithThreeMainThings const* modelStack, std::span<const int32_t> ids,
+	                             PatchCableSet const* emptied, PatchingReservation& reservation);
 	// A preset save moved this baseline by difference. Undo records hold absolute baselines, so shift
 	// those for this parameter by the same amount: undoing a linked edit then still moves the baseline
 	// as much as the edit did. A record keeps any part its baseline can't hold as an offset shift.

@@ -47,9 +47,9 @@ public:
 	virtual void actionReverted(TimeType /*time*/, ModelStack* /*modelStack*/) {}
 	// Called for every consequence of an action before any reverts: reserves the patching of each patch cable set
 	// the revert will add a route to or delete one from, so no revert of the action fails midway for that memory.
-	// False without the memory.
-	virtual bool reservePatching(TimeType /*time*/, ModelStack* /*modelStack*/, PatchingReservation& /*reservation*/) {
-		return true;
+	// TOO_MANY_PATCH_CABLES without a cable slot for a route it restores, and INSUFFICIENT_RAM without the memory.
+	virtual Error reservePatching(TimeType /*time*/, ModelStack* /*modelStack*/, PatchingReservation& /*reservation*/) {
+		return Error::NONE;
 	}
 	Consequence* next;
 	uint8_t type;

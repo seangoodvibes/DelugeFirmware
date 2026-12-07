@@ -129,10 +129,12 @@ private:
 			};
 			// Every drum's template must fit before any drum changes, so the kit changes whole or not at all.
 			PatchingReservation reservation;
+			Error error = Error::NONE;
 			if (!each_sound([&](SoundDrum* drum, ModelStackWithThreeMainThings* modelStack) {
-				    return drum->templateFits(chosen, modelStack, reservation);
+				    error = drum->templateFits(chosen, modelStack, reservation);
+				    return error == Error::NONE;
 			    })) {
-				display->displayError(Error::INSUFFICIENT_RAM);
+				display->displayError(error);
 				return false;
 			}
 			each_sound([&](SoundDrum* drum, ModelStackWithThreeMainThings* modelStack) {

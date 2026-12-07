@@ -386,14 +386,16 @@ PLACE_SDRAM_TEXT bool ActionLogger::revert(TimeType time, bool updateVisually, b
 			return false;
 		}
 
-		// Memory each consequence's revert needs, held until every one has reverted, so none fails midway for it.
-		// Reserved before anything changes: without it, the action and the history stay as they were.
+		// Memory and cable slots each consequence's revert needs, held until every one has reverted, so none fails
+		// midway for them. Reserved before anything changes: without them, the action and the history stay as they
+		// were.
 		PatchingReservation reservation;
 		{
 			std::array<char, MODEL_STACK_MAX_SIZE> model_stack_memory{};
-			if (!toRevert->reservePatching(time, setupModelStackWithSong(model_stack_memory.data(), currentSong),
-			                               reservation)) {
-				display->displayError(Error::INSUFFICIENT_RAM);
+			Error error = toRevert->reservePatching(
+			    time, setupModelStackWithSong(model_stack_memory.data(), currentSong), reservation);
+			if (error != Error::NONE) {
+				display->displayError(error);
 				return false;
 			}
 		}

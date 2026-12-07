@@ -784,6 +784,11 @@ void GlobalEffectable::setupFilterSetConfig(int32_t* postFXVolume, ParamManager*
 	               || lpf_morph_value > NEGATIVE_ONE_Q31);
 	bool do_hpf = hpf_frequency_value > NEGATIVE_ONE_Q31 || hpf_morph_value > NEGATIVE_ONE_Q31;
 	FilterMode lpf_mode_for_render = do_lpf ? lpfMode : FilterMode::OFF;
+	// The lowpass gate needs a voice (see offersLowpassGate), and isn't offered here; should one get in anyway (copied
+	// over from a sound, say), run the nearest lowpass, as a file with it loads (ModControllableAudio::readTagFromFile)
+	if (lpf_mode_for_render == FilterMode::LPG) [[unlikely]] {
+		lpf_mode_for_render = FilterMode::TRANSISTOR_12DB;
+	}
 	FilterMode hpf_mode_for_render = do_hpf ? hpfMode : FilterMode::OFF;
 	*postFXVolume =
 	    filterSet.setConfig(lpf_frequency, lpfResonance, lpf_mode_for_render, lpf_morph, hpf_frequency, hpfResonance,

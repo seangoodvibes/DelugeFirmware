@@ -18,6 +18,7 @@
 #include "modulation/patch/patch_cable_set.h"
 #include "definitions_cxx.hpp"
 #include "gui/views/view.h"
+#include "hid/display/display.h"
 #include "io/midi/midi_device.h"
 #include "memory/general_memory_allocator.h"
 #include "model/action/action_logger.h"
@@ -240,16 +241,16 @@ bool PatchingReservation::add(PatchCableSet* set) {
 	return true;
 }
 
-bool PatchingReservation::addRoute(PatchCableSet* set) {
+Error PatchingReservation::addRoute(PatchCableSet* set) {
+	Entry const* reserved = find(set);
+	if (set->numPatchCables + (reserved != nullptr ? reserved->routes : 0) >= kMaxNumPatchCables) {
+		return Error::TOO_MANY_PATCH_CABLES;
+	}
 	if (!add(set)) {
-		return false;
+		return Error::INSUFFICIENT_RAM;
 	}
-	Entry* entry = find(set);
-	if (set->numPatchCables + entry->routes >= kMaxNumPatchCables) {
-		return false;
-	}
-	++entry->routes;
-	return true;
+	++find(set)->routes;
+	return Error::NONE;
 }
 
 bool PatchingReservation::removeRoute(PatchCableSet* set) {
@@ -1152,6 +1153,7 @@ done:
 
 void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAutomationUpToPos) {
 	numPatchCables = 0;
+	bool skippedCables = false;
 
 	// These are for loading in old-format presets, back when only one "range adjustable cable" was allowed.
 	PatchSource rangeAdjustableCableS = PatchSource::NOT_AVAILABLE;
@@ -1159,11 +1161,11 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 
 	char const* tagName;
 	reader.match('[');
-	while (reader.match('{') && *(tagName = reader.readNextTagOrAttributeName())
-	       && numPatchCables < kMaxNumPatchCables) { // box and name.
+	while (reader.match('{') && *(tagName = reader.readNextTagOrAttributeName())) { // box and name.
 		if (!strcmp(tagName, "patchCable")) {
 			reader.match('{'); // inner object value.
 			int32_t numCablesAtStartOfThing = numPatchCables;
+			bool skippedDepthCable = false;
 
 			PatchSource source = PatchSource::NONE;
 			ParamDescriptor destinationParamDescriptor;
@@ -1209,9 +1211,7 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 				}
 				else if (!strcmp(tagName, "depthControlledBy")) {
 					reader.match('[');
-					// A present route needs a cable after the routes controlling its depth.
-					while (reader.match('{') && *(tagName = reader.readNextTagOrAttributeName())
-					       && numPatchCables < kMaxNumPatchCables - (absent ? 0 : 1)) {
+					while (reader.match('{') && *(tagName = reader.readNextTagOrAttributeName())) {
 						if (!strcmp(tagName, "patchCable")) {
 							reader.match('{');
 							PatchSource rangeSource = PatchSource::NONE;
@@ -1250,6 +1250,13 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 									}
 								}
 
+								// Reserve a slot for the cable whose depth this one controls, if the clip has that
+								// route.
+								if (numPatchCables >= kMaxNumPatchCables - (absent ? 0 : 1)) {
+									skippedDepthCable = true;
+									goto doneWithThisRangeCable;
+								}
+
 								// And write this range-adjusting cable's details
 								patchCables[numPatchCables].from = rangeSource;
 								patchCables[numPatchCables].param.cloneFrom(&tempRangeParam, true);
@@ -1270,6 +1277,7 @@ doneWithThisRangeCable:
 				reader.exitTag();
 			}
 			if (absent && source != PatchSource::NONE && !destinationParamDescriptor.isNull()) {
+				skippedCables |= skippedDepthCable;
 				for (int32_t c = numCablesAtStartOfThing; c < numPatchCables; c++) {
 					patchCables[c].destinationParamDescriptor = destinationParamDescriptor;
 					patchCables[c].destinationParamDescriptor.addSource(source);
@@ -1296,6 +1304,12 @@ doneWithThisRangeCable:
 						goto abandonThisCable;
 					}
 				}
+
+				if (numPatchCables >= kMaxNumPatchCables) {
+					skippedCables = true;
+					goto abandonThisCable;
+				}
+				skippedCables |= skippedDepthCable;
 
 				if (rangeAdjustable) {
 					rangeAdjustableCableS = source;
@@ -1342,6 +1356,10 @@ abandonThisCable:
 				                                                                  rangeAdjustableCableS);
 			}
 		}
+	}
+
+	if (skippedCables) {
+		display->displayError(Error::TOO_MANY_PATCH_CABLES);
 	}
 }
 

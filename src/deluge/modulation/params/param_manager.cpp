@@ -842,29 +842,32 @@ public:
 	// A route the reset created: undo deletes it, freeing its slot, and redo creates it again, needing one, each
 	// rebuilding its set's patching. A MIDI CC the reset created: redo needs room for it in the clip's CC array,
 	// which undo deleting its only CC frees.
-	PLACE_SDRAM_TEXT bool reservePatching(TimeType time, ModelStack* modelStack,
-	                                      PatchingReservation& reservation) override {
+	PLACE_SDRAM_TEXT Error reservePatching(TimeType time, ModelStack* modelStack,
+	                                       PatchingReservation& reservation) override {
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
 		auto* recorded = reinterpret_cast<ModelStackWithParamId*>(model_stack_memory_.data());
 		// A row not found may be in a backup which the action gives back to it first.
 		if (!created_ || !applied_
 		    || (belongs_to_note_row_ && !ConsequenceParamChange::refreshNoteRowPointers(*recorded)
 		        && !ConsequenceParamChange::isBackedUp(modelStack->song, recorded->paramCollection))) {
-			return true;
+			return Error::NONE;
 		}
 		auto* collection = recorded->paramCollection;
 		if (collection->getParamKind() == deluge::modulation::params::Kind::MIDI) {
-			return time == BEFORE || reserveMidiCcs(static_cast<MIDIParamCollection*>(collection));
+			return time == BEFORE || reserveMidiCcs(static_cast<MIDIParamCollection*>(collection))
+			           ? Error::NONE
+			           : Error::INSUFFICIENT_RAM;
 		}
 		if (collection->getParamKind() != deluge::modulation::params::Kind::PATCH_CABLE) {
-			return true;
+			return Error::NONE;
 		}
 		auto* cables = static_cast<PatchCableSet*>(collection);
 		if (time == BEFORE) {
-			return cables->getClipValueStorage(recorded->paramId) == nullptr ? reservation.add(cables)
-			                                                                 : reservation.removeRoute(cables);
+			bool reserved = cables->getClipValueStorage(recorded->paramId) == nullptr ? reservation.add(cables)
+			                                                                          : reservation.removeRoute(cables);
+			return reserved ? Error::NONE : Error::INSUFFICIENT_RAM;
 		}
-		return cables->getClipValueStorage(recorded->paramId) != nullptr || reservation.addRoute(cables);
+		return cables->getClipValueStorage(recorded->paramId) != nullptr ? Error::NONE : reservation.addRoute(cables);
 	}
 
 private:
@@ -1009,7 +1012,12 @@ PLACE_SDRAM_TEXT Error resetParameterValue(ParamCollection* collection, ParamCol
 	}
 	auto* stack = collection->getAutoParamFromId(model_stack->addParamCollectionAndId(collection, summary, id), create);
 	if (stack->autoParam == nullptr) {
-		return create ? Error::INSUFFICIENT_RAM : Error::NONE;
+		if (!create) {
+			return Error::NONE;
+		}
+		bool full = collection->getParamKind() == deluge::modulation::params::Kind::PATCH_CABLE
+		            && static_cast<PatchCableSet*>(collection)->numPatchCables >= kMaxNumPatchCables;
+		return full ? Error::TOO_MANY_PATCH_CABLES : Error::INSUFFICIENT_RAM;
 	}
 	scalar = collection->getClipValueStorage(id);
 	if (scalar == nullptr) {

@@ -790,7 +790,7 @@ advances it.
 
 The whole series against `main`, both Release builds from the same toolchain and settings.
 
-- Code size is this commit's code, measured against `main` at `1eeacb4bf2`, the commit the series is based on.
+- Code size is this commit's code, measured against `main` at `10150db778`, the commit the series is based on.
   Measure it again, with `task-elfsize.py` against the `main` it's based on, whenever the code or `main` changes.
 - Heap, CPU, render headroom and voices were measured against `main` at `b6d9dafcdb`, before the series was moved onto
   a later `main`, and at an earlier head of the series, with the code of `8780f87f5c`. Most review fixes since then
@@ -824,8 +824,8 @@ culls. The other metrics help find the cause of one.
 | Worst-case render time (the costliest 100 ms) | −5.0% to +2.2%, −0.5% on average. The heaviest songs −0.2% to +0.2% |
 | Underruns | None on either firmware |
 | Voice culls | 2,575 on `main`, 2,584 on the branch, over every run. Per song they move with timing, e.g. Wake Up 2 172 → 180, SONG1I 9 → 2 |
-| Code and static data in internal RAM | +38,492 bytes, so the internal heap is 38,464 bytes (2.25%) smaller |
-| Code and static data in SDRAM | +72,976 bytes, and the SDRAM heap 75,448 bytes (0.11%) smaller |
+| Code and static data in internal RAM | +38,312 bytes, so the internal heap is 38,304 bytes (2.24%) smaller |
+| Code and static data in SDRAM | +73,132 bytes, and the SDRAM heap 75,640 bytes (0.11%) smaller |
 | Internal heap a song uses | −35.0 to +14.0 KB over the 18 problem songs and the synth preset shared with them |
 | SDRAM heap a song uses | +2.0 to +170.1 KB, mostly 1 KB of baselines per sound, kit row and audio output |
 
@@ -880,18 +880,18 @@ guest's clock from them, so the codec drains as fast as a heavier render lets it
 
 | Memory | Section | `main` | Branch | Change |
 | --- | --- | ---: | ---: | ---: |
-| Internal RAM | text | 662,900 | 699,568 | +36,668 |
-| | rodata | 334,388 | 335,988 | +1,600 |
+| Internal RAM | text | 667,108 | 703,660 | +36,552 |
+| | rodata | 334,500 | 336,068 | +1,568 |
 | | data | 10,528 | 10,528 | 0 |
-| | bss | 216,712 | 216,936 | +224 |
-| | **total** | 1,224,528 | 1,263,020 | **+38,492** |
-| SDRAM | text | 713,344 | 784,952 | +71,608 |
-| | rodata | 145,204 | 146,148 | +944 |
-| | data | 48,684 | 48,732 | +48 |
-| | bss | 165,436 | 165,812 | +376 |
-| | **total** | 1,072,668 | 1,145,644 | **+72,976** |
-| Heap | internal | 1,711,564 | 1,673,100 | −38,464 (−2.25%) |
-| | external | 65,983,780 | 65,908,332 | −75,448 (−0.11%) |
+| | bss | 216,744 | 216,936 | +192 |
+| | **total** | 1,228,880 | 1,267,192 | **+38,312** |
+| SDRAM | text | 732,044 | 803,816 | +71,772 |
+| | rodata | 146,900 | 147,836 | +936 |
+| | data | 49,452 | 49,500 | +48 |
+| | bss | 165,660 | 166,036 | +376 |
+| | **total** | 1,094,056 | 1,167,188 | **+73,132** |
+| Heap | internal | 1,707,212 | 1,668,908 | −38,304 (−2.24%) |
+| | external | 65,960,580 | 65,884,940 | −75,640 (−0.11%) |
 
 #### Reading the PR's size table
 
@@ -908,9 +908,9 @@ The PR's check prints the same table. Each row:
 
 - **Code is memory.** The firmware runs from RAM: the whole image is copied into internal RAM and SDRAM at boot. Every
   byte the image grows comes out of the heap in the same memory.
-- **Internal:** the image grows 38,492 bytes and the heap shrinks 38,464. The 28 bytes are alignment.
-- **External:** the image grows 72,976 bytes and the heap shrinks 75,448. The C++ unwind tables (`.exceptions`, in
-  SDRAM), which the table doesn't list, grow 2,488 bytes, and alignment gives back 16.
+- **Internal:** the image grows 38,312 bytes and the heap shrinks 38,304. The 8 bytes are alignment.
+- **External:** the image grows 73,132 bytes and the heap shrinks 75,640. The C++ unwind tables (`.exceptions`, in
+  SDRAM), which the table doesn't list, grow 2,500 bytes, and alignment takes 8.
 - **What else moves SDRAM rodata.** The image holds its version string, which ends in `-dirty` when the tree has
   uncommitted changes, and one source file's path, from a log call in `time_stretcher.cpp`. So two builds of one
   commit differ by 8 bytes with the first, and by up to a few tens with the length of the folder they were built
@@ -947,15 +947,15 @@ The table is this commit's code, against the same `main` as the sections above. 
 | Part of the change | Internal RAM | SDRAM | Where it grew |
 | --- | ---: | ---: | --- |
 | Automation curves and playback | +14,352 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
-| Parameter collections and patching | +12,543 | +2,144 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation. Deleting arranger time runs from SDRAM |
-| Sounds, clips and songs | +6,733 | +3,130 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode. In SDRAM, the sound templates' checks and MIDI input held while a song is written |
-| Preset baselines and file formats | +1,644 | +28,016 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
-| Undo records | −1,032 | +7,606 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
-| Track Link | +298 | +14,788 | Linked edits, their undo records and reservations |
-| Reset Param Values | +316 | +4,602 | The reset, its records and its menu |
-| Controls, menus and views | +570 | +4,642 | Menus and views reading and writing the layer a control edits, and showing the value it edits; the arranger's deletion of time, inlined into its encoder. In internal RAM, MIDI Follow's echo filter and take lookup |
-| Other | +3,081 | +738 | Switch tables and static initialisers; MIDI CC dispatch to parameters, which LTO inlines more of from its own file |
-| **Total** | **+38,505** | **+72,604** | |
+| Parameter collections and patching | +12,565 | +2,174 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation. Deleting arranger time runs from SDRAM |
+| Sounds, clips and songs | +6,515 | +3,116 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode. In SDRAM, the sound templates' checks and MIDI input held while a song is written |
+| Preset baselines and file formats | +1,644 | +28,062 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
+| Undo records | −1,028 | +7,602 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
+| Track Link | +298 | +14,752 | Linked edits, their undo records and reservations |
+| Reset Param Values | +316 | +4,762 | The reset, its records and its menu |
+| Controls, menus and views | +570 | +4,636 | Menus and views reading and writing the layer a control edits, and showing the value it edits; the arranger's deletion of time, inlined into its encoder. In internal RAM, MIDI Follow's echo filter and take lookup |
+| Other | +3,153 | +702 | Switch tables and static initialisers; MIDI CC dispatch to parameters, which LTO inlines more of from its own file |
+| **Total** | **+38,385** | **+72,744** | |
 
 ### Memory
 
@@ -1301,6 +1301,8 @@ its values move with the shared baseline.
 - It binds them even for a template adding no routes, e.g. MPE. Its parameter edits would otherwise bind them, and
   could fail for memory after the template had changed its envelope modes.
 - With Affect Entire, every drum of the kit with a row in the clip is checked before any changes.
+- A template refused for a cable slot, in a clip or the table of shared strengths, shows Too many patch cables, as
+  main does for the edited clip; one refused for memory shows Insufficient RAM (`Sound::templateFits()`).
 - The DX7 and sample templates change the sound's oscillators and filters, so every clip sharing the sound rebuilds its
   patching (`setupPatchingForAllParamManagers()`), with Track Link on or off. They reserve every such clip's patching
   first, and are refused without the memory, rather than applying and leaving a clip without its modulation. While
@@ -1350,7 +1352,8 @@ its values move with the shared baseline.
 
 Undo and redo reserve what an action needs in `ActionLogger::revert()`, before any consequence of the action reverts
 (`Consequence::reservePatching`), and hold it until the whole action has reverted. Without it, the undo or redo is
-refused with nothing changed, keeping the action and the history where they were.
+refused with nothing changed, keeping the action and the history where they were. It shows Too many patch cables
+without a cable slot or shared strength slot, and Insufficient RAM without the memory.
 
 | When the action | It reserves |
 | --- | --- |
@@ -1518,10 +1521,11 @@ code, its tests and this document stay consistent.
 
 - **Fix the cause, at the layer that owns the decision.** `ParamCollection` decides which layer a control edits;
   `Output::setPresetParameter()` makes linked edits; a `Consequence` reverts its own changes.
-- **All or nothing.** An operation which can't complete must change nothing and report why. Check capacity and memory
-  before changing anything, and reserve what the change will need:
-  - patch cable slots and destination tables with a `PatchingReservation` (`addRoute()` for a route created,
-    `removeRoute()` for one deleted first);
+- **All or nothing.** An operation which can't complete must change nothing and report why: `TOO_MANY_PATCH_CABLES`
+  without a cable slot, or a slot in the output's table of shared strengths, and `INSUFFICIENT_RAM` without memory.
+  Check capacity and memory before changing anything, and reserve what the change will need:
+  - patch cable slots and destination tables with a `PatchingReservation` (`addRoute()` for a route created, which
+    says which of the two it lacks, `removeRoute()` for one deleted first);
   - MIDI CC room with `MIDIParamVector::reserve()`, counting every CC the operation creates.
 - **Undo and redo check before they start.** A consequence reserves in `Consequence::reservePatching()`, which
   `ActionLogger::revert()` calls before the action leaves its list. Nothing may fail after that, as the logger then

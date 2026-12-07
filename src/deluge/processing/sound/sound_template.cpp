@@ -55,9 +55,9 @@ PLACE_SDRAM_TEXT bool mpeTemplateDropsCable(const PatchCable& cable, PatchCableS
 	return to.hasJustOneSource() && doubles_up(to.getTopLevelSource(), to.getJustTheParam());
 }
 
-PLACE_SDRAM_TEXT bool soundTemplateFits(SoundTemplate soundTemplate, SynthMode synthMode,
-                                        ModelStackWithThreeMainThings const* modelStack,
-                                        PatchingReservation& reservation) {
+PLACE_SDRAM_TEXT Error soundTemplateFits(SoundTemplate soundTemplate, SynthMode synthMode,
+                                         ModelStackWithThreeMainThings const* modelStack,
+                                         PatchingReservation& reservation) {
 	// The DX7 and sample templates delete the edited clip's cables first, and leave the sound subtractive.
 	bool empties = soundTemplate == SoundTemplate::DX7 || soundTemplate == SoundTemplate::SAMPLE;
 	PatchCableSet* cables = modelStack->paramManager->getPatchCableSet();
@@ -92,12 +92,12 @@ PLACE_SDRAM_TEXT bool soundTemplateFits(SoundTemplate soundTemplate, SynthMode s
 	// The edited clip needs a cable slot for each route it lacks, with Track Link or without.
 	int32_t used = empties ? 0 : cables->numPatchCables;
 	if (used + static_cast<int32_t>(count) > kMaxNumPatchCables) {
-		return false;
+		return Error::TOO_MANY_PATCH_CABLES;
 	}
 	// Changing the edited clip's cables rebuilds its patching. A template which changes none, e.g. MPE on a sound
 	// without the cables it drops, only sets values, so needs no memory for that.
 	if ((empties || count != 0 || drops) && !reservation.add(cables)) {
-		return false;
+		return Error::INSUFFICIENT_RAM;
 	}
 	// The DX7 and sample templates change the sound's oscillators and filters, which every clip sharing it rebuilds its
 	// patching for (setupPatchingForAllParamManagers()), with Track Link or without: each clip's is reserved, so the
@@ -112,7 +112,7 @@ PLACE_SDRAM_TEXT bool soundTemplateFits(SoundTemplate soundTemplate, SynthMode s
 			                                     : Error::INSUFFICIENT_RAM;
 		                          });
 		if (error != Error::NONE) {
-			return false;
+			return error;
 		}
 	}
 	return Output::linkedRoutesFit(modelStack, std::span(ids).first(count), empties ? cables : nullptr, reservation);

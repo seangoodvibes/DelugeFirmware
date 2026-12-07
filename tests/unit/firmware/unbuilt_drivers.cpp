@@ -188,8 +188,14 @@ OutputSource outputSource = OutputSource::MAIN_MIX;
 bool routingToTrackBuses = false;
 } // namespace deluge::usb_audio
 
-// The select encoder, whose file sets up its interrupts (hid/encoders.cpp).
+// The encoders the firmware built here uses, whose file sets up their interrupts (hid/encoders.cpp).
 namespace deluge::hid::encoders {
 DetentedEncoder select;
+ContinuousEncoder mod0;
+ContinuousEncoder mod1;
+ContinuousEncoder& modEncoderAt(size_t i) {
+	static ContinuousEncoder* const table[] = {&mod0, &mod1};
+	return *table[i];
+}
 } // namespace deluge::hid::encoders
 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,cppcoreguidelines-avoid-non-const-global-variables)

@@ -320,6 +320,38 @@ TEST(TrackLinkTests, LinkedEditCreatesTheRouteInEveryClip) {
 	CHECK_EQUAL(1, LinkedWorld::numUndoRecords());
 }
 
+// Without Track Link, a control's edit of a route its clip lacks creates it in the clip, which needs a free cable slot:
+// with every slot used, the edit shows too many patch cables and creates nothing.
+TEST(TrackLinkTests, AnEditCreatingARouteInAFullClipShowsTooManyPatchCables) {
+	LinkedWorld world;
+	world.output.trackLink = false;
+	world.fill(world.a);
+	std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+	firmware_host::shownError() = Error::NONE;
+	LinkedWorld::cables(world.a.paramManager).setValueFromControl(kStrength, world.stack(memory, world.a, kRoute));
+	CHECK(firmware_host::shownError() == Error::TOO_MANY_PATCH_CABLES);
+	firmware_host::shownError() = Error::NONE;
+	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
+}
+// A linked edit giving a route a shared strength needs a slot in the sound's table, which other routes' nonzero
+// strengths can fill: the edit is refused as too many patch cables, creating no route.
+TEST(TrackLinkTests, ALinkedEditWithoutASharedStrengthSlotIsTooManyPatchCables) {
+	LinkedWorld world;
+	for (int32_t p = params::LOCAL_OSC_A_VOLUME; world.sound.getPresetPatchCableValues().count < kMaxNumPatchCables;
+	     ++p) {
+		int32_t* baseline = world.sound.getPresetValueStorage(Kind::PATCH_CABLE, routeId(PatchSource::VELOCITY, p));
+		CHECK(baseline != nullptr);
+		if (baseline == nullptr) {
+			return;
+		}
+		*baseline = kStrength;
+	}
+	CHECK(world.setLinked(kRoute, kStrength) == Error::TOO_MANY_PATCH_CABLES);
+	CHECK_EQUAL(0, world.linkedValue(kRoute));
+	for (InstrumentClip* clip : world.clips()) {
+		CHECK_FALSE(LinkedWorld::hasRoute(clip->paramManager, kRoute));
+	}
+}
 // A control addressing a route its clip lacks leaves creating it to the linked edit (Output::linkedEditCreatesRoute()),
 // which creates it everywhere only once all clips have room; an edit of a region, or without Track Link, edits the
 // clip's own route.
@@ -348,8 +380,9 @@ TEST(TrackLinkTests, AnOwnerWithoutKnobParametersLeavesNoCollection) {
 	CHECK_EQUAL(0, lookup->paramId);
 }
 
-// A linked edit which would need a slot in a clip with every route slot used fails before changing anything, so no clip
-// gets the route alone and no undo is recorded; clearing the route needs no slot and succeeds.
+// A linked edit which would need a slot in a clip with every route slot used fails before changing anything, as too
+// many patch cables, so no clip gets the route alone and no undo is recorded; clearing the route needs no slot and
+// succeeds.
 TEST(TrackLinkTests, ALinkedEditNeedingAFullClipsSlotChangesNothingButClearingNeedsNone) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -359,7 +392,7 @@ TEST(TrackLinkTests, ALinkedEditNeedingAFullClipsSlotChangesNothingButClearingNe
 	world.deleteRoute(world.b, kRoute);
 	world.fill(world.b);
 
-	CHECK(world.setLinked(kRoute, kStrength / 2) == Error::INSUFFICIENT_RAM);
+	CHECK(world.setLinked(kRoute, kStrength / 2) == Error::TOO_MANY_PATCH_CABLES);
 	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
 	CHECK_FALSE(LinkedWorld::hasRoute(world.a.paramManager, kRoute));
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
@@ -556,6 +589,22 @@ TEST(TrackLinkTests, SavingAPresetWhichReplacesARouteFitsAFullClip) {
 	CHECK(LinkedWorld::hasRoute(world.b.paramManager, replacement));
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 	CHECK(LinkedWorld::hasRoute(world.c.paramManager, replacement));
+}
+// A preset save gives every clip the routes the preset has, each needing a cable slot. A clip lacking one, with every
+// slot used, refuses the save as too many patch cables, before any clip or baseline changes.
+TEST(TrackLinkTests, SavingAPresetWhoseRouteAFullClipLacksIsTooManyPatchCables) {
+	LinkedWorld world;
+	world.fill(world.b);
+	const int32_t added = routeId(PatchSource::LFO_GLOBAL_1, params::LOCAL_LPF_RESONANCE);
+	world.addRoute(world.a, added, kStrength);
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, added));
+
+	PresetSaveValues saved;
+	PresetSaveValues::record(&LinkedWorld::cables(world.a.paramManager), added, kStrength);
+	CHECK(world.output.captureSavedPreset(&world.song, &world.a, saved) == Error::TOO_MANY_PATCH_CABLES);
+	CHECK_EQUAL(0, world.linkedValue(added));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, added));
+	CHECK_FALSE(LinkedWorld::hasRoute(world.c.paramManager, added));
 }
 // Later edits which reuse a cleared route's baseline slot don't stop undoing the clear, which reclaims a slot and
 // recreates the route only where it was.
@@ -1348,8 +1397,8 @@ TEST(TrackLinkTests, UndoingAResetWithoutMemoryRestoresADeletedRouteOrFails) {
 	}
 }
 // Undoing a reset which deleted a clip's own route needs a free cable slot to restore it, which, e.g., a preset save
-// may have filled since. Without one the undo is refused, keeping the history, rather than succeeding without the
-// route.
+// may have filled since. Without one the undo is refused, showing too many patch cables, and keeping the history,
+// rather than succeeding without the route.
 TEST(TrackLinkTests, UndoingAResetWithoutASlotForADeletedRouteIsRefused) {
 	LinkedWorld world;
 	for (int32_t i = 0; i < kMaxNumPatchCables - 1; ++i) {
@@ -1384,7 +1433,7 @@ TEST(TrackLinkTests, UndoingAResetWithoutASlotForADeletedRouteIsRefused) {
 
 	firmware_host::shownError() = Error::NONE;
 	CHECK_FALSE(actionLogger.revert(BEFORE, false, false));
-	CHECK(firmware_host::shownError() != Error::NONE);
+	CHECK(firmware_host::shownError() == Error::TOO_MANY_PATCH_CABLES);
 	CHECK(actionLogger.firstAction[BEFORE] == reset);
 	CHECK(actionLogger.firstAction[AFTER] == nullptr);
 }
@@ -1461,7 +1510,7 @@ TEST(TrackLinkTests, RedoingAResetWithoutMemoryDeletesTheRouteOrFails) {
 }
 
 // Redoing a reset which recreated a route needs a free cable slot for it, which, e.g., a preset save may have filled
-// since. Without one the redo is refused, keeping it and the earlier history.
+// since. Without one the redo is refused, showing too many patch cables, and keeping it and the earlier history.
 TEST(TrackLinkTests, RedoingAResetWithoutASlotForTheRouteIsRefused) {
 	LinkedWorld world;
 	for (int32_t i = 0; i < kMaxNumPatchCables - 1; ++i) {
@@ -1489,7 +1538,7 @@ TEST(TrackLinkTests, RedoingAResetWithoutASlotForTheRouteIsRefused) {
 
 	firmware_host::shownError() = Error::NONE;
 	CHECK_FALSE(actionLogger.revert(AFTER, false, false));
-	CHECK(firmware_host::shownError() != Error::NONE);
+	CHECK(firmware_host::shownError() == Error::TOO_MANY_PATCH_CABLES);
 	CHECK(actionLogger.firstAction[AFTER] == reset);
 	CHECK(actionLogger.firstAction[BEFORE] == earlier);
 }
@@ -1513,15 +1562,15 @@ TEST(TrackLinkTests, TemplateRoutesMustAllFitInEveryLinkedClip) {
 	PatchCableSet* emptied = &LinkedWorld::cables(world.a.paramManager);
 	{
 		PatchingReservation reservation;
-		CHECK_TRUE(Output::linkedRoutesFit(stack, std::span(ids).first(1), emptied, reservation));
+		CHECK(Output::linkedRoutesFit(stack, std::span(ids).first(1), emptied, reservation) == Error::NONE);
 	}
 	{
 		PatchingReservation reservation;
-		CHECK_FALSE(Output::linkedRoutesFit(stack, ids, emptied, reservation));
+		CHECK(Output::linkedRoutesFit(stack, ids, emptied, reservation) == Error::TOO_MANY_PATCH_CABLES);
 	}
 	world.output.trackLink = false;
 	PatchingReservation reservation;
-	CHECK_TRUE(Output::linkedRoutesFit(stack, ids, emptied, reservation));
+	CHECK(Output::linkedRoutesFit(stack, ids, emptied, reservation) == Error::NONE);
 }
 // A template's routes need slots in the sound's table of shared strengths too, which deleting the edited clip's cables
 // doesn't free: without one for each, the template stops before changing anything.
@@ -1545,15 +1594,15 @@ TEST(TrackLinkTests, TemplateRoutesMustAllHaveSharedStrengthSlots) {
 	PatchCableSet* emptied = &LinkedWorld::cables(world.a.paramManager);
 	{
 		PatchingReservation reservation;
-		CHECK_TRUE(Output::linkedRoutesFit(stack, std::span(ids).first(1), emptied, reservation));
+		CHECK(Output::linkedRoutesFit(stack, std::span(ids).first(1), emptied, reservation) == Error::NONE);
 	}
 	{
 		PatchingReservation reservation;
-		CHECK_FALSE(Output::linkedRoutesFit(stack, ids, emptied, reservation));
+		CHECK(Output::linkedRoutesFit(stack, ids, emptied, reservation) == Error::TOO_MANY_PATCH_CABLES);
 	}
 	*baselines.front() = 0;
 	PatchingReservation reservation;
-	CHECK_TRUE(Output::linkedRoutesFit(stack, ids, emptied, reservation));
+	CHECK(Output::linkedRoutesFit(stack, ids, emptied, reservation) == Error::NONE);
 }
 
 namespace {
@@ -2416,7 +2465,8 @@ TEST(TrackLinkTests, ARouteALinkedEditCreatesTakesTheEditedRoutesPolarity) {
 }
 
 // Undoing a linked clear needs a free cable slot for the route in each clip it restores it to. A clip whose slots a
-// preset save has filled since refuses the undo, keeping the action and the earlier history.
+// preset save has filled since refuses the undo, showing too many patch cables, and keeping the action and the earlier
+// history.
 TEST(TrackLinkTests, UndoingALinkedClearWithoutASlotForTheRouteIsRefused) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -2439,7 +2489,7 @@ TEST(TrackLinkTests, UndoingALinkedClearWithoutASlotForTheRouteIsRefused) {
 	firmware_host::shownError() = Error::NONE;
 	Action* clear = actionLogger.firstAction[BEFORE];
 	CHECK_FALSE(actionLogger.revert(BEFORE, false, false));
-	CHECK(firmware_host::shownError() == Error::INSUFFICIENT_RAM);
+	CHECK(firmware_host::shownError() == Error::TOO_MANY_PATCH_CABLES);
 	CHECK(actionLogger.firstAction[BEFORE] == clear);
 	CHECK(clear->nextAction == earlier);
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
@@ -2551,8 +2601,8 @@ TEST(TrackLinkTests, RestoringARouteBetweenEventsTakesItsDepthUpFromTheLivePosit
 }
 
 // A linked clear without memory for its route snapshot is undone by setting the value as a linked edit does, which
-// needs a free slot in each clip lacking the route. One a preset save has filled since refuses the undo, keeping the
-// action and the earlier history.
+// needs a free slot in each clip lacking the route. One a preset save has filled since refuses the undo, showing too
+// many patch cables, and keeping the action and the earlier history.
 TEST(TrackLinkTests, UndoingALinkedClearWithoutARouteSnapshotOrASlotIsRefused) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -2583,7 +2633,7 @@ TEST(TrackLinkTests, UndoingALinkedClearWithoutARouteSnapshotOrASlotIsRefused) {
 	const bool reverted = actionLogger.revert(BEFORE, false, false);
 	CHECK_TEXT(actionLogger.firstAction[BEFORE] != nullptr, "A refused undo must preserve earlier edits");
 	CHECK_FALSE(reverted);
-	CHECK(firmware_host::shownError() == Error::INSUFFICIENT_RAM);
+	CHECK(firmware_host::shownError() == Error::TOO_MANY_PATCH_CABLES);
 	CHECK(actionLogger.firstAction[BEFORE] == clear);
 	CHECK(clear->nextAction == earlier);
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
@@ -2603,7 +2653,8 @@ TEST(TrackLinkTests, RecallingARouteGivesItTheEditedRoutesPolarity) {
 }
 
 // Undoing a linked clear restores the route's shared strength, which needs a slot in the owner's table. One a preset
-// save has filled with other routes' nonzero strengths refuses the undo, keeping the action and the earlier history.
+// save has filled with other routes' nonzero strengths refuses the undo, showing too many patch cables, and keeping the
+// action and the earlier history.
 TEST(TrackLinkTests, UndoingALinkedClearWithoutASharedStrengthSlotIsRefused) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -2631,7 +2682,7 @@ TEST(TrackLinkTests, UndoingALinkedClearWithoutASharedStrengthSlotIsRefused) {
 	}
 	firmware_host::shownError() = Error::NONE;
 	const bool reverted = actionLogger.revert(BEFORE, false, false);
-	CHECK(firmware_host::shownError() == Error::INSUFFICIENT_RAM);
+	CHECK(firmware_host::shownError() == Error::TOO_MANY_PATCH_CABLES);
 	CHECK(actionLogger.firstAction[BEFORE] == clear);
 	CHECK_FALSE(reverted);
 	CHECK(clear->nextAction == earlier);
@@ -2843,7 +2894,7 @@ TEST(TrackLinkTests, SampleTemplateFitCountsTheRoutesALateBindCaptures) {
 	PatchingReservation reservation;
 	CHECK(reservation.add(&cables));
 	// The clip's routes fill the table of shared strengths, leaving no slot for velocity to volume.
-	CHECK_FALSE(Output::linkedRoutesFit(stack, std::array{velocity}, &cables, reservation));
+	CHECK(Output::linkedRoutesFit(stack, std::array{velocity}, &cables, reservation) == Error::TOO_MANY_PATCH_CABLES);
 	CHECK_EQUAL(kMaxNumPatchCables, owner.getPresetPatchCableValues().count);
 	CHECK_EQUAL(kMaxNumPatchCables, cables.numPatchCables);
 }
@@ -2999,10 +3050,10 @@ TEST(TrackLinkTests, ATemplateAddingNoRoutesBindsTheBaselinesItsEditsNeed) {
 	PatchingReservation reservation;
 	CHECK(reservation.add(manager.getPatchCableSet()));
 	parameter_test::failAllocationsAfter(0, 100);
-	const bool fits_without_memory = Output::linkedRoutesFit(stack, {}, nullptr, reservation);
+	const Error without_memory = Output::linkedRoutesFit(stack, {}, nullptr, reservation);
 	parameter_test::resetAllocator();
-	CHECK_FALSE(fits_without_memory);
-	CHECK(Output::linkedRoutesFit(stack, {}, nullptr, reservation));
+	CHECK(without_memory == Error::INSUFFICIENT_RAM);
+	CHECK(Output::linkedRoutesFit(stack, {}, nullptr, reservation) == Error::NONE);
 	CHECK(owner.isBoundToPresetValues(&manager));
 }
 
@@ -3066,8 +3117,8 @@ TEST(TrackLinkTests, ResetUndoRestoresAZeroStrengthRouteItDeleted) {
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
 }
 
-// A reset whose only change, recreating a route, fails for want of a slot changes nothing, so it keeps the redo
-// history, which an unrelated edit left, as a reset with nothing to change does.
+// A reset whose only change, recreating a route, fails for want of a slot, as too many patch cables, changes nothing,
+// so it keeps the redo history, which an unrelated edit left, as a reset with nothing to change does.
 TEST(TrackLinkTests, AResetWhichFailsBeforeChangingAnythingKeepsTheRedoHistory) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -3097,7 +3148,7 @@ TEST(TrackLinkTests, AResetWhichFailsBeforeChangingAnythingKeepsTheRedoHistory) 
 	auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.b,
 	                                                             &world.b.paramManager);
 	bool changed = true;
-	CHECK(world.b.paramManager.resetValuesAsAction(stack, *action, changed) == Error::INSUFFICIENT_RAM);
+	CHECK(world.b.paramManager.resetValuesAsAction(stack, *action, changed) == Error::TOO_MANY_PATCH_CABLES);
 	CHECK_FALSE(changed);
 	actionLogger.discardNewestAction();
 	CHECK_FALSE(LinkedWorld::hasRoute(world.b.paramManager, kRoute));
@@ -3743,17 +3794,41 @@ TEST(TrackLinkTests, ATemplateChangingNoCableNeedsNoPatchingMemory) {
 	{
 		PatchingReservation reservation;
 		parameter_test::failAllocationAfter(0);
-		bool fits = deluge::soundTemplateFits(deluge::SoundTemplate::MPE, SynthMode::SUBTRACTIVE, stack, reservation);
+		Error fits = deluge::soundTemplateFits(deluge::SoundTemplate::MPE, SynthMode::SUBTRACTIVE, stack, reservation);
 		parameter_test::resetAllocator();
-		CHECK(fits);
+		CHECK(fits == Error::NONE);
 	}
 	world.addRoute(world.a, routeId(PatchSource::AFTERTOUCH, params::LOCAL_VOLUME), kStrength);
 	{
 		PatchingReservation reservation;
 		parameter_test::failAllocationAfter(0);
-		bool fits = deluge::soundTemplateFits(deluge::SoundTemplate::MPE, SynthMode::SUBTRACTIVE, stack, reservation);
+		Error fits = deluge::soundTemplateFits(deluge::SoundTemplate::MPE, SynthMode::SUBTRACTIVE, stack, reservation);
 		parameter_test::resetAllocator();
-		CHECK_FALSE(fits);
+		CHECK(fits == Error::INSUFFICIENT_RAM);
+	}
+}
+
+// The ADSR template adds the expression cables a sound lacks, each needing a free cable slot. On a clip with every slot
+// used by other routes it shows too many patch cables and changes nothing, with Track Link off as on.
+TEST(TrackLinkTests, ATemplateWithoutCableSlotsShowsTooManyPatchCables) {
+	for (bool linked : {false, true}) {
+		LinkedWorld world;
+		world.output.trackLink = linked;
+		world.fill(world.a);
+		const std::vector<int32_t> before = LinkedWorld::routesOf(world.a.paramManager);
+		bool lacks = false;
+		for (auto [source, p, user_amount] : deluge::defaultExpressionCables(SynthMode::SUBTRACTIVE)) {
+			lacks = lacks || !LinkedWorld::hasRoute(world.a.paramManager, routeId(source, p));
+		}
+		CHECK(lacks);
+		std::array<char, MODEL_STACK_MAX_SIZE> memory{};
+		auto* stack = setupModelStackWithThreeMainThingsButNoNoteRow(memory.data(), &world.song, &world.sound, &world.a,
+		                                                             &world.a.paramManager);
+		firmware_host::shownError() = Error::NONE;
+		CHECK_FALSE(world.sound.applyTemplate(deluge::SoundTemplate::ADSR, stack));
+		CHECK(firmware_host::shownError() == Error::TOO_MANY_PATCH_CABLES);
+		firmware_host::shownError() = Error::NONE;
+		CHECK(LinkedWorld::routesOf(world.a.paramManager) == before);
 	}
 }
 
@@ -3770,9 +3845,9 @@ TEST(TrackLinkTests, ATemplateWhoseCablesAreAllThereNeedsNoPatchingMemory) {
 	                                                             &world.a.paramManager);
 	PatchingReservation reservation;
 	parameter_test::failAllocationAfter(0);
-	bool fits = deluge::soundTemplateFits(deluge::SoundTemplate::ADSR, SynthMode::SUBTRACTIVE, stack, reservation);
+	Error fits = deluge::soundTemplateFits(deluge::SoundTemplate::ADSR, SynthMode::SUBTRACTIVE, stack, reservation);
 	parameter_test::resetAllocator();
-	CHECK(fits);
+	CHECK(fits == Error::NONE);
 }
 
 // The sample and DX7 templates change the sound's oscillators and filters, which every clip sharing it rebuilds its
@@ -3815,9 +3890,9 @@ TEST(TrackLinkTests, ASampleTemplateReservesThePatchingOfEveryClip) {
 	}
 }
 
-// A linked edit which fails, here without a cable slot in a clip lacking the route, leaves the strength as it was. The
-// automation editor and the gold knobs show, and send MIDI feedback for, the strength the route has, not the one asked
-// for.
+// A linked edit which fails, here without a cable slot in a clip lacking the route, shows too many patch cables and
+// leaves the strength as it was. The automation editor and the gold knobs show, and send MIDI feedback for, the
+// strength the route has, not the one asked for.
 TEST(TrackLinkTests, AFailedLinkedEditShowsTheStrengthTheRouteHas) {
 	LinkedWorld world;
 	CHECK(world.setLinked(kRoute, kStrength) == Error::NONE);
@@ -3830,7 +3905,7 @@ TEST(TrackLinkTests, AFailedLinkedEditShowsTheStrengthTheRouteHas) {
 	const int32_t actual = cables.paramValueToKnobPos(kStrength, lane);
 	firmware_host::shownError() = Error::NONE;
 	cables.setValueFromControl(cables.knobPosToParamValue(actual + 1, lane), lane);
-	CHECK(firmware_host::shownError() == Error::INSUFFICIENT_RAM);
+	CHECK(firmware_host::shownError() == Error::TOO_MANY_PATCH_CABLES);
 	firmware_host::shownError() = Error::NONE;
 	CHECK_EQUAL(kStrength, world.linkedValue(kRoute));
 	CHECK_EQUAL(actual, cables.knobPosForFollow(lane));
