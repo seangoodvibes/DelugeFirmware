@@ -9,6 +9,8 @@ extern "C" {
 #include "ff.h"
 }
 
+// The names are the firmware's.
+// NOLINTBEGIN(readability-identifier-naming)
 extern "C" {
 // Declared by the firmware where it calls it (audio_file_manager.cpp).
 DRESULT disk_read_without_streaming_first(BYTE pdrv, BYTE* buff, DWORD sector, UINT count);
@@ -56,3 +58,4 @@ volatile uint32_t sdCardChangeCount = 0;
 uint8_t currentlyAccessingCard = 0;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 }
+// NOLINTEND(readability-identifier-naming)

@@ -24,6 +24,9 @@ extern "C" {
 #include "drivers/uart/uart.h"
 }
 
+// The names are the firmware's.
+// NOLINTBEGIN(readability-identifier-naming)
+
 // The USB host stack's, declared by the firmware where it uses them (midi_engine.cpp).
 extern "C" {
 usb_regadr_t usb_hstd_get_usb_ip_adr(uint16_t ipno);
@@ -199,3 +202,4 @@ ContinuousEncoder& modEncoderAt(size_t i) {
 }
 } // namespace deluge::hid::encoders
 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,cppcoreguidelines-avoid-non-const-global-variables)
+// NOLINTEND(readability-identifier-naming)

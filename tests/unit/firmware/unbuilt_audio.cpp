@@ -107,6 +107,7 @@ bool wouldRefuseVoiceStart() {
 }
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-c-arrays,cppcoreguidelines-avoid-non-const-global-variables)
+// NOLINTBEGIN(readability-identifier-naming)
 deluge::dsp::Reverb reverb{};
 SideChain reverbSidechain{};
 int32_t reverbSidechainVolume;
@@ -116,7 +117,7 @@ bool mustUpdateReverbParamsBeforeNextRender = false;
 uint32_t timeLastSideChainHit = 2147483648;
 int32_t sizeLastSideChainHit;
 Metronome metronome{};
-StereoFloatSample approxRMSLevel{0};
+StereoFloatSample approxRMSLevel{};
 SoundDrum* sampleForPreview;
 int32_t cpuDireness = 0;
 uint32_t timeThereWasLastSomeReverb = 0x8FFFFFFF;
@@ -135,9 +136,12 @@ InputMonitoringMode inputMonitoringMode = InputMonitoringMode::SMART;
 uint8_t numHopsEndedThisRoutineCall;
 // Every Sound joins this list when it's made and leaves when it's destroyed.
 deluge::fast_vector<Sound*> sounds;
-RenderHeadroom renderHeadroom{.minQueued = SSI_TX_BUFFER_NUM_SAMPLES};
+RenderHeadroom renderHeadroom{.renders = 0, .minQueued = SSI_TX_BUFFER_NUM_SAMPLES, .nearMisses = 0, .underruns = 0};
+// NOLINTEND(readability-identifier-naming)
 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,cppcoreguidelines-avoid-non-const-global-variables)
 } // namespace AudioEngine
 
+// NOLINTBEGIN(readability-identifier-naming)
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,cppcoreguidelines-avoid-non-const-global-variables)
 int16_t zeroMPEValues[kNumExpressionDimensions] = {0, 0, 0};
+// NOLINTEND(readability-identifier-naming)

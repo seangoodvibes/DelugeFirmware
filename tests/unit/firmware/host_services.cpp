@@ -38,9 +38,11 @@ namespace {
 class TestDisplay final : public deluge::hid::Display {
 public:
 	// The firmware's OLED chooses English as it's made, so its strings, e.g. a knob's parameter name or a menu item's
-	// name, can be read (hid/display/oled.h).
+	// name, can be read (hid/display/oled.h). The firmware points display at its OLED or seven-segment display as it
+	// starts (deluge.cpp, which isn't built); the tests point it at theirs.
 	TestDisplay() : Display(deluge::hid::DisplayType::OLED) {
 		deluge::l10n::chosenLanguage = &deluge::l10n::built_in::english;
+		display = this;
 	}
 	size_t getNumBrowserAndMenuLines() override { unexpectedDisplay("getNumBrowserAndMenuLines"); }
 	void displayPopup(char const* /*newText*/, int8_t /*numFlashes*/, bool /*alignRight*/, uint8_t /*drawDot*/,
@@ -72,9 +74,6 @@ public:
 };
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 TestDisplay test_display;
-// The firmware points display at its OLED or seven-segment display as it starts (deluge.cpp, which isn't built);
-// the tests point it at theirs.
-[[maybe_unused]] bool const test_display_shown = (display = &test_display, true);
 } // namespace
 
 Error& firmware_host::shownError() {

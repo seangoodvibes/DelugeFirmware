@@ -3,4 +3,4 @@
 #pragma once
 #include_next "RZA1/cpu_specific.h"
 #undef UNCACHED_MIRROR_OFFSET
-#define UNCACHED_MIRROR_OFFSET 0
+#define UNCACHED_MIRROR_OFFSET 0 // NOLINT(cppcoreguidelines-macro-usage)

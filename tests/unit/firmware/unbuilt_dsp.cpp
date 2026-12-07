@@ -38,6 +38,7 @@ void dsp::fixed::Supersaw::render(Buffer /*out*/, uint32_t /*phase_increment*/, 
 } // namespace deluge
 // NOLINTEND(readability-convert-member-functions-to-static,readability-make-member-function-const)
 
+// NOLINTBEGIN(readability-identifier-naming)
 extern "C" {
 // Declared by the firmware where it calls it (dsp/dx/fm_op_kernel.cpp), and written in assembly.
 void neon_fm_kernel(const int32_t* in, const int32_t* busin, int32_t* out, int count, int32_t phase0, int32_t freq,
@@ -58,3 +59,4 @@ void ne10_fft_c2r_1d_int32_neon(ne10_int32_t* /*fout*/, ne10_fft_cpx_int32_t* /*
 	unbuiltFirmware();
 }
 }
+// NOLINTEND(readability-identifier-naming)

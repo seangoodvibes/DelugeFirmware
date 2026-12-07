@@ -143,6 +143,7 @@ extern "C" void delugeDealloc(void* address) {
 void* GeneralMemoryAllocator::allocExternal(uint32_t size) {
 	return alloc(size, false, false, nullptr);
 }
-int32_t GeneralMemoryAllocator::getRegion(void*) {
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
+int32_t GeneralMemoryAllocator::getRegion(void* /*address*/) {
 	return MEMORY_REGION_EXTERNAL;
 }

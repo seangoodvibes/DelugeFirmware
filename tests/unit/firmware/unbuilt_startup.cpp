@@ -39,7 +39,7 @@ void factoryReset() {
 }
 } // namespace Deluge
 
-// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
+// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables,readability-identifier-naming)
 // The song the firmware works on. The tests make their own.
 Song* currentSong = nullptr;
 Song* preLoadedSong = nullptr;
@@ -52,4 +52,4 @@ uint32_t picFirmwareVersion = 0;
 // The build writes these from the version it's building (version/version.cpp.in).
 char const* kFirmwareVersionString = "0.0.0";
 char const* kFirmwareVersionStringShort = "0.0.0";
-// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables,readability-identifier-naming)

@@ -64,6 +64,8 @@ template <typename T, typename... Args>
 T* create(Args&&... args) {
 	void* memory = GeneralMemoryAllocator::get().allocMaxSpeed(sizeof(T));
 	CHECK(memory != nullptr);
+	// The firmware's own memory, which the firmware's destruction of the song frees.
+	// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
 	return new (memory) T(std::forward<Args>(args)...);
 }
 
