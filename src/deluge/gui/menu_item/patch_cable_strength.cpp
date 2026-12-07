@@ -244,6 +244,7 @@ ModelStackWithAutoParam* PatchCableStrength::getModelStack(void* memory, bool al
 }
 
 void PatchCableStrength::writeCurrentValue() {
+	last_edit_refused_ = false;
 	std::array<char, MODEL_STACK_MAX_SIZE> model_stack_memory{};
 	// A linked edit creates the route in every clip sharing the output, once they all have room for it, so don't
 	// create it here first.
@@ -260,6 +261,7 @@ void PatchCableStrength::writeCurrentValue() {
 			readCurrentValue();
 			if (model_stack_with_param->paramManager->getPatchCableSet()->numPatchCables >= kMaxNumPatchCables) {
 				display->displayError(Error::TOO_MANY_PATCH_CABLES);
+				last_edit_refused_ = true;
 			}
 			return;
 		}
@@ -275,7 +277,8 @@ void PatchCableStrength::writeCurrentValue() {
 		if (linked && !patch_cable_exists_ && !isInHorizontalMenu()) {
 			polarity.emplace(polarity_in_the_ui_);
 		}
-		model_stack_with_param->paramCollection->setValueFromControl(final_value, model_stack_with_param);
+		last_edit_refused_ =
+		    !model_stack_with_param->paramCollection->setValueFromControl(final_value, model_stack_with_param);
 	}
 	if (linked && !patch_cable_exists_) {
 		// Give a route the edit created here the polarity the menu shows.

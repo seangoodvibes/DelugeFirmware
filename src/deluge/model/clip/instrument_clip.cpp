@@ -3894,6 +3894,7 @@ Instrument* InstrumentClip::changeOutputType(ModelStackWithTimelineCounter* mode
 	modelStack->song->ensureAllInstrumentsHaveAClipOrBackedUpParamManager("E062", "H062");
 
 	display->removeWorkingAnimation();
+	StorageManager::displayDroppedData();
 
 	return newInstrument;
 }

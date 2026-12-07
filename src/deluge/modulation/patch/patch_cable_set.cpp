@@ -18,7 +18,6 @@
 #include "modulation/patch/patch_cable_set.h"
 #include "definitions_cxx.hpp"
 #include "gui/views/view.h"
-#include "hid/display/display.h"
 #include "io/midi/midi_device.h"
 #include "memory/general_memory_allocator.h"
 #include "model/action/action_logger.h"
@@ -1166,6 +1165,9 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 			reader.match('{'); // inner object value.
 			int32_t numCablesAtStartOfThing = numPatchCables;
 			bool skippedDepthCable = false;
+			// Without a slot, the cable is dropped: its amount and automation aren't read, so their value is skipped
+			// as an unknown field's is.
+			bool no_slot = numPatchCables >= kMaxNumPatchCables;
 
 			PatchSource source = PatchSource::NONE;
 			ParamDescriptor destinationParamDescriptor;
@@ -1190,9 +1192,11 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 					    params::Kind::UNPATCHED_SOUND, reader.readTagOrAttributeValue(), true));
 				}
 				else if (!strcmp(tagName, "amount")) {
-					tempParam.readFromFile(reader, readAutomationUpToPos);
+					if (!no_slot) {
+						tempParam.readFromFile(reader, readAutomationUpToPos);
+					}
 				}
-				else if (strcmp(tagName, "amountLayered") == 0) {
+				else if (strcmp(tagName, "amountLayered") == 0 && !no_slot) {
 					Error error = tempParam.readLayeredFromFile(reader, readAutomationUpToPos);
 					has_layered_value = error != Error::FILE_UNSUPPORTED;
 					// Without memory for all its nodes, the song fails to load, rather than losing the curve.
@@ -1220,14 +1224,19 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 							tempRangeParam.bindClipValue(&temp_range_clip);
 							bool has_layered_range = false;
 							Polarity rangePolarity = Polarity::BIPOLAR;
+							// A slot for this cable, and for the one whose depth it controls if the clip has that
+							// route, or it's dropped unread.
+							bool no_range_slot = numPatchCables >= kMaxNumPatchCables - (absent ? 0 : 1);
 							while (*(tagName = reader.readNextTagOrAttributeName())) {
 								if (!strcmp(tagName, "source")) {
 									rangeSource = stringToSource(reader.readTagOrAttributeValue());
 								}
 								else if (!strcmp(tagName, "amount")) {
-									tempRangeParam.readFromFile(reader, readAutomationUpToPos);
+									if (!no_range_slot) {
+										tempRangeParam.readFromFile(reader, readAutomationUpToPos);
+									}
 								}
-								else if (strcmp(tagName, "amountLayered") == 0) {
+								else if (strcmp(tagName, "amountLayered") == 0 && !no_range_slot) {
 									Error error = tempRangeParam.readLayeredFromFile(reader, readAutomationUpToPos);
 									has_layered_range = error != Error::FILE_UNSUPPORTED;
 									if (error == Error::INSUFFICIENT_RAM) {
@@ -1241,20 +1250,16 @@ void PatchCableSet::readPatchCablesFromFile(Deserializer& reader, int32_t readAu
 							}
 							reader.match('}'); // leave value
 							reader.match('}'); // leave box.
-							if (rangeSource != PatchSource::NONE
-							    && (has_layered_range || tempRangeParam.containsSomething(0))) {
+							if (no_range_slot) {
+								skippedDepthCable |= rangeSource != PatchSource::NONE;
+							}
+							else if (rangeSource != PatchSource::NONE
+							         && (has_layered_range || tempRangeParam.containsSomething(0))) {
 								// Ensure no previous patch cable matches this combination
 								for (int32_t c = numCablesAtStartOfThing; c < numPatchCables; c++) {
 									if (patchCables[c].from == rangeSource) {
 										goto doneWithThisRangeCable;
 									}
-								}
-
-								// Reserve a slot for the cable whose depth this one controls, if the clip has that
-								// route.
-								if (numPatchCables >= kMaxNumPatchCables - (absent ? 0 : 1)) {
-									skippedDepthCable = true;
-									goto doneWithThisRangeCable;
 								}
 
 								// And write this range-adjusting cable's details
@@ -1276,7 +1281,10 @@ doneWithThisRangeCable:
 				reader.match(']');
 				reader.exitTag();
 			}
-			if (absent && source != PatchSource::NONE && !destinationParamDescriptor.isNull()) {
+			if (no_slot) {
+				skippedCables |= source != PatchSource::NONE && !destinationParamDescriptor.isNull();
+			}
+			else if (absent && source != PatchSource::NONE && !destinationParamDescriptor.isNull()) {
 				skippedCables |= skippedDepthCable;
 				for (int32_t c = numCablesAtStartOfThing; c < numPatchCables; c++) {
 					patchCables[c].destinationParamDescriptor = destinationParamDescriptor;
@@ -1305,10 +1313,7 @@ doneWithThisRangeCable:
 					}
 				}
 
-				if (numPatchCables >= kMaxNumPatchCables) {
-					skippedCables = true;
-					goto abandonThisCable;
-				}
+				// Its depth cables were read only while they left it a slot.
 				skippedCables |= skippedDepthCable;
 
 				if (rangeAdjustable) {
@@ -1359,7 +1364,7 @@ abandonThisCable:
 	}
 
 	if (skippedCables) {
-		display->displayError(Error::TOO_MANY_PATCH_CABLES);
+		reader.noteDroppedData(Error::TOO_MANY_PATCH_CABLES);
 	}
 }
 

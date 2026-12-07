@@ -178,7 +178,7 @@ PLACE_SDRAM_TEXT void ParamCollection::setValueFromFollow(int32_t value, ModelSt
 	setValueFromControl(value, modelStack);
 }
 
-PLACE_SDRAM_TEXT void ParamCollection::setValueFromControl(int32_t value, ModelStackWithParamId const* modelStack,
+PLACE_SDRAM_TEXT bool ParamCollection::setValueFromControl(int32_t value, ModelStackWithParamId const* modelStack,
                                                            int32_t pos, int32_t length,
                                                            bool mayDeleteNodesInLinearRun) {
 	using namespace deluge::modulation::params;
@@ -197,14 +197,15 @@ PLACE_SDRAM_TEXT void ParamCollection::setValueFromControl(int32_t value, ModelS
 		                                         modelStack->paramId, value);
 		if (error != Error::NONE) {
 			display->displayError(error);
+			return false;
 		}
-		return;
+		return true;
 	}
 	// An edit of absolute automation overrides or records it, like live input, rather than moving it with the scalar.
 	bool absolute = hasAbsoluteAutomation(getParamKind(), modelStack->paramId);
 	// Avoid even resolving AutoParam for a scalar edit which changes nothing.
 	if (layer == ControlLayer::CLIP && !absolute && clip != nullptr && value == clip->getValue()) {
-		return;
+		return true;
 	}
 	auto* param_stack = getAutoParamFromId(modelStack->addAutoParam(nullptr), true);
 	if (param_stack->autoParam == nullptr) {
@@ -212,18 +213,18 @@ PLACE_SDRAM_TEXT void ParamCollection::setValueFromControl(int32_t value, ModelS
 		bool full = getParamKind() == Kind::PATCH_CABLE
 		            && static_cast<PatchCableSet*>(this)->numPatchCables >= kMaxNumPatchCables;
 		display->displayError(full ? Error::TOO_MANY_PATCH_CABLES : Error::INSUFFICIENT_RAM);
-		return;
+		return false;
 	}
 	// A route or MIDI CC the edit has just created has its clip value now, which its undo record keeps with the
 	// route's polarity.
 	clip = getClipValueStorage(modelStack->paramId);
 	if (layer == ControlLayer::REGION) {
 		param_stack->autoParam->setValueForRegion(pos, length, value, param_stack);
-		return;
+		return true;
 	}
 	if (layer == ControlLayer::LIVE || absolute || clip == nullptr) {
 		param_stack->autoParam->setValueForLiveInput(value, param_stack, -1, mayDeleteNodesInLinearRun);
-		return;
+		return true;
 	}
 	bool automated = param_stack->autoParam->isAutomated();
 	if (param_stack->autoParam->getCurrentValue() != value || automated) {
@@ -236,6 +237,7 @@ PLACE_SDRAM_TEXT void ParamCollection::setValueFromControl(int32_t value, ModelS
 		view.notifyParamAutomationOccurred(param_stack->paramManager);
 	}
 	notifyParamModifiedInSomeWay(param_stack, old_value, false, automated, automated);
+	return true;
 }
 
 void ParamCollection::notifyParamModifiedInSomeWay(ModelStackWithAutoParam const* modelStack, int32_t oldValue,

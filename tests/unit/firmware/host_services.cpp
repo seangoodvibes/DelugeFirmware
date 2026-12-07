@@ -28,7 +28,8 @@ extern "C" void* delugeAlloc(unsigned int requiredSize, bool mayUseOnChipRam) {
 	return GeneralMemoryAllocator::get().alloc(requiredSize, mayUseOnChipRam, false, nullptr);
 }
 
-// An error or popup the firmware shows is kept for the test to read; anything else shown fails the test.
+// An error or popup the firmware shows, and how many notifications, are kept for the test to read; anything else
+// shown fails the test.
 namespace {
 [[noreturn]] void unexpectedDisplay(char const* what) {
 	FAIL(what);
@@ -36,8 +37,8 @@ namespace {
 }
 class TestDisplay final : public deluge::hid::Display {
 public:
-	// The firmware's OLED chooses English as it's made, so its strings, e.g. a knob's parameter name, can be read
-	// (hid/display/oled.h).
+	// The firmware's OLED chooses English as it's made, so its strings, e.g. a knob's parameter name or a menu item's
+	// name, can be read (hid/display/oled.h).
 	TestDisplay() : Display(deluge::hid::DisplayType::OLED) {
 		deluge::l10n::chosenLanguage = &deluge::l10n::built_in::english;
 	}
@@ -61,7 +62,11 @@ public:
 	bool hasPopupOfType(PopupType type) override { return popup == type; }
 	void consoleText(char const* /*text*/) override { unexpectedDisplay("consoleText"); }
 	void timerRoutine() override { unexpectedDisplay("timerRoutine"); }
+	void displayNotification(std::string_view /*paramTitle*/, std::optional<std::string_view> /*paramValue*/) override {
+		++notifications;
+	}
 	Error shown = Error::NONE;
+	int32_t notifications = 0;
 	// The type of the popup showing, if any.
 	std::optional<PopupType> popup;
 };
@@ -74,4 +79,7 @@ TestDisplay test_display;
 
 Error& firmware_host::shownError() {
 	return test_display.shown;
+}
+int32_t& firmware_host::notificationsShown() {
+	return test_display.notifications;
 }

@@ -790,7 +790,8 @@ advances it.
 
 The whole series against `main`, both Release builds from the same toolchain and settings.
 
-- Code size is this commit's code, measured against `main` at `10150db778`, the commit the series is based on.
+- Code size is this commit's code, measured against `main` at `10150db778`, the commit the series is based on. It
+  includes the fixes to main's own code at the start of the series.
   Measure it again, with `task-elfsize.py` against the `main` it's based on, whenever the code or `main` changes.
 - Heap, CPU, render headroom and voices were measured against `main` at `b6d9dafcdb`, before the series was moved onto
   a later `main`, and at an earlier head of the series, with the code of `8780f87f5c`. Most review fixes since then
@@ -824,8 +825,8 @@ culls. The other metrics help find the cause of one.
 | Worst-case render time (the costliest 100 ms) | −5.0% to +2.2%, −0.5% on average. The heaviest songs −0.2% to +0.2% |
 | Underruns | None on either firmware |
 | Voice culls | 2,575 on `main`, 2,584 on the branch, over every run. Per song they move with timing, e.g. Wake Up 2 172 → 180, SONG1I 9 → 2 |
-| Code and static data in internal RAM | +38,312 bytes, so the internal heap is 38,304 bytes (2.24%) smaller |
-| Code and static data in SDRAM | +73,132 bytes, and the SDRAM heap 75,640 bytes (0.11%) smaller |
+| Code and static data in internal RAM | +38,336 bytes, so the internal heap is 38,336 bytes (2.25%) smaller |
+| Code and static data in SDRAM | +74,588 bytes, and the SDRAM heap 77,112 bytes (0.12%) smaller |
 | Internal heap a song uses | −35.0 to +14.0 KB over the 18 problem songs and the synth preset shared with them |
 | SDRAM heap a song uses | +2.0 to +170.1 KB, mostly 1 KB of baselines per sound, kit row and audio output |
 
@@ -880,18 +881,18 @@ guest's clock from them, so the codec drains as fast as a heavier render lets it
 
 | Memory | Section | `main` | Branch | Change |
 | --- | --- | ---: | ---: | ---: |
-| Internal RAM | text | 667,108 | 703,660 | +36,552 |
+| Internal RAM | text | 667,108 | 703,684 | +36,576 |
 | | rodata | 334,500 | 336,068 | +1,568 |
 | | data | 10,528 | 10,528 | 0 |
 | | bss | 216,744 | 216,936 | +192 |
-| | **total** | 1,228,880 | 1,267,192 | **+38,312** |
-| SDRAM | text | 732,044 | 803,816 | +71,772 |
-| | rodata | 146,900 | 147,836 | +936 |
+| | **total** | 1,228,880 | 1,267,216 | **+38,336** |
+| SDRAM | text | 732,044 | 804,120 | +72,076 |
+| | rodata | 146,900 | 148,988 | +2,088 |
 | | data | 49,452 | 49,500 | +48 |
 | | bss | 165,660 | 166,036 | +376 |
-| | **total** | 1,094,056 | 1,167,188 | **+73,132** |
-| Heap | internal | 1,707,212 | 1,668,908 | −38,304 (−2.24%) |
-| | external | 65,960,580 | 65,884,940 | −75,640 (−0.11%) |
+| | **total** | 1,094,056 | 1,168,644 | **+74,588** |
+| Heap | internal | 1,707,212 | 1,668,876 | −38,336 (−2.25%) |
+| | external | 65,960,580 | 65,883,468 | −77,112 (−0.12%) |
 
 #### Reading the PR's size table
 
@@ -908,9 +909,9 @@ The PR's check prints the same table. Each row:
 
 - **Code is memory.** The firmware runs from RAM: the whole image is copied into internal RAM and SDRAM at boot. Every
   byte the image grows comes out of the heap in the same memory.
-- **Internal:** the image grows 38,312 bytes and the heap shrinks 38,304. The 8 bytes are alignment.
-- **External:** the image grows 73,132 bytes and the heap shrinks 75,640. The C++ unwind tables (`.exceptions`, in
-  SDRAM), which the table doesn't list, grow 2,500 bytes, and alignment takes 8.
+- **Internal:** the image grows 38,336 bytes and the heap shrinks as much.
+- **External:** the image grows 74,588 bytes and the heap shrinks 77,112. The C++ unwind tables (`.exceptions`, in
+  SDRAM), which the table doesn't list, grow 2,536 bytes, and alignment gives back 12.
 - **What else moves SDRAM rodata.** The image holds its version string, which ends in `-dirty` when the tree has
   uncommitted changes, and one source file's path, from a log call in `time_stretcher.cpp`. So two builds of one
   commit differ by 8 bytes with the first, and by up to a few tens with the length of the folder they were built
@@ -947,15 +948,15 @@ The table is this commit's code, against the same `main` as the sections above. 
 | Part of the change | Internal RAM | SDRAM | Where it grew |
 | --- | ---: | ---: | --- |
 | Automation curves and playback | +14,352 | +6,938 | The tick and interpolation paths' full-width offsets and held ramps (`tickSamplesGeneral`, `tickTicks`, `processCurrentPos`, `setupInterpolation`); live input (`setValueForLiveInput`). Curve edits (`paste`, `copy`) run from SDRAM |
-| Parameter collections and patching | +12,565 | +2,174 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation. Deleting arranger time runs from SDRAM |
-| Sounds, clips and songs | +6,515 | +3,116 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode. In SDRAM, the sound templates' checks and MIDI input held while a song is written |
-| Preset baselines and file formats | +1,644 | +28,062 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
+| Parameter collections and patching | +12,565 | +2,214 | Clip values and resolved render values in the collections' tick loops; reserved patching rebuilds (`PatchCableSet::setupPatching`); MIDI CC creation. Deleting arranger time runs from SDRAM |
+| Sounds, clips and songs | +6,527 | +3,116 | Render reads through `ParamRenderValues`; whole-value copies into arrangement repeats (`AudioClip::posReachedEnd`); automation mode. In SDRAM, the sound templates' checks and MIDI input held while a song is written |
+| Preset baselines and file formats | +1,648 | +28,254 | Baseline tables and binding; the layered strings and the baseline tables' readers and writers; preset saves |
 | Undo records | −1,028 | +7,602 | Clip value records, snapshots and `ActionLogger::revert()`, now in SDRAM, so less internal code than `main` |
-| Track Link | +298 | +14,752 | Linked edits, their undo records and reservations |
-| Reset Param Values | +316 | +4,762 | The reset, its records and its menu |
-| Controls, menus and views | +570 | +4,636 | Menus and views reading and writing the layer a control edits, and showing the value it edits; the arranger's deletion of time, inlined into its encoder. In internal RAM, MIDI Follow's echo filter and take lookup |
-| Other | +3,153 | +702 | Switch tables and static initialisers; MIDI CC dispatch to parameters, which LTO inlines more of from its own file |
-| **Total** | **+38,385** | **+72,744** | |
+| Track Link | +298 | +14,760 | Linked edits, their undo records and reservations |
+| Reset Param Values | +316 | +4,766 | The reset, its records and its menu |
+| Controls, menus and views | +570 | +5,768 | Menus and views reading and writing the layer a control edits, and showing the value it edits; the arranger's deletion of time, inlined into its encoder. In internal RAM, MIDI Follow's echo filter and take lookup. In SDRAM too, the menu items' vtables, each one entry longer for an item to say it refused an edit, a fix to main's code |
+| Other | +3,161 | +776 | Switch tables and static initialisers; MIDI CC dispatch to parameters, which LTO inlines more of from its own file |
+| **Total** | **+38,409** | **+74,194** | |
 
 ### Memory
 

@@ -45,6 +45,8 @@ public:
 
 // The error the firmware last showed (Display::displayError()), which a test may clear.
 Error& shownError();
+// How many notifications the firmware has shown, e.g. a horizontal menu's of the value an edit set.
+int32_t& notificationsShown();
 
 // Playback running on the internal clock in session, as pressing play starts it, for as long as this lives. The audio
 // routine which would move it on isn't built (unbuilt_audio.cpp): a test says how many swung ticks the clock is past

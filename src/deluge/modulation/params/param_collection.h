@@ -82,7 +82,8 @@ public:
 	// After an edit, the knob position a controller following the parameter shows: what the parameter has, as the edit
 	// may have failed, e.g. a linked edit without a cable slot in another clip, or deleted it.
 	int32_t knobPosForFollow(ModelStackWithAutoParam* modelStack);
-	void setValueFromControl(int32_t value, ModelStackWithParamId const* modelStack, int32_t pos = 0,
+	// False if the edit was refused, showing why, e.g. a linked edit without a cable slot in another clip.
+	bool setValueFromControl(int32_t value, ModelStackWithParamId const* modelStack, int32_t pos = 0,
 	                         int32_t length = 0, bool mayDeleteNodesInLinearRun = true);
 
 	virtual void beenCloned(bool copyAutomation, int32_t reverseDirectionWithLength = 0) = 0;
