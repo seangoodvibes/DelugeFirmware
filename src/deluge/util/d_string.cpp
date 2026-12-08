@@ -146,7 +146,7 @@ void String::set(String const* otherString) {
 			return;
 		}
 		// or if it doesn't have an allocation, whose block starts at its count of reasons, before its text
-		if (!GeneralMemoryAllocator::get().getAllocatedSize(sm - 4)) {
+		if (GeneralMemoryAllocator::get().getAllocatedSize(sm - 4) == 0) {
 			FREEZE_WITH_ERROR("S002");
 			return;
 		}

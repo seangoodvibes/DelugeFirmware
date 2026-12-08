@@ -25,9 +25,15 @@ such as macOS. CTest runs both binaries with the other tests.
   signature, declared by the firmware's own header, so a change to one stops the build; each variable its type and
   the value the firmware gives it.
 - **What a stand-in does.** A question about the hardware is answered as the hardware answers with nothing
-  connected: no card is in, there's no USB controller, with no codec no audio runs, so the audio routine has
-  nothing to render, and what the display and serial ports send goes nowhere. Anything else fails the test which
+  connected: no card is in, there's no USB controller, and with no codec no audio runs, so the audio routine has
+  nothing to render and no gate is scheduled. What's sent to hardware with nothing on the other end goes nowhere: what the
+  display and the serial ports send, and what the CV outputs' DAC and the output pins are given. The
+  timers don't run, so the scheduler's clock and the timers' registers read 0. Anything else fails the test which
   calls it, naming the function (`unbuilt.h`).
+- **Start-up.** Each runner first sets what the firmware's start-up sets before anything runs
+  (`firmware_host::startAsTheFirmwareDoes()`): each parameter's range and neutral value, which the patcher renders
+  from (`functionsInit()`), a device's settings as blank flash leaves them (`FlashStorage::resetSettings()`), and the
+  community features' defaults.
 - **The display.** `host_services.cpp` points the firmware's `display` at the tests' own, as start-up points it at
   the OLED or seven-segment display: it keeps an error or popup for the test to read and fails on anything else
   shown. Like the OLED, it chooses English, so the firmware's strings can be read.
@@ -37,9 +43,12 @@ such as macOS. CTest runs both binaries with the other tests.
   both an `int32_t` and a `long` (`gui/ui/ui.cpp`), a header of the firmware's C library (`rhythm.h`), and the byte
   swaps, which are ARM instructions on the device and the compiler's builtins elsewhere (`util/functions.h`).
   `model/sync.cpp` is built without `IN_UNIT_TESTS`, which would switch it to the unit tests' mocks.
-- **Host headers.** `host/` has the headers the firmware's build generates or takes from its hardware layer: the
-  version, interrupt masking which does nothing, the chip's memory map without the uncached mirror of its
-  memory, which a host doesn't have, and NEON intrinsics from SIMDe.
+- **Host headers.** `host/` has the headers the firmware takes from its hardware layer: interrupt masking which
+  does nothing, the chip's memory map without the uncached mirror of its memory, which a host doesn't have, the
+  timers with their registers in the host's memory, and NEON intrinsics from SIMDe.
+- **The version.** `CMakeLists.txt` fills the firmware's own version templates (`util/firmware_version.h.in`,
+  `version/`) with the version in the top-level `CMakeLists.txt`, as a release build does. A song is saved with it,
+  and a load converts files from older firmware by it, so a song the tests save loads as one from this firmware.
 - **The allocator** is `../parameters/mocks/memory.cpp`, which can fail a chosen allocation, and checks frees and
   each block it's asked the size of.
 

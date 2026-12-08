@@ -11,6 +11,7 @@ extern "C" {
 #include "RZA1/cpu_specific.h"
 #include "RZA1/gpio/gpio.h"
 #include "RZA1/intc/devdrv_intc.h"
+#include "RZA1/mtu/mtu.h"
 #include "RZA1/oled/oled_low_level.h"
 #include "RZA1/spibsc/r_spibsc_flash_api.h"
 #include "RZA1/uart/sio_char.h"
@@ -46,11 +47,11 @@ void enqueueCVMessage(int /*channel*/, uint32_t /*message*/) {
 // Sends the display's image down its link, which with no panel on it has nothing to send to.
 void oledRoutine() {
 }
+// The CV outputs' DAC is on the same link. The host has none, and what's sent to it goes nowhere, as a device's
+// settings reset sends each output's voltage (FlashStorage::resetSettings()).
 void R_RSPI_SendBasic32(uint8_t /*channel*/, uint32_t /*data*/) {
-	unbuiltFirmware();
 }
 void R_RSPI_WaitEnd(uint8_t /*channel*/) {
-	unbuiltFirmware();
 }
 volatile uint8_t oledFrameQueueReadPos = 0;
 uint8_t oledFrameQueueWritePos = 0;
@@ -65,8 +66,11 @@ uint8_t uartGetChar(int32_t /*item*/, char* /*readData*/) {
 int32_t uartGetTxBufferFullnessByItem(int32_t /*item*/) {
 	unbuiltFirmware();
 }
-int32_t uartGetTxBufferSpace(int32_t /*item*/) {
-	unbuiltFirmware();
+// Nothing is connected to the serial ports, and what's written to one goes nowhere: its buffer is always empty, e.g.
+// for the MIDI a MIDI clip's knob sends (MidiEngine::sendSerialMidi()).
+int32_t uartGetTxBufferSpace(int32_t item) {
+	// The two buffers are the same size, for now.
+	return item == UART_ITEM_MIDI ? MIDI_TX_BUFFER_SIZE : PIC_TX_BUFFER_SIZE; // NOLINT(bugprone-branch-clone)
 }
 // Sends what's buffered down the port, which leaves it whether or not anything is on the other end.
 void uartFlushIfNotSending(int32_t item) {
@@ -108,6 +112,9 @@ int32_t* getRxBufferEnd() {
 	unbuiltFirmware();
 }
 
+// The timers' registers, which don't run (host/RZA1/mtu/mtu.h).
+struct st_mtu2 host_mtu2 = {};
+
 // The flash, the GPIO pins, interrupts and caches.
 int32_t R_SFLASH_EraseSector(uint32_t /*addr*/, uint32_t /*ch_no*/, uint32_t /*dual*/, uint8_t /*data_width*/,
                              uint8_t /*addr_mode*/) {
@@ -117,8 +124,8 @@ int32_t R_SFLASH_ByteProgram(uint32_t /*addr*/, uint8_t* /*buf*/, int32_t /*size
                              uint32_t /*dual*/, uint8_t /*data_width*/, uint8_t /*addr_mode*/) {
 	unbuiltFirmware();
 }
+// An output pin, e.g. a gate output's, which a device's settings reset sets: the host has none.
 void setOutputState(uint8_t /*p*/, uint8_t /*q*/, uint16_t /*state*/) {
-	unbuiltFirmware();
 }
 int32_t R_INTC_Enable(uint16_t /*int_id*/) {
 	unbuiltFirmware();

@@ -18,7 +18,24 @@ list(APPEND firmware_SOURCES ${firmware}/../fatfs/ff.c ${firmware}/../fatfs/ffun
 # ARM-only code: the live pitch shifter's NEON.
 list(FILTER firmware_SOURCES EXCLUDE REGEX "/processing/live/live_pitch_shifter_play_head\\.cpp$")
 
+# The firmware's version, as its build gives it (project() in ../../../CMakeLists.txt): a song is saved with it, and a
+# load converts a file from older firmware by it. The headers and strings are the firmware's own templates, filled as a
+# release build fills them.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/../../../CMakeLists.txt deluge_version REGEX "^ *VERSION [0-9]+\\.[0-9]+\\.[0-9]+")
+string(REGEX MATCH "([0-9]+)\\.([0-9]+)\\.([0-9]+)" PROJECT_VERSION "${deluge_version}")
+set(PROJECT_VERSION_MAJOR ${CMAKE_MATCH_1})
+set(PROJECT_VERSION_MINOR ${CMAKE_MATCH_2})
+set(PROJECT_VERSION_PATCH ${CMAKE_MATCH_3})
+set(BUILD_VERSION_STRING "c${PROJECT_VERSION}")
+set(BUILD_VERSION_STRING_SHORT "c${PROJECT_VERSION}")
+set(GIT_COMMIT_SHORT "host")
+set(firmware_version ${CMAKE_CURRENT_BINARY_DIR}/version)
+configure_file(${firmware}/util/firmware_version.h.in ${firmware_version}/util/firmware_version.h @ONLY)
+configure_file(${firmware}/version/version.h.in ${firmware_version}/version.h @ONLY)
+configure_file(${firmware}/version/version.cpp.in ${firmware_version}/version.cpp @ONLY)
+
 set(firmware_INCLUDES
+  ${firmware_version}
   ${CMAKE_CURRENT_SOURCE_DIR}/host
   ${CMAKE_CURRENT_SOURCE_DIR}/../parameters
   ${CMAKE_CURRENT_SOURCE_DIR}/../../32bit_unit_tests/mocks
@@ -59,6 +76,7 @@ add_library(FirmwareHost OBJECT
   unbuilt_memory.cpp
   unbuilt_scheduler.cpp
   unbuilt_startup.cpp
+  ${firmware_version}/version.cpp
   ../parameters/mocks/memory.cpp)
 target_include_directories(FirmwareHost PUBLIC ${firmware_INCLUDES})
 # What the tests share in this directory: their leak checks, and what they set and read of the firmware.

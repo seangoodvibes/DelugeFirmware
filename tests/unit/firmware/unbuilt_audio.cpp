@@ -21,8 +21,8 @@ void logAudioAction(char const* /*string*/, const char* /*file*/, int /*line*/) 
 PreviewVolume PreviewVolume::neutral() {
 	unbuiltFirmware();
 }
+// No audio runs, so no gate is scheduled to cancel, as a device's settings reset does (CVEngine::setGateType()).
 void cancelScheduledGates(uint8_t /*gateMask*/, const InterruptsDisabled& /*unused*/) {
-	unbuiltFirmware();
 }
 void discardRecorder(SampleRecorder* /*recorder*/) {
 	unbuiltFirmware();

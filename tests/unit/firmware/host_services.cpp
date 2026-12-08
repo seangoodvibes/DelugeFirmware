@@ -7,7 +7,10 @@
 #include "gui/l10n/language.h"
 #include "hid/display/display.h"
 #include "memory/general_memory_allocator.h"
+#include "model/settings/runtime_feature_settings.h"
+#include "storage/flash_storage.h"
 #include "unbuilt.h"
+#include "util/functions.h"
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
@@ -75,6 +78,12 @@ public:
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 TestDisplay test_display;
 } // namespace
+
+void firmware_host::startAsTheFirmwareDoes() {
+	functionsInit();
+	FlashStorage::resetSettings();
+	runtimeFeatureSettings.init();
+}
 
 Error& firmware_host::shownError() {
 	return test_display.shown;

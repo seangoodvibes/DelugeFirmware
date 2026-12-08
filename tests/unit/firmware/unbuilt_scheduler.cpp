@@ -8,11 +8,11 @@ extern "C" {
 void ignoreForStats() {
 	unbuiltFirmware();
 }
-uint32_t getSystemTicks() {
-	unbuiltFirmware();
-}
 // The scheduler's clock, which doesn't run: time stands still, so, e.g., encoder acceleration takes each turn as a
-// slow one.
+// slow one, and the MIDI output, which times what it sends, sends at the same moment each time.
+uint32_t getSystemTicks() {
+	return 0;
+}
 double getSystemTime() {
 	return 0;
 }
