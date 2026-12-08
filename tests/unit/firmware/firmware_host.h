@@ -21,11 +21,6 @@ extern UI* lastUIBeforeNullifying;
 } // namespace deluge::gui
 
 namespace firmware_host {
-// Sets what the firmware's start-up sets before anything runs (deluge.cpp, which isn't built), for a runner to call
-// first: each parameter's range and neutral value, which the patcher renders from, a device's settings as blank flash
-// leaves them (FlashStorage::readSettings()), and the community features' defaults.
-void startAsTheFirmwareDoes();
-
 // No UI shown, as before a test showed one: there's no current or root UI.
 inline void showNoUI() {
 	deluge::gui::numUIsOpen = 0;

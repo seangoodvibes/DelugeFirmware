@@ -1,6 +1,5 @@
 #include "CppUTest/CommandLineTestRunner.h"
 #include "CppUTest/TestRegistry.h"
-#include "firmware_host.h"
 #include "leak_checks.h"
 #include "modulation/params/param_value.h"
 #include <array>

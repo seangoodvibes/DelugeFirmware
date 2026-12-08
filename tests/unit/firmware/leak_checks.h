@@ -1,4 +1,4 @@
-// The check the tests built on the firmware run around each test, and how their runners leave.
+// The check the tests built on the firmware run around each test, and how their runners start and leave.
 #pragma once
 #include "CppUTest/TestFailure.h"
 #include "CppUTest/TestPlugin.h"
@@ -42,6 +42,11 @@ public:
 private:
 	size_t before_ = 0;
 };
+
+// Sets what the firmware's start-up sets before anything runs (deluge.cpp, which isn't built), for a runner to call
+// first: each parameter's range and neutral value, which the patcher renders from, a device's settings as blank flash
+// leaves them (FlashStorage::readSettings()), and the community features' defaults.
+void startAsTheFirmwareDoes();
 
 // The firmware never exits, so its global objects are never destroyed on the device, and some of their destructors
 // reach the SD card, which isn't built. A runner leaves without running them.
