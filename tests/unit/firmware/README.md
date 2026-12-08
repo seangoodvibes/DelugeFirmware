@@ -40,8 +40,8 @@ such as macOS. CTest runs both binaries with the other tests.
 - **Host headers.** `host/` has the headers the firmware's build generates or takes from its hardware layer: the
   version, interrupt masking which does nothing, the chip's memory map without the uncached mirror of its
   memory, which a host doesn't have, and NEON intrinsics from SIMDe.
-- **The allocator** is `../parameters/mocks/memory.cpp`, which can fail a chosen allocation, checks frees, and
-  answers the size of a block from an address inside it, which `String::set(String const*)` asks.
+- **The allocator** is `../parameters/mocks/memory.cpp`, which can fail a chosen allocation, and checks frees and
+  each block it's asked the size of.
 
 ## Destruction and leaks
 

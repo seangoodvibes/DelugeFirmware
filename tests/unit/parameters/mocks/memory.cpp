@@ -106,16 +106,6 @@ void GeneralMemoryAllocator::dealloc(void* address) {
 uint32_t GeneralMemoryAllocator::getAllocatedSize(void* address) {
 	auto allocation = findAllocation(address);
 	if (allocation == allocations.end()) {
-		// The firmware's String::set(String const*) asks for the size at a string's text, which is four bytes into
-		// its block, to check it has one. The firmware's allocator answers from whatever precedes the address; this
-		// answers with what's left of the block the address is in.
-		auto value = addressValue(address);
-		for (auto const& candidate : allocations) {
-			auto start = addressValue(candidate.memory.get());
-			if (value > start && value - start < candidate.size) {
-				return candidate.size - static_cast<uint32_t>(value - start);
-			}
-		}
 		FAIL("Size requested for an unknown allocation");
 		std::abort();
 	}
@@ -140,6 +130,7 @@ extern "C" void delugeDealloc(void* address) {
 	GeneralMemoryAllocator::get().dealloc(address);
 }
 
+// The firmware's String takes its memory from here, and checks a string it copies is in it.
 void* GeneralMemoryAllocator::allocExternal(uint32_t size) {
 	return alloc(size, false, false, nullptr);
 }

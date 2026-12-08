@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-349 parameter tests, in the binaries described below. One of them is only in the build which verifies render
+350 parameter tests, in the binaries described below. One of them is only in the build which verifies render
 reads.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
@@ -14,6 +14,7 @@ along with the bugs found while building them.
 | File | Binary | Test groups | Covers |
 | --- | --- | --- | --- |
 | `param_manager_tests.cpp` | `ParameterTests` | `ParamManagerTests` | Allocation, cloning, ownership transfer and destruction of a manager's collections |
+| `string_tests.cpp` | `ParameterTests` | `StringTests` | The firmware's `String`, whose copies share their memory |
 | `patch_cable_read_tests.cpp` | `ParameterTests` | `PatchCableReadTests` | Reading a sound's patch cables, and noting those it drops for the load to show |
 | `dropped_cable_read_tests.cpp` | `ParameterTests` | `DroppedCableReadTests` | Dropping the patch cables a full sound can't hold without reading them |
 | `auto_param_tests.cpp` | `ParameterTests` | `AutoParamTests`, `BoundParamDataTests` | Automation curves, their storage, undo, evaluation and file strings |
@@ -755,6 +756,18 @@ cable's automation read into memory before it's thrown away.
 | `CablesWithinTheLimitNoteNothingDropped` | PatchCableReadTests | A file within the limit loads every cable, and shows and notes nothing dropped. |
 | `ACablePastTheLimitIsDroppedUnread` | DroppedCableReadTests | A cable read once every slot is used is dropped without reading its automation: reading the file costs no memory for it, however long its automation. |
 | `ADepthCableWithoutRoomIsDroppedUnread` | DroppedCableReadTests | A cable controlling a route's depth needs a slot as well as the route's: without both, it's dropped without reading its automation, and the route still loads. |
+
+### Strings
+
+**Intent.** A string set from another shares its memory, counting the strings which share it. Before sharing, it
+checks the memory is a block the allocator gave out.
+
+**Detects.** The check asking about an address other than the block's start, such as the string's text, four bytes
+into its block, where the firmware's allocator would read the string's count as the block's size.
+
+| Test | Group | What it checks |
+| --- | --- | --- |
+| `ACopySharesTheOriginalsMemory` | StringTests | A copy shares the original's memory, counted, and leaves it to the original once it's gone. |
 
 ## Test infrastructure
 
