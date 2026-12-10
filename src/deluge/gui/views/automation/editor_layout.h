@@ -53,16 +53,9 @@ protected:
 	}
 
 	// interpolation
-	inline void initInterpolation() { automationView.initInterpolation(); }
 	inline void resetInterpolationShortcutBlinking() { automationView.resetInterpolationShortcutBlinking(); }
 	inline void blinkInterpolationShortcut() { automationView.blinkInterpolationShortcut(); }
 	inline bool& getInterpolation() { return automationView.interpolation; }
-	inline bool& getInterpolationBefore() { return automationView.interpolationBefore; }
-	inline bool& getInterpolationAfter() { return automationView.interpolationAfter; }
-	// What the editor's grid and gold knobs write ramps by: its interpolation setting (AutoParam::setValueForRegion()).
-	static RegionInterpolation editorInterpolation() {
-		return {.before = automationView.interpolationBefore, .after = automationView.interpolationAfter};
-	}
 
 	// pad selection mode
 	inline bool& getPadSelectionOn() { return automationView.padSelectionOn; }

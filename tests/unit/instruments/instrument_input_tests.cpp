@@ -169,8 +169,8 @@ TEST(InstrumentInputTests, AnAudioOutputPassesALearnedCCToItsKnobs) {
 }
 
 // A learned knob turned while a region of its clip is step-edited sets the region as a step, also while the
-// automation editor is shown with its interpolation on: that's for what the editor's grid and gold knobs write
-// (AutomationEditorLayoutModControllable::editorInterpolation()), not every region write made while it's up.
+// automation editor is shown with its interpolation on: a region write ramps only where its caller asks, as the
+// editor does for what it writes (RegionInterpolation), not by which screen is shown.
 TEST(InstrumentInputTests, ALearnedKnobsRegionWriteStepsWhileTheAutomationEditorIsShown) {
 	Instruments world;
 	world.learn(*world.synth, 33, params::LOCAL_PAN);
@@ -185,8 +185,7 @@ TEST(InstrumentInputTests, ALearnedKnobsRegionWriteStepsWhileTheAutomationEditor
 	CHECK(pan->setNodeAtPos(72, 0, false) >= 0);
 
 	setRootUILowLevel(&automationView);
-	automationView.interpolationBefore = true;
-	automationView.interpolationAfter = true;
+	CHECK(automationView.interpolation);
 	view.activeModControllableModelStack.setTimelineCounter(world.synth_clip);
 	view.modPos = 24;
 	view.modLength = 24;
@@ -197,7 +196,6 @@ TEST(InstrumentInputTests, ALearnedKnobsRegionWriteStepsWhileTheAutomationEditor
 	view.modLength = 0;
 	view.modPos = 0xFFFFFFFF;
 	view.activeModControllableModelStack.setTimelineCounter(nullptr);
-	automationView.initInterpolation();
 	firmware_host::showNoUI();
 
 	CHECK(region > 0);

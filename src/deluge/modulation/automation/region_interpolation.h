@@ -16,9 +16,9 @@
  */
 #pragma once
 
-// Whether a region write ramps into its region from the value before it, and out of it to the value after it. The
-// automation editor asks for its interpolation setting on what its grid and its gold knobs write; every other region
-// write steps.
+// Whether a region write ramps into its region from the value before it, and out of it to the value after it. Only the
+// automation editor asks for it: for the nodes either side of a pad it writes, as the nodes there ramp, and for the
+// pads of a line it draws with its interpolation on. Every other region write steps.
 struct RegionInterpolation {
 	bool before = false;
 	bool after = false;
