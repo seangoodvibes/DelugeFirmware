@@ -1,7 +1,7 @@
 # Parameter unit tests
 
 These tests check the parameter code against the production sources in `src/deluge`, not copies of them. There are
-350 parameter tests, in the binaries described below. One of them is only in the build which verifies render
+348 parameter tests, in the binaries described below. One of them is only in the build which verifies render
 reads.
 
 They cover how a parameter's value is built from its layers (an output's baseline, a clip's offset from it, and
@@ -15,7 +15,6 @@ along with the bugs found while building them.
 | --- | --- | --- | --- |
 | `param_manager_tests.cpp` | `ParameterTests` | `ParamManagerTests` | Allocation, cloning, ownership transfer and destruction of a manager's collections |
 | `string_tests.cpp` | `ParameterTests` | `StringTests` | The firmware's `String`, whose copies share their memory |
-| `patch_cable_read_tests.cpp` | `ParameterTests` | `PatchCableReadTests` | Reading a sound's patch cables, and noting those it drops for the load to show |
 | `dropped_cable_read_tests.cpp` | `ParameterTests` | `DroppedCableReadTests` | Dropping the patch cables a full sound can't hold without reading them |
 | `auto_param_tests.cpp` | `ParameterTests` | `AutoParamTests`, `BoundParamDataTests` | Automation curves, their storage, undo, evaluation and file strings |
 | `../parameter_value_tests.cpp` | `UnitTests` | `ParameterValueTests`, `AutomationValueTests` | The value classes' layered arithmetic |
@@ -744,16 +743,13 @@ bind failed; undo or redo of a reset which fails partway, or needs a cable slot 
 
 ### Patch cable reading
 
-**Intent.** A sound's file can hold more patch cables than a sound does. The reader loads those that fit, drops the
-rest without reading them, and notes what it dropped for the load to show once it's finished.
+**Intent.** A sound's file can hold more patch cables than a sound does. The reader loads those that fit and drops
+the rest without reading them.
 
-**Detects.** A warning shown as the cables are read, which a loading animation after the read hides; a dropped
-cable's automation read into memory before it's thrown away.
+**Detects.** A dropped cable's automation read into memory before it's thrown away.
 
 | Test | Group | What it checks |
 | --- | --- | --- |
-| `CablesPastTheLimitAreNotedForTheLoadToShow` | PatchCableReadTests | A sound whose file has more cables than a sound holds loads those that fit. What it drops is noted for the load to show once it's finished, not shown as it's read: a loading animation after the read would hide it. |
-| `CablesWithinTheLimitNoteNothingDropped` | PatchCableReadTests | A file within the limit loads every cable, and shows and notes nothing dropped. |
 | `ACablePastTheLimitIsDroppedUnread` | DroppedCableReadTests | A cable read once every slot is used is dropped without reading its automation: reading the file costs no memory for it, however long its automation. |
 | `ADepthCableWithoutRoomIsDroppedUnread` | DroppedCableReadTests | A cable controlling a route's depth needs a slot as well as the route's: without both, it's dropped without reading its automation, and the route still loads. |
 

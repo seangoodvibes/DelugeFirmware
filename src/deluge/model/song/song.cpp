@@ -464,7 +464,6 @@ bool Song::ensureAtLeastOneSessionClip() {
 		if (error != Error::NONE) {
 			goto couldntLoad;
 		}
-		StorageManager::displayDroppedData();
 	}
 	else {
 couldntLoad:
@@ -5073,7 +5072,6 @@ removeWorkingAnimationAndGetOut:
 
 		oldInstrument = newInstrument;
 		display->removeLoadingAnimation();
-		StorageManager::displayDroppedData();
 	}
 
 	currentSong->instrumentSwapped(oldInstrument);
@@ -5228,7 +5226,6 @@ gotAnInstrument: {}
 		newInstrument->loadAllAudioFiles(true);
 
 		display->removeWorkingAnimation();
-		StorageManager::displayDroppedData();
 	}
 
 	replaceInstrument(oldInstrument, newInstrument);

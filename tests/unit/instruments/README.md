@@ -10,8 +10,8 @@ The parameter tests (`../parameters`) send the same input to a synth, for what i
 cover how each instrument passes a message on, and MIDI Follow's way to a parameter through
 `Output::getModelStackWithParam()`, in `instrument_input_tests.cpp`; in `knob_value_tests.cpp` and
 `song_round_trip_tests.cpp`, the values a parameter of each kind takes from the firmware's own controls and files;
-and, in `automation_region_tests.cpp`, automation written over a region of a clip, as the automation editor writes a
-pad's.
+in `automation_region_tests.cpp`, automation written over a region of a clip, as the automation editor writes a pad's;
+and, in `oled_popup_tests.cpp`, the OLED's popup through a load's loading animation.
 
 The routing tests check which parameter a message reaches. They don't check the value it renders at: that's what the
 value tests are for.
@@ -33,6 +33,7 @@ value tests are for.
 | `EachMidiFollowTrackChannelTurnsOneOutput` | Each Track channel turns one output, no two the same |
 | `AHorizontalMenuLeavesARefusedCableEditsErrorShowing` | Turning Vibrato on a synth with every cable slot used and without that route shows too many patch cables, with Track Link off or on, which the Master menu leaves showing rather than replacing it with a notification; with a free slot, the edit is made and notified |
 | `OneWriteSetsARegionWhoseEndNodeMovesTheNodes` | One write sets a region whose first pad has a node and whose end doesn't, inserting the end's node, also when that moves the nodes (#4615), so the automation editor writes each pad's region once |
+| `AnErrorShownBeforeTheLoadingAnimationStaysShowing` | An error the OLED shows just before a load, e.g. too many patch cables as a preset is read, stays showing through the load's loading animation, as on the seven-segment display; with nothing showing, the animation shows and goes |
 | `AGoldKnobCreatesARouteTheSoundLacksOnlyWhenTurned` | Naming a gold knob's route and drawing its indicator create nothing; turning it creates the route |
 | `TheAutomationEditorCreatesARouteOnlyForAnEdit` | The automation editor looks a route up without creating it, and shows it at the value a turn edits |
 | `PerformanceViewsSelectEncoderStepsAnAutomatedEffectOnEachDetent` | Performance view's Select encoder turns on from the value it set, a step a detent |

@@ -2785,7 +2785,6 @@ getOut:
 		}
 
 		display->removeLoadingAnimation();
-		StorageManager::displayDroppedData();
 	}
 
 	instrumentChanged(modelStack, newInstrument);

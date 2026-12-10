@@ -18,6 +18,7 @@
 #include "modulation/patch/patch_cable_set.h"
 #include "definitions_cxx.hpp"
 #include "gui/views/view.h"
+#include "hid/display/display.h"
 #include "io/midi/midi_device.h"
 #include "memory/general_memory_allocator.h"
 #include "model/action/action_logger.h"
@@ -1364,7 +1365,7 @@ abandonThisCable:
 	}
 
 	if (skippedCables) {
-		reader.noteDroppedData(Error::TOO_MANY_PATCH_CABLES);
+		display->displayError(Error::TOO_MANY_PATCH_CABLES);
 	}
 }
 
