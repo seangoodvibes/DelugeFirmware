@@ -32,6 +32,7 @@
 #include "model/sample/sample.h"
 #include "model/sample/sample_cache.h"
 #include "model/sample/sample_holder_for_voice.h"
+#include "model/settings/runtime_feature_settings.h"
 #include "model/song/song.h"
 #include "model/voice/voice_note_locks_inline.h"
 #include "model/voice/voice_sample.h"
@@ -67,6 +68,52 @@ namespace params = deluge::modulation::params;
 
 PLACE_INTERNAL_FRUNK int32_t spareRenderingBuffer[4][SSI_TX_BUFFER_NUM_SAMPLES]
     __attribute__((aligned(CACHE_LINE_SIZE)));
+
+namespace {
+
+/// Voice::render's output loop with a lowpass gate in it (dsp/filter/lpg.h), mono: per sample the gate's two stages,
+/// the level ramp (the gate's level) and the add into the sound's buffer, mono, stereo or panned. The variant is picked
+/// here once per block rather than tested a sample. (A sound that clips runs the gate in place instead, and then its
+/// usual clipping loops.)
+/// Not inlined into Voice::render, whose register pressure would put the loop's ramps on the stack, and without SLP
+/// vectorisation, which turns a stereo add of one sample into a core-to-NEON vdup and a vadd (llvm-mca, A9: the mono
+/// to stereo loop 27 cycles a sample with both, ~10 without).
+#define LPG_OUTPUT_LOOP [[gnu::noinline]] __attribute__((optimize("no-tree-slp-vectorize")))
+LPG_OUTPUT_LOOP void renderLPGMono(const int32_t* in, const int32_t* end, int32_t* out, dsp::filter::lpg::Running& lpg,
+                                   int32_t level, int32_t increment, bool stereoOut, bool panning, int32_t amplitudeL,
+                                   int32_t amplitudeR) {
+	namespace lpgk = dsp::filter::lpg;
+	if (!stereoOut) {
+		lpgk::renderMonoOutput(in, end, lpg, level, increment, [&](q31_t sample) { *out++ += sample; });
+	}
+	else if (panning) {
+		auto* stereo = reinterpret_cast<StereoSample*>(out);
+		lpgk::renderMonoOutput(in, end, lpg, level, increment,
+		                       [&](q31_t sample) { (stereo++)->addPannedMono(sample, amplitudeL, amplitudeR); });
+	}
+	else {
+		auto* stereo = reinterpret_cast<StereoSample*>(out);
+		lpgk::renderMonoOutput(in, end, lpg, level, increment, [&](q31_t sample) { (stereo++)->addMono(sample); });
+	}
+}
+
+/// The same for a stereo buffer (stereo unison), panned or not
+LPG_OUTPUT_LOOP void renderLPGStereo(const int32_t* in, const int32_t* end, StereoSample* out,
+                                     dsp::filter::lpg::Running& lpg, int32_t level, int32_t increment, bool panning,
+                                     int32_t amplitudeL, int32_t amplitudeR) {
+	namespace lpgk = dsp::filter::lpg;
+	if (panning) {
+		lpgk::renderStereoOutput(in, end, lpg, level, increment,
+		                         [&](q31_t l, q31_t r) { (out++)->addPannedStereo(l, r, amplitudeL, amplitudeR); });
+	}
+	else {
+		lpgk::renderStereoOutput(in, end, lpg, level, increment, [&](q31_t l, q31_t r) { (out++)->addStereo(l, r); });
+	}
+}
+
+#undef LPG_OUTPUT_LOOP
+
+} // namespace
 
 // Hopefully I could make this use the spareRenderingBuffer instead...
 
@@ -114,7 +161,7 @@ uint32_t lastSoundOrder = 0;
 bool Voice::noteOn(ModelStackWithSoundFlags* modelStack, int32_t newNoteCodeBeforeArpeggiation,
                    int32_t newNoteCodeAfterArpeggiation, uint8_t velocity, uint32_t newSampleSyncLength,
                    int32_t ticksLate, uint32_t samplesLate, bool resetEnvelopes, int32_t newFromMIDIChannel,
-                   const int16_t* mpeValues) {
+                   const int16_t* mpeValues, bool noteMightBeConstant) {
 
 	GeneralMemoryAllocator::get().checkStack("Voice::noteOn");
 
@@ -149,8 +196,8 @@ bool Voice::noteOn(ModelStackWithSoundFlags* modelStack, int32_t newNoteCodeBefo
 
 		// If no attack-stage...
 		if (noteLocks.get(params::LOCAL_ENV_0_ATTACK + e)
-		        .value_or(paramManager->getPatchedParamSet()->getValue(params::LOCAL_ENV_0_ATTACK + e))
-		    == -2147483648) {
+		        .value_or(paramManager->getPatchedValueForRender(params::LOCAL_ENV_0_ATTACK + e))
+		    == INT32_MIN) {
 			envelopes[e].lastValue = 1.f;
 		}
 
@@ -191,7 +238,7 @@ bool Voice::noteOn(ModelStackWithSoundFlags* modelStack, int32_t newNoteCodeBefo
 
 	// Porta
 	if (sound.polyphonic != PolyphonyMode::LEGATO
-	    && paramManager->getUnpatchedParamSet()->getValue(params::UNPATCHED_PORTAMENTO) != -2147483648
+	    && paramManager->getUnpatchedValueForRender(params::UNPATCHED_PORTAMENTO) != -2147483648
 	    && sound.lastNoteCode != -2147483648) [[unlikely]] {
 		setupPorta(sound);
 	}
@@ -245,6 +292,27 @@ bool Voice::noteOn(ModelStackWithSoundFlags* modelStack, int32_t newNoteCodeBefo
 				}
 
 				AudioFileHolder* holder = range->getAudioFileHolder();
+				// hasMultisampleRanges(), not oscType: setOscType() only re-types the ranges array when
+				// moving to or from SAMPLE/WAVETABLE, so the mode can say SAMPLE while the array still
+				// holds elements of the other shape - and rrCount/alternates overlap the wavetable
+				// holder, so reading them off the wrong type gives garbage. Every other site that
+				// touches round-robin fields already checks this way.
+				if (sound.sources[s].hasMultisampleRanges()) {
+					MultisampleRange* sampleRange = (MultisampleRange*)range;
+					SampleHolderForVoice* resolvedHolder;
+					if (noteMightBeConstant && sampleRange->rrCount > 0) {
+						// Don't advance the round-robin index for note continuations (drone-note wraps,
+						// resume retriggers). Use whatever slot was last resolved.
+						resolvedHolder = sampleRange->getVariantHolder(sampleRange->lastResolvedSlotIndex);
+						if (resolvedHolder == nullptr) {
+							resolvedHolder = &sampleRange->sampleHolder;
+						}
+					}
+					else {
+						resolvedHolder = sampleRange->resolveVariant(velocity);
+					}
+					holder = static_cast<AudioFileHolder*>(resolvedHolder);
+				}
 				// Only actually set the Range as ours if it has an AudioFile - so that we'll always know that any
 				// VoiceSource's range definitely has a sample
 				if (!holder || !holder->audioFile) {
@@ -403,7 +471,7 @@ void Voice::changeNoteCode(ModelStackWithSoundFlags* modelStack, int32_t newNote
 	ParamManagerForTimeline* paramManager = (ParamManagerForTimeline*)modelStack->paramManager;
 	Sound& sound = *static_cast<Sound*>(modelStack->modControllable);
 
-	if (paramManager->getUnpatchedParamSet()->getValue(params::UNPATCHED_PORTAMENTO) != -2147483648) {
+	if (paramManager->getUnpatchedValueForRender(params::UNPATCHED_PORTAMENTO) != -2147483648) {
 		setupPorta(sound);
 	}
 
@@ -902,7 +970,7 @@ uint32_t Voice::getLocalLFOPhaseIncrement(LFO_ID lfoId, deluge::modulation::para
 
 		// Move envelope on. Using the "release rate" lookup table gives by far the best range of speed values
 		int32_t envelopeSpeed = lookupReleaseRate(cableToExpParamShortcut(
-		                            paramManager->getUnpatchedParamSet()->getValue(params::UNPATCHED_PORTAMENTO)))
+		                            paramManager->getUnpatchedValueForRender(params::UNPATCHED_PORTAMENTO)))
 		                        >> 13;
 		portaEnvelopePos += envelopeSpeed * numSamples;
 	}
@@ -1053,6 +1121,21 @@ skipAutoRelease: {}
 
 	SynthMode synthMode = sound.getSynthMode();
 
+	// A lowpass gate in the LPF slot (dsp/filter/lpg.h) is lit by the level above, the one the voice would play at, and
+	// is the VCA: from here on overallOscAmplitude is the gate's level for the end of this block (the light's, the
+	// cell's or a blend, as its mode says), which the output loop ramps to as it would the plain VCA's. Not in FM,
+	// whose level goes into its carriers, before the filter: there the gate is a filter alone.
+	const bool lpgOn = filterSet.isLPGOn();
+	bool levelFromLPG = false;
+	if (lpgOn) [[unlikely]] {
+		levelFromLPG = synth_mode::appliesOverallAmplitudeAfterFilter(synthMode);
+		overallOscAmplitude = filterSet.lpg().control(overallOscAmplitude, numSamples, levelFromLPG);
+		// The voice ends with envelope 1, as with any filter: its last block takes the level to 0 whatever the cell
+		if (unassignVoiceAfter && levelFromLPG) {
+			overallOscAmplitude = 0;
+		}
+	}
+
 	int32_t sourceAmplitudes[kNumSources];
 	int32_t sourceAmplitudeIncrements[kNumSources];
 
@@ -1102,6 +1185,24 @@ skipAutoRelease: {}
 			}
 		}
 
+		// Apply each sample's own level trim, so round-robin takes recorded at different levels can be
+		// balanced against each other. The variant is resolved once at note-on and fixed for the note,
+		// so this is a constant scale folded in here - once per source per render block - rather than
+		// anything per-sample. Attenuation only, so it can't push the amplitude past the headroom the
+		// limits above are protecting.
+		for (int32_t s = 0; s < kNumSources; s++) {
+			// hasMultisampleRanges() as well as the type, as at note-on: it's what says the holder really is
+			// a sample's.
+			if (sound.sources[s].oscType != OscType::SAMPLE || !sound.sources[s].hasMultisampleRanges()
+			    || guides[s].audioFileHolder == nullptr) {
+				continue;
+			}
+			uint8_t trim = static_cast<SampleHolderForVoice*>(guides[s].audioFileHolder)->volume;
+			if (trim < kVariantVolumeUnity) {
+				sourceAmplitudes[s] = (int32_t)(((int64_t)sourceAmplitudes[s] * trim) / kVariantVolumeUnity);
+			}
+		}
+
 		bool shouldAvoidIncrementing = doneFirstRender ? (filterGainLastTime != filterGain)
 		                                               : (paramFinalValues[params::LOCAL_ENV_0_ATTACK] > 245632);
 
@@ -1138,7 +1239,10 @@ skipAutoRelease: {}
 	int32_t sourceWaveIndexIncrements[kNumSources];
 
 	if (synth_mode::appliesOverallAmplitudeAfterFilter(synthMode)) {
-		if (!doneFirstRender && paramFinalValues[params::LOCAL_ENV_0_ATTACK] > 245632) {
+		// No attack: the first block starts at full level. Not a lowpass gate's level, whose cell takes its own (few
+		// ms) to light, from dark
+		if (!doneFirstRender && paramFinalValues[params::LOCAL_ENV_0_ATTACK] > 245632
+		    && !(levelFromLPG && filterSet.lpg().drivesLevel())) {
 			overallOscAmplitudeLastTime = overallOscAmplitude;
 		}
 		overallOscillatorAmplitudeIncrement =
@@ -1589,11 +1693,31 @@ skipUnisonPart: { } break; }
 		if (paramFinalValues[params::LOCAL_FOLD] > 0) {
 			dsp::foldBufferPolyApproximation(oscBuffer, oscBufferEnd, paramFinalValues[params::LOCAL_FOLD]);
 		}
-		// Filters
+		// Filters. A lowpass gate in the LPF slot is left to the output loop
 		filterSet.renderLongStereo(oscBuffer, oscBufferEnd);
 
+		// A lowpass gate: its stages run in the output loop, and its level is the VCA's ramp. A sound that clips runs
+		// them in place, and then the clipping loop below, whose level ramp is the gate's
+		bool lpgDone = false;
+		if (lpgOn) [[unlikely]] {
+			dsp::filter::lpg::Running lpg = filterSet.lpg().begin(numSamples);
+			if (!sound.clippingAmount) {
+				int32_t level = levelFromLPG ? overallOscAmplitudeLastTime : dsp::filter::lpg::kOne;
+				int32_t increment = levelFromLPG ? overallOscillatorAmplitudeIncrement : 0;
+				renderLPGStereo(oscBuffer, oscBufferEnd, reinterpret_cast<StereoSample*>(soundBuffer), lpg, level,
+				                increment, doPanning, amplitudeL, amplitudeR);
+				lpgDone = true;
+			}
+			else {
+				dsp::filter::lpg::renderInPlace(oscBuffer, oscBufferEnd, lpg, true);
+			}
+			filterSet.lpg().end(lpg);
+		}
+
+		if (lpgDone) {}
+
 		// No clipping
-		if (!sound.clippingAmount) {
+		else if (!sound.clippingAmount) {
 
 			int32_t const* __restrict__ oscBufferPos = oscBuffer; // For traversal
 			StereoSample* __restrict__ outputSample = (StereoSample*)soundBuffer;
@@ -1674,10 +1798,30 @@ skipUnisonPart: { } break; }
 			dsp::foldBufferPolyApproximation(oscBuffer, oscBufferEnd, foldAmount);
 		}
 
+		// A lowpass gate in the LPF slot is left to the output loop
 		filterSet.renderLong(oscBuffer, oscBufferEnd, numSamples);
 
+		// A lowpass gate: its stages run in the output loop, and its level is the VCA's ramp (as stereo, above)
+		bool lpgDone = false;
+		if (lpgOn) [[unlikely]] {
+			dsp::filter::lpg::Running lpg = filterSet.lpg().begin(numSamples);
+			if (!sound.clippingAmount) {
+				int32_t level = levelFromLPG ? overallOscAmplitudeLastTime : dsp::filter::lpg::kOne;
+				int32_t increment = levelFromLPG ? overallOscillatorAmplitudeIncrement : 0;
+				renderLPGMono(oscBuffer, oscBufferEnd, soundBuffer, lpg, level, increment, soundRenderingInStereo,
+				              doPanning, amplitudeL, amplitudeR);
+				lpgDone = true;
+			}
+			else {
+				dsp::filter::lpg::renderInPlace(oscBuffer, oscBufferEnd, lpg, false);
+			}
+			filterSet.lpg().end(lpg);
+		}
+
+		if (lpgDone) {}
+
 		// No clipping
-		if (!sound.clippingAmount) {
+		else if (!sound.clippingAmount) {
 			int32_t const* __restrict__ oscBufferPos = oscBuffer; // For traversal
 			int32_t* __restrict__ outputSample = soundBuffer;
 			int32_t overallOscAmplitudeNow = overallOscAmplitudeLastTime;

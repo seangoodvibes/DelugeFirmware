@@ -6,6 +6,7 @@ extern "C" {
 #include "util/cfunctions.h"
 }
 
+int32_t stringToInt(char const* string);
 char halfByteToHexChar(uint8_t thisHalfByte);
 void intToHex(uint32_t number, char* output, int32_t numChars = 8);
 uint32_t hexToInt(char const* string);
@@ -67,5 +68,5 @@ private:
 
 /// Define a `StringBuf` that uses an array placed on the stack.
 #define DEF_STACK_STRING_BUF(name, capacity)                                                                           \
-	char name##__buf[capacity] = {0};                                                                                  \
+	char name##__buf[capacity];                                                                                        \
 	StringBuf name = {name##__buf, capacity}

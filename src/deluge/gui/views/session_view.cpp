@@ -545,24 +545,25 @@ moveAfterClipInstance:
 				}
 			}
 			else if (currentUIMode == UI_MODE_NONE) {
-				if (session.hasPlaybackActive()) {
-					if (session.launchEventAtSwungTickCount) {
-						session.cancelAllArming();
-						session.cancelAllLaunchScheduling();
-						session.lastSectionArmed = 255;
-						if (display->haveOLED()) {
-							renderUIsForOled();
-						}
-						else {
-							redrawNumericDisplay();
-						}
-						requestRendering(this, 0, 0xFFFFFFFF);
+				if (session.hasPlaybackActive() && session.launchEventAtSwungTickCount) {
+					// Pressing select while launches are pending cancels them. The song menu opens on the next press.
+					session.cancelAllArming();
+					session.cancelAllLaunchScheduling();
+					session.lastSectionArmed = 255;
+					if (display->haveOLED()) {
+						renderUIsForOled();
 					}
+					else {
+						redrawNumericDisplay();
+					}
+					requestRendering(this, 0, 0xFFFFFFFF);
 				}
-				// open Song FX menu
-				display->setNextTransitionDirection(1);
-				soundEditor.setup();
-				openUI(&soundEditor);
+				else {
+					// open Song FX menu
+					display->setNextTransitionDirection(1);
+					soundEditor.setup();
+					openUI(&soundEditor);
+				}
 			}
 		}
 	}
@@ -3913,12 +3914,14 @@ Clip* SessionView::gridCreateClip(uint32_t targetSection, Output* targetOutput, 
 					display->displayPopup(l10n::get(l10n::String::STRING_FOR_SWITCHING_TO_TRACK_FAILED));
 				}
 				else {
+					// Only a new output takes the source's settings. cloneFrom() copies its baselines too, which would
+					// change the values of every clip already on an existing target track.
+					newOutput->cloneFrom(static_cast<AudioOutput*>(sourceClip->output));
 					targetOutput = newOutput;
 				}
 			}
 
 			if (targetOutput && targetOutput != sourceClip->output && targetOutput->type == OutputType::AUDIO) {
-				((AudioOutput*)targetOutput)->cloneFrom((AudioOutput*)(sourceClip->output));
 				newAudioClip->setOutput(modelStack, targetOutput);
 			}
 		}

@@ -26,6 +26,8 @@
 #include "util/container/enum_to_string_map.hpp"
 #include "util/functions.h"
 #include <cstring>
+#include <string_view>
+#include <utility>
 
 namespace deluge::modulation::params {
 
@@ -255,6 +257,15 @@ char const* getPatchedParamShortName(ParamType type, ModControllableAudio* modCo
 		           == dsp::filter::FilterFamily::HP_LADDER) {
 			return "HPF FM";
 		}
+		// The lowpass gate: resonance is its cell's speed, morph its mode (filter, combo, VCA)
+		if (modControllable->lpfMode == FilterMode::LPG) {
+			if (type == LOCAL_LPF_RESONANCE) {
+				return "LPG Speed";
+			}
+			if (type == LOCAL_LPF_MORPH) {
+				return "LPG Combo";
+			}
+		}
 	}
 
 	return getPatchedParamShortName(type);
@@ -429,6 +440,16 @@ char const* getParamDisplayName(Kind kind, int32_t p, ModControllableAudio* modC
 		                  || (kind == Kind::UNPATCHED_GLOBAL && p == UnpatchedGlobal::UNPATCHED_LPF_MORPH);
 		bool isHPFMorph = (kind == Kind::PATCHED && p == LOCAL_HPF_MORPH)
 		                  || (kind == Kind::UNPATCHED_GLOBAL && p == UnpatchedGlobal::UNPATCHED_HPF_MORPH);
+
+		// The lowpass gate (only a sound's) repurposes both resonance (its cell's speed) and morph (its mode)
+		if (kind == Kind::PATCHED && modControllable->lpfMode == FilterMode::LPG) {
+			if (p == LOCAL_LPF_RESONANCE) {
+				return l10n::get(STRING_FOR_LPG_SPEED);
+			}
+			if (p == LOCAL_LPF_MORPH) {
+				return l10n::get(STRING_FOR_LPG_COMBO);
+			}
+		}
 
 		// The ladder filters repurpose morph, so they name it after what it actually does. The SVF modes really do
 		// morph, and a filter which is off has no morph param at all, so both keep the default name.
@@ -832,6 +853,58 @@ constexpr ParamType fileStringToParamConst(Kind kind, char const* name, bool all
 }
 ParamType fileStringToParam(Kind kind, char const* name, bool allowPatched) {
 	return fileStringToParamConst(kind, name, allowPatched);
+}
+
+namespace {
+constexpr ParamType kSongTempo = UNPATCHED_START + UNPATCHED_TEMPO;
+
+// The parameters a collection of this kind holds, offset as for paramKeyForFile().
+constexpr std::pair<ParamType, ParamType> keyedParams(Kind kind) {
+	if (kind == Kind::PATCHED) {
+		return {0, kNumParams};
+	}
+	return {UNPATCHED_START, UNPATCHED_START
+	                             + (kind == Kind::UNPATCHED_SOUND ? util::to_underlying(UNPATCHED_SOUND_MAX_NUM)
+	                                                              : util::to_underlying(UNPATCHED_GLOBAL_MAX_NUM))};
+}
+
+constexpr char const* paramKeyForFileConst(Kind kind, ParamType param) {
+	if (kind == Kind::UNPATCHED_GLOBAL && param == kSongTempo) {
+		return "tempo";
+	}
+	return paramNameForFileConst(kind, param);
+}
+
+constexpr ParamType fileKeyToParamConst(Kind kind, char const* name) {
+	if (kind == Kind::UNPATCHED_GLOBAL && std::string_view(name) == "tempo") {
+		return kSongTempo;
+	}
+	ParamType param = fileStringToParamConst(kind, name, kind == Kind::PATCHED);
+	auto [first, end] = keyedParams(kind);
+	return (param >= first && param < end) ? param : util::to_underlying(GLOBAL_NONE);
+}
+
+// Songs key parameters by name, so each parameter a collection holds needs a name of its own.
+constexpr bool keysIdentifyParams(Kind kind) {
+	auto [first, end] = keyedParams(kind);
+	for (ParamType param = first; param < end; ++param) {
+		char const* key = paramKeyForFileConst(kind, param);
+		if (std::string_view(key) == "none" || fileKeyToParamConst(kind, key) != param) {
+			return false;
+		}
+	}
+	return true;
+}
+static_assert(keysIdentifyParams(Kind::PATCHED));
+static_assert(keysIdentifyParams(Kind::UNPATCHED_SOUND));
+static_assert(keysIdentifyParams(Kind::UNPATCHED_GLOBAL));
+} // namespace
+
+char const* paramKeyForFile(Kind kind, ParamType param) {
+	return paramKeyForFileConst(kind, param);
+}
+ParamType fileKeyToParam(Kind kind, char const* name) {
+	return fileKeyToParamConst(kind, name);
 }
 uint32_t expressionParamFromShortcut(int x, int y) {
 	if (x == 14 && y == 7) {

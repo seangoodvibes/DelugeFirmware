@@ -75,7 +75,7 @@ public:
 	void modButtonAction(uint8_t whichButton, bool on);
 	void setKnobIndicatorLevels();
 	void setKnobIndicatorLevel(uint8_t whichModEncoder);
-	int32_t convertPatchCableKnobPosToIndicatorLevel(int32_t knobPos);
+	static int32_t convertPatchCableKnobPosToIndicatorLevel(int32_t knob_pos);
 	void setActiveModControllableTimelineCounter(TimelineCounter* playPositionCounter,
 	                                             bool shouldSendMidiFeedback = true);
 	void setActiveModControllableWithoutTimelineCounter(ModControllable* modControllable, ParamManager* paramManager);
@@ -189,13 +189,15 @@ public:
 	void getParameterNameFromModEncoder(int32_t whichModEncoder, char* parameterName);
 
 	bool isClipContext();
+	// The active controls as an audio output's, or none for a MIDI or CV clip's, which aren't (NonAudioInstrument).
+	ModControllableAudio* activeAudioControls();
 
-	int32_t calculateKnobPosForModEncoderTurn(deluge::modulation::params::Kind kind, int32_t knobPos, int32_t offset);
+	int32_t calculateKnobPosForModEncoderTurn(ModelStackWithAutoParam* modelStackWithParam, int32_t knobPos,
+	                                          int32_t offset);
 
 private:
-	void pretendModKnobsUntouchedForAWhile();
+	void clearModEncoderCenterHolds();
 	void instrumentBeenEdited();
-	void clearMelodicInstrumentMonoExpressionIfPossible();
 
 	// vu meter rendering
 	int32_t getMaxYDisplayForVUMeter(float level);
@@ -210,7 +212,9 @@ private:
 	                                       ModelStackWithAutoParam* modelStackWithParam);
 	void modEncoderAction_existentParam(int32_t whichModEncoder, int32_t offset,
 	                                    ModelStackWithAutoParam* modelStackWithParam, bool noteTailsAllowedBefore);
-	ModelStackWithAutoParam* getModelStackWithParam(int32_t whichModEncoder, bool& noteTailsAllowedBefore);
+	// The parameter a gold knob controls. forEdit creates a route or MIDI CC the clip lacks, unless a linked edit will.
+	ModelStackWithAutoParam* getModelStackWithParam(int32_t whichModEncoder, bool& noteTailsAllowedBefore,
+	                                                bool forEdit = true);
 
 	// mod encoder button action
 	void modEncoderButtonAction_deleteAutomation(uint8_t whichModEncoder);

@@ -132,14 +132,14 @@ public:
 	void notifyPlaybackBegun() override;
 
 	bool interpolation;
-	bool interpolationBefore;
-	bool interpolationAfter;
 
-	// public to midi follow and editor layouts can access it
+	// public to midi follow and editor layouts can access it. Looking a route or MIDI CC the clip lacks up creates
+	// nothing unless allowCreation: only an edit does, e.g. a paste or a pad's region written.
 	ModelStackWithAutoParam*
 	getModelStackWithParamForClip(ModelStackWithTimelineCounter* modelStack, Clip* clip,
 	                              int32_t paramID = deluge::modulation::params::kNoParamID,
-	                              deluge::modulation::params::Kind paramKind = deluge::modulation::params::Kind::NONE);
+	                              deluge::modulation::params::Kind paramKind = deluge::modulation::params::Kind::NONE,
+	                              bool allowCreation = false);
 
 	// public so instrument clip view can access it
 	void initParameterSelection(bool updateDisplay = true);
@@ -155,7 +155,6 @@ public:
 	int32_t getAutomationParameterKnobPos(ModelStackWithAutoParam* modelStack, uint32_t pos);
 	void setAutomationKnobIndicatorLevels(ModelStackWithAutoParam* modelStack, int32_t knobPosLeft,
 	                                      int32_t knobPosRight);
-	void initInterpolation();
 	void resetInterpolationShortcutBlinking();
 	void initPadSelection();
 	void resetPadSelectionShortcutBlinking();

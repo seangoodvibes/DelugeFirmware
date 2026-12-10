@@ -2623,6 +2623,8 @@ storePendingNoteOn:
 					pendingNoteOnList->pendingNoteOns[pendingNoteOnList->count].sampleSyncLength =
 					    thisNote->getLength();
 					pendingNoteOnList->pendingNoteOns[pendingNoteOnList->count].ticksLate = ticksLate;
+					pendingNoteOnList->pendingNoteOns[pendingNoteOnList->count].noteMightBeConstant =
+					    noteMightBeConstant;
 					const deluge::note_locks::LiveEdit* live = liveEditFor(modelStack, thisNote);
 					pendingNoteOnList->pendingNoteOns[pendingNoteOnList->count].locks = {
 					    thisNote->lockSet, live != nullptr ? live->tag : uint16_t{0}};
@@ -2690,7 +2692,8 @@ storePendingNoteOn:
 					deluge::note_locks::PendingScope locks(modelStack->song->noteLocks, thisNote->lockSet,
 					                                       liveEditFor(modelStack, thisNote));
 					drum->kit->noteOnPreKitArp(modelStackWithThreeMainThings, drum, thisNote->velocity, mpeValues,
-					                           MIDI_CHANNEL_NONE, thisNote->length, ticksLate, samplesLate);
+					                           MIDI_CHANNEL_NONE, thisNote->length, ticksLate, samplesLate,
+					                           noteMightBeConstant);
 				}
 			}
 		}
@@ -3459,7 +3462,7 @@ doReadNoteData:
 
 			{
 				char const* firstChars = reader.readNextCharsOfTagOrAttributeValue(2);
-				if (!firstChars || *(uint16_t*)firstChars != charsToIntegerConstant('0', 'x')) {
+				if (firstChars == nullptr || !startsHex(firstChars)) {
 					goto getOut;
 				}
 			}
@@ -3643,7 +3646,7 @@ getOut: {}
 		else if (!strcmp(tagName, "noteAnchors")) {
 			if (reader.prepareToReadTagOrAttributeValueOneCharAtATime()) {
 				char const* firstChars = reader.readNextCharsOfTagOrAttributeValue(2);
-				if (firstChars && *(uint16_t*)firstChars == charsToIntegerConstant('0', 'x')) {
+				if (firstChars != nullptr && startsHex(firstChars)) {
 					int32_t numMarkers = 0;
 					while (true) {
 						char const* hexChars = reader.readNextCharsOfTagOrAttributeValue(2);
@@ -3672,6 +3675,7 @@ getOut: {}
 			ExpressionParamSet* expressionParams = (ExpressionParamSet*)summary->paramCollection;
 			if (expressionParams) {
 				expressionParams->readFromFile(reader, summary, readAutomationUpToPos);
+				continue; // It exits the tag itself.
 			}
 		}
 
@@ -3914,6 +3918,8 @@ void NoteRow::setDrum(Drum* newDrum, Kit* kit, ModelStackWithNoteRow* modelStack
 				}
 			}
 		}
+
+		soundDrum->bindPresetValues(&paramManager);
 
 		ModelStackWithThreeMainThings* modelStackWithThreeMainThings =
 		    modelStack->addOtherTwoThings(soundDrum, &paramManager);
@@ -4609,8 +4615,8 @@ bool NoteRow::recordPolyphonicExpressionEvent(ModelStackWithNoteRow* modelStack,
 
 		bool doMPEMode = (distanceToNextNode >= distanceToNextNote);
 
-		param->setCurrentValueInResponseToUserInput(
-		    newValueBig, modelStackWithAutoParam, true, livePos, false,
+		param->setValueForLiveInput(
+		    newValueBig, modelStackWithAutoParam, static_cast<int32_t>(livePos), false,
 		    doMPEMode); // Don't allow deletion of nodes in linear run. See comments above that function
 	}
 
