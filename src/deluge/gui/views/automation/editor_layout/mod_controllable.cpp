@@ -619,6 +619,10 @@ singlePadPressAction:
 			getLeftPadSelectedX() = xDisplay;
 			getRightPadSelectedX() = kNoSelection;
 
+			// show the pad as one selected alone is shown: at its square's middle, not its edge
+			updateAutomationModPosition(modelStackWithParam,
+			                            getMiddlePosFromSquare(xDisplay, effectiveLength, xScroll, xZoom));
+
 			uiNeedsRendering(getAutomationView());
 		}
 
