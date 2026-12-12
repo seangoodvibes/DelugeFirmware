@@ -11,8 +11,9 @@ cover how each instrument passes a message on, and MIDI Follow's way to a parame
 `Output::getModelStackWithParam()`, in `instrument_input_tests.cpp`; in `knob_value_tests.cpp` and
 `song_round_trip_tests.cpp`, the values a parameter of each kind takes from the firmware's own controls and files;
 in `automation_region_tests.cpp`, automation written over a region of a clip, as the automation editor writes a pad's;
-in `automation_view_tests.cpp`, the automation view as its documentation describes it; and, in
-`oled_popup_tests.cpp`, the OLED's popup through a load's loading animation.
+in `automation_view_tests.cpp`, the automation view as its documentation describes it; in `freeze_tests.cpp`, the
+gestures found to freeze the firmware, and random sequences of them; and, in `oled_popup_tests.cpp`, the OLED's popup
+through a load's loading animation.
 
 The routing tests check which parameter a message reaches. They don't check the value it renders at: that's what the
 value tests are for.
@@ -133,7 +134,48 @@ at each step:
 | `UndoInPadSelectionModeShowsTheSelectedPadsValue` | In pad selection mode, an undo or redo of a selected pad's gold knob turn shows the pad's value as it then is, and two selected pads' values, on the display and the gold knobs' indicators |
 
 A test plays back as the audio engine does, which the tests don't build: each tick actioned as it falls due, and the
-synth's automation interpolated through each render window between them.
+synth's automation interpolated through each render window between them. The view's controls, the editor on a
+parameter (`ParamEditor`) and playback (`Playback`) are in `automation_view.h`, which the freeze tests share.
+
+## Freezes
+
+`FREEZE_WITH_ERROR()` stops the firmware on a check it fails, showing the check's code. Here it fails the test which
+reaches it, naming the code, and ends the run (`../firmware/host_services.cpp`). The freeze tests drive the automation
+view and the clip view as a user does, with playback and recording, length changes, scrolling, zooming, copying and
+pasting, and undo and redo.
+
+Each scenario found to freeze has a test of what should happen instead, ignored until the firmware is fixed, as its
+freeze would end every other test's run. Run one with `-ri`:
+
+```sh
+build/unit/instruments/InstrumentTests -ri -t FreezeTests.AKnobTurnedOnANoteOfARowLongerThanItsClipSetsItsValueInOrder
+```
+
+| Test | Shows | Now |
+| --- | --- | --- |
+| `AKnobTurnedOnANoteOfARowLongerThanItsClipSetsItsValueInOrder` | A note held on a row a step longer than its clip, and a gold knob turned on a parameter it automates, leaves the clip's automation in order | E433: the note's region, measured round the row's longer loop, is written to the clip's shorter one, overlapping itself (`AutoParam::setValueForRegion()` limits where a region starts, not its length) |
+| `AKnobRecordedJustAfterAPlayingClipIsShortenedPastThePlayheadRecordsWithinTheClip` | A clip with nothing in it, playing and recording, shortened to before the playhead, then a gold knob turned: what's recorded is within the clip | iiii: until its next tick, the clip's live position (`Clip::getLivePos()`) is past its new end, and the recording leaves nodes there. On the device, the turn must come within a tick of the shortening |
+| `PastingOnAPagePastTheClipsEndLeavesItsAutomationWithinTheClip` | Automation pasted on a page past the clip's end, which a row longer than the clip lets the editor scroll to, leaves nothing past it | A node past the clip's end (`AutoParam::paste()`, at the page's start less a tick), and iiii on the next pad pressed |
+| `ShorteningAClipWhoseAutomationWasShiftedKeepsItsValueAtTheStart` | Shortening a clip whose automation was shifted so a node falls on the step removed keeps its value at the start | A division by zero (`AutoParam::trimToLength()` reads the value at the start at the new length with the node past it still there), which kills the tests with SIGFPE; on the device, a wrong value |
+
+`RandomGesturesLeaveAutomationInPlace` makes seeded random sequences of the same gestures, from a random setup: a
+synth's parameter or route, a kit row's or the kit's parameter, a MIDI CC, the arrangement's parameter or an audio
+clip's, a clip length, and the clip view's automation settings. After each gesture it checks that the automation edited
+has its nodes in place, strictly up the loop from 0 to before its length, which those freezes and the division need.
+It runs 400 seeds, none of which fails. `gestures.py` searches others and shrinks a failing sequence to the fewest
+gestures failing the same way:
+
+```sh
+tests/unit/instruments/gestures.py search 401 5000   # each failing seed's gestures to gestures-SEED.txt
+tests/unit/instruments/gestures.py shrink gestures-1073.txt
+DELUGE_GESTURES_REPLAY=sequence.txt DELUGE_GESTURES_TRACE=1 \
+  build/unit/instruments/InstrumentTests -t FreezeTests.RandomGesturesLeaveAutomationInPlace
+```
+
+Seeds 1 to 6000 found only the four above. The gestures the scenarios first came from, and others tried by hand which
+froze nothing, covered odd clip lengths, a pad partly past the clip's end, playback past a shortening, recording, the
+clip view's shift, nudge and clear moving automation, copying between clips of different lengths, doubling, the
+narrowest and widest zooms, kit rows of their own length, and a learned note for a drum the active clip has no row for.
 
 ## Values
 
